@@ -1,0 +1,18 @@
+{
+  "id": "com.strawberry.instagram",
+  "name": "Instagram",
+  "version": "0.1.0",
+  "description": "Bridge experimental não-oficial (API web, login por cookie). Pode partir com mudanças da Meta; removível sem deixar vestígios na app.",
+  "platform": { "name": "Instagram", "color": "#E1306C" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8793",
+  "localBridgeDir": "bridges/instagram",
+  "protocol": "bridge/1.1",
+  "capabilities": ["sendText"],
+  "auth": {
+    "type": "cookies",
+    "fields": [{ "key": "cookie", "label": "Cookie de sessão (sessionid)", "secret": true, "placeholder": "sessionid=...; csrftoken=..." }]
+  },
+  "permissions": ["network:127.0.0.1", "network:www.instagram.com"],
+  "sessionDirHint": "bridges/instagram/session/"
+}

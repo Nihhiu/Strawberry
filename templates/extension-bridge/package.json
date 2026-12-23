@@ -1,0 +1,8 @@
+{
+  "name": "strawberry-extension-template",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Template oficial para construir uma extensão Strawberry (Bridge v1.1).",
+  "scripts": { "start": "node server.mjs", "test": "node test.mjs" }
+}

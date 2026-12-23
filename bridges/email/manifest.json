@@ -1,0 +1,20 @@
+{
+  "id": "com.strawberry.email",
+  "name": "Email (IMAP)",
+  "version": "1.0.0",
+  "description": "IMAP/SMTP da tua conta. Corre bridges/email (npm install) com IMAP_HOST, IMAP_USER e IMAP_PASS. Segredos vivem só no processo da bridge.",
+  "platform": { "name": "Email", "color": "#E8A33D" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8790",
+  "localBridgeDir": "bridges/email",
+  "capabilities": ["sendText", "media", "reply"],
+  "auth": {
+    "type": "usernamePassword",
+    "fields": [
+      { "key": "imapHost", "label": "Servidor IMAP", "placeholder": "imap.gmail.com" },
+      { "key": "imapUser", "label": "Email", "placeholder": "voce@gmail.com" },
+      { "key": "imapPass", "label": "Password / app-password", "secret": true }
+    ]
+  },
+  "permissions": ["network:127.0.0.1", "network:imap (configurado na bridge)"]
+}

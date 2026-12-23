@@ -1,0 +1,16 @@
+{
+  "name": "strawberry-whatsapp-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bridge WhatsApp (Baileys) para a Strawberry — Bridge v1.1, porta 8791.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "pino": "^9.0.0",
+    "qrcode": "^1.5.4"
+  }
+}

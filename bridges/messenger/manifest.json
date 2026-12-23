@@ -1,0 +1,18 @@
+{
+  "id": "com.strawberry.messenger",
+  "name": "Messenger (spike)",
+  "version": "0.1.0",
+  "description": "Spike: fluxo de extensão (cookie de sessão) provado, mas o upstream do Messenger ainda não está validado — conversas e envio indisponíveis (501).",
+  "platform": { "name": "Messenger", "color": "#E1306C" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8794",
+  "localBridgeDir": "bridges/messenger",
+  "protocol": "bridge/1.1",
+  "capabilities": ["sendText"],
+  "auth": {
+    "type": "cookies",
+    "fields": [{ "key": "cookie", "label": "Cookies de sessão (c_user + xs)", "secret": true, "placeholder": "c_user=...; xs=..." }]
+  },
+  "permissions": ["network:127.0.0.1", "network:www.messenger.com"],
+  "sessionDirHint": "bridges/messenger/session/"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "strawberry-telegram-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Strawberry Telegram Bridge — Bot API oficial via protocolo Bridge v1",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  }
+}

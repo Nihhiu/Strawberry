@@ -1,0 +1,283 @@
+// Strawberry — cliente do modo `jsonRpc` do signal-cli (signal-cli >= 0.14).
+//
+// O signal-cli moderno já não expõe o antigo daemon por stdio: o canal RPC
+// por stdin/stdout é o comando `jsonRpc`, em modo multi-conta (sem `-a`).
+// Nesse modo cada pedido de conta leva `params.account` (número ou ACI) e o
+// aprovisionamento de um dispositivo novo faz-se com dois métodos pensados
+// para QR:
+//   startLink  -> { deviceLinkUri }        (mostrar como QR e parar aqui)
+//   finishLink -> { number, aci }          (bloqueia até o telemóvel aprovar)
+// Esta camada isola o processo: a bridge só fala connosco por funções, o que
+// permite trocar a implementação sem tocar no servidor da bridge.
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { provisioningUriOf } from "./normalize.mjs";
+
+const BIN = process.env.SIGNAL_CLI_BIN ?? "signal-cli";
+const ACCOUNT_FILTER = process.env.SIGNAL_ACCOUNT ?? "";
+const REQUEST_TIMEOUT_MS = 30_000;
+const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
+
+function javaExecutable() {
+  const home = process.env.JAVA_HOME;
+  if (home) {
+    const exe = join(home, "bin", process.platform === "win32" ? "java.exe" : "java");
+    if (existsSync(exe)) return exe;
+  }
+  return "java";
+}
+
+// Resolve como lançar o binário:
+//  - .mjs (fixtures de teste) -> node <path>
+//  - .jar                     -> java -jar <path>
+//  - .bat/.cmd oficial        -> java -cp "<lib>/*" org.asamk.signal.Main
+//    (o launcher .bat rebenta com "input line too long" em caminhos longos;
+//    chamar a JVM diretamente com o wildcard da pasta lib evita o .bat)
+//  - resto                    -> binário tal e qual (PATH ou executável nativo)
+function commandAndArgs(args) {
+  if (BIN.endsWith(".mjs")) return { cmd: process.execPath, args: [BIN, ...args], shell: false };
+  if (BIN.endsWith(".jar")) return { cmd: javaExecutable(), args: ["-jar", BIN, ...args], shell: false };
+  if (/\.(bat|cmd)$/i.test(BIN)) {
+    const lib = join(dirname(dirname(BIN)), "lib");
+    if (existsSync(lib)) {
+      const sep = process.platform === "win32" ? "\\" : "/";
+      return {
+        cmd: javaExecutable(),
+        args: ["--enable-native-access=ALL-UNNAMED", "-cp", `${lib}${sep}*`, "org.asamk.signal.Main", ...args],
+        shell: false,
+      };
+    }
+    return { cmd: BIN, args, shell: true };
+  }
+  return { cmd: BIN, args, shell: false };
+}
+
+export function createSignalCli({ onNotify } = {}) {
+  let child = null;
+  let seq = 0;
+  let lastError = "";
+  let account = ""; // número ou ACI da conta escolhida (multi-conta)
+  let accountInfo = null;
+  const pending = new Map(); // id -> {method, resolve, reject, timer}
+  let buffer = "";
+
+  function rejectAll(error) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    pending.clear();
+  }
+
+  function handleLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return; // linhas não-JSON do signal-cli são ignoradas
+    }
+    if (msg.method === "receive" && onNotify) {
+      onNotify(msg.params);
+      return;
+    }
+    if (msg.id != null && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        const text = typeof msg.error === "string" ? msg.error : msg.error?.message ?? "erro do signal-cli";
+        entry.reject(new Error(text));
+      } else {
+        entry.resolve(msg.result);
+      }
+    }
+  }
+
+  function ensureProc() {
+    if (child && !child.killed) return child;
+    const { cmd, args, shell } = commandAndArgs(["jsonRpc"]);
+    const proc = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], shell });
+    child = proc;
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        handleLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    });
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (c) => {
+      lastError = (lastError + c).slice(-2000);
+    });
+    proc.stdin?.on("error", () => { /* escrita após saída do processo: o exit trata disto */ });
+    proc.on("error", (err) => {
+      const hint =
+        err.code === "ENOENT"
+          ? `signal-cli não encontrado (${cmd}). Instala o signal-cli >= 0.14 e mete-o no PATH (ou define SIGNAL_CLI_BIN) — ver README desta bridge.`
+          : `signal-cli falhou ao arrancar: ${err.message}`;
+      lastError = hint;
+      if (child === proc) child = null;
+      rejectAll(new Error(hint));
+    });
+    proc.on("exit", (code) => {
+      if (child === proc) child = null;
+      if (pending.size > 0) {
+        const tail = lastError.trim().split("\n").pop() ?? "";
+        rejectAll(new Error(`signal-cli terminou (código ${code})${tail ? ` — ${tail}` : ""}`));
+      }
+    });
+    return proc;
+  }
+
+  function request(method, params = {}, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+    const proc = ensureProc();
+    const id = ++seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pending.delete(id)) {
+          const tail = lastError.trim().split("\n").pop();
+          reject(new Error(`timeout do signal-cli em ${method}${tail ? ` — ${tail}` : ""}`));
+        }
+      }, timeoutMs);
+      pending.set(id, { method, resolve, reject, timer });
+      try {
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  function setAccount(info) {
+    if (!info) return null;
+    accountInfo = info;
+    account = info.number ?? info.aci ?? info.uuid ?? "";
+    return account || null;
+  }
+
+  async function listAccounts() {
+    const result = await request("listAccounts", {});
+    const list = Array.isArray(result) ? result : [];
+    return list.filter((a) => a && typeof a === "object");
+  }
+
+  /** Escolhe a conta (SIGNAL_ACCOUNT se definido, senão a primeira). null = nenhuma ligada. */
+  async function resolveAccount() {
+    if (account) return account;
+    const accounts = await listAccounts();
+    if (accounts.length === 0) return null;
+    const picked =
+      (ACCOUNT_FILTER && accounts.find((a) => a.number === ACCOUNT_FILTER || a.aci === ACCOUNT_FILTER)) ||
+      accounts[0];
+    return setAccount(picked);
+  }
+
+  // Métodos de conta: no modo multi-conta o signal-cli exige params.account.
+  async function accountRequest(method, params = {}) {
+    const acc = account || (await resolveAccount());
+    return request(method, { ...(acc ? { account: acc } : {}), ...params });
+  }
+
+  /** Primeiro passo do QR: devolve o URI de aprovisionamento (a mostrar como imagem). */
+  async function startLink() {
+    const result = await request("startLink", {});
+    const uri =
+      (typeof result === "string" ? result : null) ??
+      result?.deviceLinkUri ??
+      provisioningUriOf(JSON.stringify(result ?? ""));
+    if (!uri) throw new Error("o signal-cli não devolveu um URI de ligação (startLink)");
+    return uri;
+  }
+
+  /** Segundo passo: bloqueia até a pessoa ler o QR e aprovar no telemóvel. */
+  async function finishLink(deviceLinkUri, deviceName = "Strawberry") {
+    const result = await request(
+      "finishLink",
+      { deviceLinkUri, deviceName },
+      { timeoutMs: FINISH_LINK_TIMEOUT_MS },
+    );
+    setAccount(result && typeof result === "object" ? result : null);
+    return result;
+  }
+
+  return {
+    get lastError() { return lastError; },
+    get account() { return account || null; },
+    get accountInfo() { return accountInfo; },
+    isRunning: () => Boolean(child && !child.killed),
+    listAccounts,
+    resolveAccount,
+    startLink,
+    finishLink,
+    listContacts: () => accountRequest("listContacts"),
+    listGroups: () => accountRequest("listGroups"),
+    sendSyncRequest: () => accountRequest("sendSyncRequest"),
+    sendMessage: (params) => accountRequest("send", params),
+    sendReaction: (params) => accountRequest("sendReaction", params),
+    /**
+     * Baixa os bytes de um anexo já descarregado. Contrato real do
+     * signal-cli 0.14 (verificado no jar, GetAttachmentCommand):
+     * método `getAttachment`, params `{id, recipient}` (DM: remetente)
+     * ou `{id, groupId}` (grupo) — mutuamente exclusivos — e resposta
+     * `JsonAttachmentData { data }` (base64 no campo `data`).
+     * Fallbacks sensíveis: sem contexto, e nomes antigos — quem chama
+     * trata falha como "só metadados".
+     */
+    async getAttachment(id, { recipient, groupId } = {}) {
+      const extract = (r) =>
+        r && typeof r === "object"
+          ? (r.data ?? r.dataBase64 ?? r.base64 ?? null)
+          : typeof r === "string"
+            ? r
+            : null;
+      const context = groupId ? { groupId } : recipient ? { recipient } : {};
+      const attempts = [
+        ["getAttachment", { id, ...context }],
+        ...(Object.keys(context).length ? [["getAttachment", { id }]] : []),
+      ];
+      let lastErr = null;
+      for (const [method, params] of attempts) {
+        try {
+          const result = await accountRequest(method, params);
+          const dataBase64 = extract(result);
+          if (dataBase64) {
+            return {
+              ...(result && typeof result === "object" ? result : {}),
+              dataBase64,
+              data: dataBase64,
+              contentType: result?.contentType ?? result?.mimeType ?? undefined,
+            };
+          }
+          lastErr = new Error(`sem bytes na resposta de ${method}`);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr ?? new Error("getAttachment RPC indisponível");
+    },
+    request,
+    stop() {
+      account = "";
+      accountInfo = null;
+      rejectAll(new Error("signal-cli terminado pela bridge"));
+      const proc = child;
+      child = null;
+      if (!proc) return;
+      try { proc.stdin?.end(); } catch { /* noop */ }
+      if (process.platform === "win32") {
+        // Mata a árvore inteira (ex.: shell -> JVM -> processos nativos filhos).
+        try {
+          spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+        } catch { /* noop */ }
+      }
+      try { proc.kill(); } catch { /* noop */ }
+    },
+  };
+}

@@ -1,0 +1,18 @@
+{
+  "id": "com.strawberry.telegram",
+  "name": "Telegram (bot)",
+  "version": "1.0.0",
+  "description": "Bot API oficial. Corre bridges/telegram-bot com TELEGRAM_BOT_TOKEN=<token do @BotFather>. Fala como bot, não como a tua conta pessoal.",
+  "platform": { "name": "Telegram", "color": "#2AABEE" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8788",
+  "localBridgeDir": "bridges/telegram-bot",
+  "capabilities": ["sendText", "reactions", "reply", "edit", "groups"],
+  "auth": {
+    "type": "apiKey",
+    "fields": [
+      { "key": "token", "label": "Token do bot (@BotFather)", "secret": true, "placeholder": "123456:ABC-DEF..." }
+    ]
+  },
+  "permissions": ["network:127.0.0.1", "network:api.telegram.org"]
+}

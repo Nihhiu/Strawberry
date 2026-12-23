@@ -1,0 +1,15 @@
+{
+  "id": "com.strawberry.whatsapp",
+  "name": "WhatsApp",
+  "version": "0.1.0",
+  "description": "Conta WhatsApp pessoal via Baileys (protocolo WhatsApp Web). Login por QR. Extensão experimental e removível: sessão guardada localmente em bridges/whatsapp/session/.",
+  "platform": { "name": "WhatsApp", "color": "#25D366" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8791",
+  "localBridgeDir": "bridges/whatsapp",
+  "protocol": "bridge/1.1",
+  "sessionDirHint": "bridges/whatsapp/session/",
+  "capabilities": ["sendText", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
+  "auth": { "type": "qr", "fields": [] },
+  "permissions": ["network:127.0.0.1", "network:web.whatsapp.com"]
+}

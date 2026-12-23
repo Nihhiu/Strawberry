@@ -1,0 +1,21 @@
+{
+  "id": "com.strawberry.matrix",
+  "name": "Matrix",
+  "version": "1.0.0",
+  "description": "Client-Server API v3. Corre bridges/matrix com MATRIX_USER_ID e MATRIX_ACCESS_TOKEN (ou MATRIX_PASSWORD).",
+  "platform": { "name": "Matrix", "color": "#0DBD8B" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8789",
+  "localBridgeDir": "bridges/matrix",
+  "capabilities": ["sendText", "media", "reactions", "reply", "edit", "typing", "groups"],
+  "auth": {
+    "type": "usernamePassword",
+    "fields": [
+      { "key": "homeserver", "label": "Homeserver", "placeholder": "https://matrix.org" },
+      { "key": "userId", "label": "User ID", "placeholder": "@marina:matrix.org" },
+      { "key": "accessToken", "label": "Access token", "secret": true, "placeholder": "syt_..." },
+      { "key": "password", "label": "Password (alternativa ao token)", "secret": true }
+    ]
+  },
+  "permissions": ["network:127.0.0.1", "network:matrix.org"]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "com.exemplo.minhaextensao",
+  "name": "Minha Extensão (template)",
+  "version": "0.1.0",
+  "description": "Cópia do template em templates/extension-bridge — substitui pela tua plataforma.",
+  "platform": { "name": "Exemplo", "color": "#FF2D55" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8899",
+  "localBridgeDir": "templates/extension-bridge",
+  "protocol": "bridge/1.1",
+  "capabilities": ["sendText", "reply", "typing"],
+  "auth": { "type": "none" },
+  "permissions": ["network:127.0.0.1"]
+}

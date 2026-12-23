@@ -1,0 +1,8 @@
+{
+  "name": "strawberry-bridge-messenger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Spike Messenger para a Strawberry: fluxo de extensão provado, upstream ainda não validado.",
+  "scripts": { "start": "node server.mjs", "test": "node test.mjs" }
+}

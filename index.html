@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/strawberry.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#FBF7F4" />
+    <title>Strawberry — Design OS</title>
+    <script>
+      // Apply the persisted Strawberry theme before first paint (avoids flashes).
+      (function () {
+        try {
+          var raw = localStorage.getItem("strawberry-theme");
+          if (!raw) return;
+          var stored = JSON.parse(raw) || {};
+          var state = stored.state || {};
+          var mode = state.mode || "system";
+          var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.accent = state.accent || "berry";
+          // v1 stores stored its glass fallback as Frosted; v2 defaults to Liquid (Standard).
+          root.dataset.glass = (stored.version || 0) < 2 ? "liquid" : state.glass || "liquid";
+          if (state.accent === "custom" && /^#[0-9a-fA-F]{6}$/.test(state.customColor || "")) {
+            root.style.setProperty("--brand", state.customColor);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

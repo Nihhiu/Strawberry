@@ -1,0 +1,15 @@
+{
+  "id": "com.strawberry.signal",
+  "name": "Signal",
+  "version": "0.1.0",
+  "description": "Bridge experimental via signal-cli >= 0.14 (modo jsonRpc): a app arranca a bridge ao ligar e o login faz-se por QR de dispositivo na app. Removível sem deixar vestígios na app.",
+  "platform": { "name": "Signal", "color": "#3A76F0" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8792",
+  "localBridgeDir": "bridges/signal",
+  "protocol": "bridge/1.1",
+  "capabilities": ["sendText", "media", "reactions", "reply", "typing", "groups"],
+  "auth": { "type": "qr", "fields": [] },
+  "permissions": ["network:127.0.0.1"],
+  "sessionDirHint": "pasta de dados do signal-cli (~/.local/share/signal-cli)"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "com.strawberry.echo",
+  "name": "Echo Bridge (exemplo)",
+  "version": "1.0.0",
+  "description": "Bridge de referência: ecoa cada mensagem. Corre samples/echo-bridge/server.mjs e liga na app.",
+  "platform": { "name": "Echo", "color": "#FF8FA3" },
+  "transport": "bridge",
+  "endpoint": "http://127.0.0.1:8787",
+  "localBridgeDir": "samples/echo-bridge",
+  "capabilities": ["sendText", "media", "reply", "typing"],
+  "auth": { "type": "none", "fields": [] },
+  "permissions": ["network:127.0.0.1"]
+}

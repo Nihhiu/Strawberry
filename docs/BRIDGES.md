@@ -1,0 +1,147 @@
+# Bridges reais — Fase 2 (Email · Telegram · Matrix)
+
+As três bridges da Fase 2 falam o protocolo Bridge v1 (`docs/EXTENSIONS.md`)
+e correm **como processos separados do utilizador**, com as credenciais apenas
+no ambiente do processo — nunca no manifesto nem no `localStorage` da app.
+Na app: **Extensões** (puzzle na sidebar) → Ligar. O endpoint é editável em
+cada cartão (útil se correres a bridge noutra porta/host).
+
+| Bridge | Porta | API real | Arranque |
+|---|---|---|---|
+| Telegram | 8788 | Bot API oficial | `TELEGRAM_BOT_TOKEN=… node bridges/telegram-bot/server.mjs` |
+| Matrix | 8789 | Client-Server API v3 | `MATRIX_USER_ID=… MATRIX_ACCESS_TOKEN=… node bridges/matrix/server.mjs` |
+| Email | 8790 | IMAP (ler) + SMTP (enviar) | `npm --prefix bridges/email install` + env `IMAP_*` |
+
+Harness HTTP/SSE partilhado: `bridges/common/bridge-server.mjs`;
+normalização: `bridges/common/normalize.mjs`. Cada bridge tem o seu
+`manifest.json` (importável, igual aos cartões pré-instalados na app).
+
+## Telegram (Bot API)
+
+- **Como ligar**: cria um bot com o [@BotFather](https://t.me/BotFather),
+  copia o token e exporta `TELEGRAM_BOT_TOKEN`. Fala com o teu bot no
+  Telegram (ou adiciona-o a grupos) — as conversas aparecem na sidebar.
+- **Honestidade de âmbito**: a Bot API é oficial, mas fala **como bot, não
+  como a tua conta pessoal**. Telegram pessoal (MTProto, sessão de
+  utilizador) é uma fase posterior e exigiria sessão gerida pelo core.
+- **Capabilities**: `sendText reactions reply edit groups`. Long-polling de
+  `getUpdates` (25 s) com dedupe por `chat_id:message_id`; reações via
+  `setMessageReaction`; typing não existe para bots, por isso não anunciado.
+- **Estado**: chats/mensagens em memória da bridge (limitado às últimas 100
+  por conversa). Reiniciar a bridge repopula a partir do polling seguinte.
+
+## Matrix (Client-Server API v3)
+
+- **Como ligar**: `MATRIX_USER_ID=@tu:teu.homeserver` mais
+  `MATRIX_ACCESS_TOKEN` (recomendado) ou `MATRIX_PASSWORD` (a bridge faz
+  login e guarda o token só em memória). `MATRIX_HOMESERVER_URL` opcional
+  (default `https://matrix.org`).
+- **Capabilities**: `sendText media reactions reply edit typing groups`.
+  `/sync` contínuo (30 s) alimenta mensagens, typing (`m.typing`) e
+  não-lidas (`notification_count`); backfill via `/rooms/:id/messages`.
+- Edições são `m.replace` (a bridge normaliza para o id do evento
+  original → `message.updated`); reações são `m.annotation`; reply usa
+  `m.in_reply_to`.
+- **Limite atual**: corpo texto-simples; media é listada (nome/tipo/tamanho)
+  a partir de `m.image/m.file/...`, ainda não descarrega nem envia ficheiros.
+
+## Email (IMAP/SMTP)
+
+- **Como ligar**: `npm --prefix bridges/email install` uma vez, depois
+  `IMAP_HOST`, `IMAP_USER` (endereço completo) e `IMAP_PASS` (password ou
+  app-password do fornecedor — ex.: Gmail exige app-password). Opcionais:
+  `IMAP_PORT/IMAP_BOX/SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS`,
+  `EMAIL_FETCH_LIMIT` (default 30), `EMAIL_POLL_MS` (default 60 s).
+- **Âmbito MVP**: lê a caixa `INBOX`, agrupa por correspondente (remetente
+  nas recebidas; destinatário nas enviadas da própria conta), anexos como
+  `AttachmentRef` (nome · tipo · tamanho). Envio por SMTP com threading
+  (`In-Reply-To`/`References` + `Re: assunto`) ao responder.
+- **Capabilities**: `sendText media reply`. Email não anuncia
+  edit/reaction/typing (a bridge responde 501 se forem chamados).
+- **Limites**: polling em vez de IMAP IDLE; estado em memória (reiniciar =
+  nova sincronização das últimas N mensagens); não marca mensagens como
+  lidas no servidor — as não-lidas vêm da flag `\Seen` na sincronização.
+
+## Testes (sem credenciais reais)
+
+Cada bridge inclui um teste contra um upstream local simulado:
+
+```
+node bridges/telegram-bot/test.mjs   # Bot API falsa: polling, send, edit, SSE
+node bridges/matrix/test.mjs         # homeserver falso: sync, send, m.replace, SSE
+node bridges/email/test.mjs          # parser real (mailparser) s/ servidor IMAP
+```
+
+O arranque da email bridge sem servidor acessível foi também verificado:
+`/health` responde e `/conversations` falha com 502 legível (que a app
+mostra no cartão da extensão).
+
+## Fase 3 — WhatsApp, Signal, Instagram, Messenger (extensões experimentais)
+
+Todas são franchises removíveis: remover no painel apaga conversas/rascunhos/
+agendados da app; a sessão local apaga-se na pasta indicada no cartão.
+
+- **WhatsApp** (`bridges/whatsapp`, 8791, Baileys): QR de dispositivo ligado,
+  chats/grupos, backfill do que o WhatsApp sincroniza no login, enviar texto,
+  editar/apagar/reagir/typing/read-receipts onde o protocolo permite; envio de
+  mídia 501. Correr: `npm install` em `bridges/whatsapp/` +
+  `npm start`, depois ler o QR no painel de Extensões. Teste:
+  `node bridges/whatsapp/test.mjs` (normalização + boot offline; **login real
+  por QR ainda não foi testado** — precisa do teu telemóvel).
+- **Signal** (`bridges/signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
+  experimental. A app arranca a bridge ao ligar; sem conta, `/auth/qr` faz
+  `startLink` uma vez (o URI fica em cache) e `finishLink` bloqueia até
+  aprovares no telemóvel. Estado `logged_in` só após RPC real. Sem editar
+  (a rede não suporta). **Imagens enviam/recebem** (capability `media`): envio
+  como data URIs ao signal-cli, receção com bytes servidos em `GET /media/:id`
+  (cache em `session/media/`); vídeo/outros ficheiros ainda só metadados.
+  Teste com RPC falso:
+  `node bridges/signal/test.mjs`. Instalação e limites: `bridges/signal/README.md`.
+- **Instagram** (`bridges/instagram`, 8793, cookie de sessão): API web
+  não-oficial; hoje só `sendText` de verdade, resto 501. Cookies de sessão
+  guardados só em `bridges/instagram/session/`. Teste com API falsa local:
+  `node bridges/instagram/test.mjs`.
+- **Messenger** (`bridges/messenger`, 8794): **spike honesto** — prova o fluxo
+  de extensão (cookie `c_user`+`xs`, sessão local, logout) mas o upstream não
+  está validado: `/capabilities` devolve `[]` e enviar responde 501.
+  Teste: `node bridges/messenger/test.mjs`.
+
+Para construir uma extensão própria a partir destes moldes:
+`templates/extension-bridge/` + `scripts/validate-extension.mjs` +
+checklist em `docs/EXTENSION_REVIEW.md`.
+
+## Bridge Hub — arranque automático e centralizado
+
+Em vez de gerires terminais e portas à mão, há duas vias automáticas:
+
+- **App desktop (Tauri)**: ao clicares **Ligar** (ou ligares o switch) numa
+  extensão cujo manifesto declara `localBridgeDir`, o núcleo Rust
+  (`src-tauri/src/lib.rs`, `start_bridge`/`stop_bridge`) arranca
+  `node <localBridgeDir>/server.mjs` se estiver parado, espera por `/health`
+  (o log da bridge fica em `.strawberry-bridges/<id>.log`) e mantém o processo
+  enquanto a extensão estiver ligada — incluindo a fase *waiting_qr* do login.
+  **Desligar**, desligar o switch, **Remover**, trocar o endpoint, logout e
+  fechar a app param a bridge (árvore de processos, não só o Node). Ao
+  reabrir a app nada arranca sozinho: cada extensão começa desligada e só
+  volta a correr quando ligares. Sem `localBridgeDir`, a bridge é gerida
+  externamente e a app apenas se liga ao `endpoint`.
+- **Browser/dev**: um só comando para todas —
+  `pnpm bridges` (ou `node scripts/bridge-hub.mjs --only whatsapp,echo --check`
+  para smoke test). Arranca as bridges cujo env esteja definido, confirma
+  `/health` de cada uma e Ctrl+C pára tudo. Para a app web arrancar bridges
+  sob demanda (sem as manter sempre a correr), usa o servidor de controlo:
+  `node scripts/bridge-hub.mjs --control-only` (127.0.0.1:8795,
+  `POST /start?id=&dir=` / `POST /stop?id=`); Ctrl+C pára tudo o que ele arrancou.
+
+Cada extensão mantém o seu porto localhost por dentro (isolamento e
+simplicidade para devs terceiros), mas para o utilizador é invisível — é o
+equivalente ao Beeper esconder as bridges atrás do homeserver (uma porta),
+só com o nosso protocolo leve em vez de uma federação Matrix.
+
+## O que continua fora (como pedido)
+
+Nada disto é núcleo: cada plataforma experimental é uma extensão que se pode
+remover sem resíduo na app. A execução de sidecars pelo core Rust e a guarda
+de credenciais no OS Keychain são a Fase 0 do plano original e podem absorver
+estas bridges sem mudar o protocolo nem a UI — até lá correm como processos
+locais documentados por bridge.
