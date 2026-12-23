@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { DesktopApp } from "./components/app/DesktopApp";
+import { Onboarding } from "./components/onboarding/Onboarding";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -24,6 +25,7 @@ import { Keycap } from "./components/ui/Keycap";
 import { LiquidOpticsDefs } from "./components/ui/RefractiveGlass";
 import { TooltipProvider } from "./components/ui/Tooltip";
 import { cn } from "./lib/cn";
+import { htmlLang, useProfileStore } from "./lib/profile";
 import { useThemeStore, type ThemeMode } from "./lib/theme";
 import { useResolvedTheme } from "./lib/theme-provider";
 import { useThickCaret } from "./lib/useThickCaret";
@@ -52,26 +54,61 @@ export default function App() {
   const [designRoute, setDesignRoute] = useState(() =>
     typeof window !== "undefined" ? window.location.hash.startsWith("#/design") : false,
   );
+  const onboardingCompleted = useProfileStore((s) => s.onboardingCompleted);
+  const language = useProfileStore((s) => s.language);
+  const resolved = useResolvedTheme();
+
+  useTypingGlow();
+  useThickCaret();
+
   useEffect(() => {
     const onHash = () => setDesignRoute(window.location.hash.startsWith("#/design"));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  // A app real é a entrada (Kitchen Sink); o showcase vive em #/design.
-  return designRoute ? <DesignShowcase /> : <DesktopApp />;
+
+  useEffect(() => {
+    document.documentElement.lang = htmlLang(language);
+  }, [language]);
+
+  // Primeiro arranque → onboarding; depois → app real. O showcase vive em #/design.
+  return (
+    <TooltipProvider delayDuration={220} skipDelayDuration={140}>
+      <LiquidOpticsDefs />
+      {designRoute ? (
+        <DesignShowcase />
+      ) : onboardingCompleted ? (
+        <DesktopApp />
+      ) : (
+        <Onboarding />
+      )}
+      <Toaster
+        theme={resolved}
+        position="bottom-right"
+        offset={{ bottom: 112, right: 28 }}
+        mobileOffset={{ bottom: 184, right: 12, left: 12 }}
+        toastOptions={{
+          style: {
+            background: "var(--surface-panel)",
+            border: "1px solid var(--border-soft)",
+            color: "var(--text-primary)",
+            borderRadius: "16px",
+            boxShadow: "var(--shadow-float)",
+            fontFamily: "var(--font-sans)",
+          },
+        }}
+      />
+    </TooltipProvider>
+  );
 }
 
 function DesignShowcase() {
-  useTypingGlow();
-  useThickCaret();
   const mode = useThemeStore((s) => s.mode);
   const setMode = useThemeStore((s) => s.setMode);
   const resolved = useResolvedTheme();
 
   return (
-    <TooltipProvider delayDuration={220} skipDelayDuration={140}>
       <div className="relative isolate min-h-dvh overflow-x-clip bg-canvas text-ink">
-      <LiquidOpticsDefs />
 
       {/* Ambient Aurora bloom */}
       <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[1000px] overflow-hidden">
@@ -407,21 +444,6 @@ function DesignShowcase() {
         </footer>
       </div>
 
-      <Toaster
-        theme={resolved}
-        position="bottom-right"
-        toastOptions={{
-          style: {
-            background: "var(--surface-panel)",
-            border: "1px solid var(--border-soft)",
-            color: "var(--text-primary)",
-            borderRadius: "16px",
-            boxShadow: "var(--shadow-float)",
-            fontFamily: "var(--font-sans)",
-          },
-        }}
-      />
       </div>
-    </TooltipProvider>
   );
 }

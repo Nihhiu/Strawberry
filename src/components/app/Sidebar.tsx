@@ -11,6 +11,8 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { useI18n } from "../../lib/i18n";
+import { nameInitials, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
 import { useAppStore, type InboxView } from "../../lib/store";
 import { Avatar } from "../ui/Avatar";
@@ -25,11 +27,15 @@ const IS_MAC =
   typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
 
 /** Kitchen Sink: exactamente 4 vistas, ícones Lucide (Calendar, não Clock). */
-const NAV: { id: InboxView; label: string; icon: typeof Inbox }[] = [
-  { id: "inbox", label: "Inbox", icon: Inbox },
-  { id: "people", label: "People", icon: Users },
-  { id: "scheduled", label: "Scheduled", icon: Calendar },
-  { id: "archive", label: "Archive", icon: Archive },
+const NAV: {
+  id: InboxView;
+  label: "sidebar.nav.inbox" | "sidebar.nav.people" | "sidebar.nav.scheduled" | "sidebar.nav.archive";
+  icon: typeof Inbox;
+}[] = [
+  { id: "inbox", label: "sidebar.nav.inbox", icon: Inbox },
+  { id: "people", label: "sidebar.nav.people", icon: Users },
+  { id: "scheduled", label: "sidebar.nav.scheduled", icon: Calendar },
+  { id: "archive", label: "sidebar.nav.archive", icon: Archive },
 ];
 
 const PLATFORM_GLYPH: Record<string, string> = {
@@ -177,6 +183,9 @@ export function Sidebar({
   onCloseMobile?: () => void;
   onCollapse?: () => void;
 }) {
+  const { t } = useI18n();
+  const name = useProfileStore((s) => s.name);
+  const authByExtension = useAppStore((s) => s.authByExtension);
   const conversations = useAppStore((s) => s.conversations);
   const scheduled = useAppStore((s) => s.scheduledByConversation);
   const selectedId = useAppStore((s) => s.selectedId);
@@ -288,20 +297,27 @@ export function Sidebar({
   }
 
   const emptyMessage = query.trim()
-    ? "Nenhuma conversa corresponde à pesquisa."
+    ? t("sidebar.emptyQuery")
     : view === "scheduled"
-      ? "Nada agendado. Agenda uma mensagem no composer."
+      ? t("sidebar.emptyScheduled")
       : view === "archive"
-        ? "Sem conversas arquivadas."
+        ? t("sidebar.emptyArchive")
         : view === "people"
-          ? "Sem pessoas nesta vista."
-          : "Sem conversas nesta vista.";
+          ? t("sidebar.emptyPeople")
+          : t("sidebar.emptyDefault");
+  const linkedAccounts = Object.values(authByExtension).filter((a) => a.state === "logged_in").length;
+  const accountMeta =
+    linkedAccounts === 0
+      ? t("sidebar.noAccounts")
+      : linkedAccounts === 1
+        ? t("sidebar.oneAccount")
+        : t("sidebar.nAccounts", { count: linkedAccounts });
 
   return (
     <aside
       ref={rootRef}
       className="flex h-full w-[288px] shrink-0 flex-col bg-sidebar px-3 pb-3 pt-4 text-sidebar-ink"
-      aria-label="Sidebar"
+      aria-label={t("sidebar.label")}
     >
       {/* Gradient shared by the selected nav item's icon (fluid ink).
           userSpaceOnUse na grelha 24x24 do Lucide: com objectBoundingBox
@@ -326,17 +342,17 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            aria-label="Close menu"
+            aria-label={t("sidebar.closeMenu")}
             className="focus-aura -mr-1 -mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.06] hover:text-sidebar-ink"
           >
             <X className="size-5" strokeWidth={1.8} />
           </button>
         ) : onCollapse ? (
-          <Tooltip content="Collapse sidebar" side="bottom" align="end">
+          <Tooltip content={t("sidebar.collapse")} side="bottom" align="end">
             <button
               type="button"
               onClick={onCollapse}
-              aria-label="Collapse sidebar"
+              aria-label={t("sidebar.collapse")}
               data-sidebar-toggle="collapse"
               className="focus-aura -mr-1 -mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.06] hover:text-sidebar-ink"
             >
@@ -358,7 +374,7 @@ export function Sidebar({
         >
           <span className="inline-flex items-center gap-2 leading-none">
             <Plus className="size-[17px] text-[#2B0F18]" strokeWidth={2.4} />
-            New message
+            {t("sidebar.newMessage")}
           </span>
           <Keycap
             variant="ink"
@@ -370,11 +386,11 @@ export function Sidebar({
         {showNewList && (
           <div
             role="menu"
-            aria-label="Conversas existentes"
+            aria-label={t("sidebar.existingConversations")}
             className="absolute inset-x-0 top-[calc(100%+8px)] z-30 max-h-72 overflow-y-auto rounded-[18px] border border-white/10 bg-[#231b20] p-1.5 shadow-float"
           >
             <p className="px-2 pb-1.5 pt-1 font-mono text-[8.5px] font-medium uppercase tracking-[0.14em] text-sidebar-ink-muted">
-              Conversas existentes
+              {t("sidebar.existingConversations")}
             </p>
             {conversations
               .filter((c) => !c.archived)
@@ -406,8 +422,8 @@ export function Sidebar({
       <Input
         inputRef={searchRef}
         leading={<Search />}
-        placeholder="Search people…"
-        aria-label="Search people or conversations"
+        placeholder={t("sidebar.searchPlaceholder")}
+        aria-label={t("sidebar.searchLabel")}
         aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
         inputSize="sm"
         wrapperClassName="sidebar-search relative z-10 mt-3 h-[38px] gap-2 rounded-[14px] border-white/[0.09] px-3 shadow-none [&>span:first-child]:text-sidebar-ink-muted"
@@ -425,8 +441,8 @@ export function Sidebar({
       />
 
       {/* Navigation — Inbox / People / Scheduled / Archive */}
-      <nav aria-label="Inbox views" className="mt-4 flex flex-col gap-0.5">
-        {NAV.map(({ id, label, icon: Icon }) => {
+      <nav aria-label={t("sidebar.nav.inbox")} className="mt-4 flex flex-col gap-0.5">
+        {NAV.map(({ id, label: labelKey, icon: Icon }) => {
           const active = view === id;
           const count = counts[id];
           const showCount = count > 0 && id !== "archive";
@@ -475,7 +491,7 @@ export function Sidebar({
                   active ? "text-transparent" : "text-sidebar-ink-secondary group-hover:text-sidebar-ink",
                 )}
               >
-                {label}
+                {t(labelKey)}
               </span>
               {showCount && (
                 <span
@@ -509,7 +525,7 @@ export function Sidebar({
 
       {/* Recent conversations */}
       <div className="mt-4 px-3 font-mono text-[9px] font-medium uppercase leading-none tracking-[0.08em] text-sidebar-ink-muted">
-        Recent
+        {t("sidebar.recent")}
       </div>
       <div className="mt-1.5 flex-1 overflow-y-auto scrollbar-none pb-2">
         {visible.length === 0 ? (
@@ -521,7 +537,7 @@ export function Sidebar({
             grouped[label].length > 0 ? (
               <div key={label}>
                 <div className="px-3 pb-1 pt-2 font-mono text-[8px] font-medium uppercase leading-none tracking-[0.13em] text-sidebar-ink-muted">
-                  {label}
+                  {t(`sidebar.group.${label}`)}
                 </div>
                 <div className="flex flex-col gap-0.5">
                   {grouped[label].map((c) => (
@@ -542,19 +558,19 @@ export function Sidebar({
       {/* Kitchen Sink account card — the only path into Settings */}
       <div className="mt-auto shrink-0 px-2 pt-3">
         <div className="flex min-h-[56px] items-center gap-2.5 rounded-[16px] border border-white/[0.07] bg-[#221A1E] p-3">
-          <Avatar initials="MS" size="row" tone="peach" />
+          <Avatar initials={nameInitials(name)} size="row" tone="peach" />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-semibold leading-tight text-sidebar-ink">
-              Marina Silva
+              {name}
             </div>
             <div className="mt-1 truncate text-[9.8px] leading-none text-sidebar-ink-muted">
-              Personal · 4 accounts linked
+              {accountMeta}
             </div>
           </div>
-          <Tooltip content="Settings" side="top" align="end">
+          <Tooltip content={t("sidebar.settings")} side="top" align="end">
             <button
               type="button"
-              aria-label="Settings"
+              aria-label={t("sidebar.settings")}
               data-settings-trigger
               onClick={() => setSettingsOpen(true)}
               className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"

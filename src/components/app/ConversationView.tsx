@@ -22,6 +22,7 @@ import {
   Reply,
   Search,
   Send,
+  Settings,
   Smile,
   SmilePlus,
   Sparkles,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
+import { useI18n } from "../../lib/i18n";
 import { PLATFORMS, type AttachmentRef, type Message } from "../../lib/providers/types";
 import { useAppStore } from "../../lib/store";
 import { Avatar } from "../ui/Avatar";
@@ -226,11 +228,15 @@ export function ConversationView({
   onOpenMobile,
   showExpandSidebar = false,
   onExpandSidebar,
+  onOpenSettings,
 }: {
   onOpenMobile?: () => void;
   showExpandSidebar?: boolean;
   onExpandSidebar?: () => void;
+  onOpenSettings?: () => void;
 }) {
+  const { t } = useI18n();
+  const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
   const conversation = useAppStore((s) => s.conversations.find((c) => c.id === s.selectedId));
   // O manifesto da extensão é a fonte atual das capacidades: o snapshot em
   // `conversation.capabilities` pode vir persistido de uma versão antiga.
@@ -359,9 +365,19 @@ export function ConversationView({
   if (!conversation) {
     return (
       <main className="flex flex-1 items-center justify-center bg-canvas p-8 text-center">
-        <div>
+        <div className="flex flex-col items-center">
           <p className="font-display text-2xl">Escolhe uma conversa</p>
           <p className="mt-2 text-sm text-ink-muted">A tua caixa de entrada está à esquerda.</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-settings-trigger
+            className="mt-4 gap-1.5 md:hidden"
+            onClick={() => (onOpenSettings ? onOpenSettings() : setExtensionsOpen(true))}
+          >
+            <Settings className="size-4" aria-hidden />
+            {t("sidebar.settings")}
+          </Button>
         </div>
       </main>
     );
@@ -639,6 +655,20 @@ export function ConversationView({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Mobile: a sidebar está fechada, por isso o header dá acesso
+                direto às definições (mesmo [data-settings-trigger] da sidebar
+                para a restauração de foco no fecho do diálogo). */}
+            <IconButton
+              variant="panel"
+              size="action"
+              data-settings-trigger
+              aria-label={t("sidebar.settings")}
+              tooltip={t("sidebar.settings")}
+              onClick={() => (onOpenSettings ? onOpenSettings() : setExtensionsOpen(true))}
+              className="md:hidden"
+            >
+              <Settings />
+            </IconButton>
             {caps.includes("calls") && (
               <IconButton
                 variant="panel"

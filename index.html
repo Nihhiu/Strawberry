@@ -25,6 +25,13 @@
           if (state.accent === "custom" && /^#[0-9a-fA-F]{6}$/.test(state.customColor || "")) {
             root.style.setProperty("--brand", state.customColor);
           }
+          // Persisted profile language avoids a flash of the wrong <html lang>.
+          var profileRaw = localStorage.getItem("strawberry-profile-v1");
+          if (profileRaw) {
+            var profile = JSON.parse(profileRaw) || {};
+            var lang = (profile.state || {}).language;
+            if (lang === "pt" || lang === "en") root.lang = lang === "pt" ? "pt-PT" : "en";
+          }
         } catch (e) {}
       })();
     </script>

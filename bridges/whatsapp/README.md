@@ -1,11 +1,11 @@
-# Bridge WhatsApp — Strawberry (extensão experimental)
+# WhatsApp Bridge — Strawberry (experimental extension)
 
-Liga a tua conta WhatsApp pessoal à Strawberry via **Baileys** (protocolo
-WhatsApp Web multi-dispositivo), expondo o contrato Bridge v1.1 em
-`http://127.0.0.1:8791`. É uma **extensão removível**: o núcleo da app não
-depende dela; se deixar de funcionar, desinstala-a no painel Extensões.
+Connects your personal WhatsApp account to Strawberry via **Baileys** (multi-device
+WhatsApp Web protocol), exposing the Bridge v1.1 contract at
+`http://127.0.0.1:8791`. It is a **removable extension**: the app core does not
+depend on it; if it stops working, uninstall it from the Extensions panel.
 
-## Correr
+## Run
 
 ```powershell
 cd bridges/whatsapp
@@ -13,32 +13,32 @@ npm install
 npm start
 ```
 
-Depois, na app: **Extensões → WhatsApp → Ligar** e lê o QR com o telemóvel
-(WhatsApp → Definições → Dispositivos ligados). A sessão fica em
-`bridges/whatsapp/session/` (credenciais Baileys, **não commitar**, tratar como
-segredo).
+Then, in the app: **Extensions → WhatsApp → Connect** and scan the QR with your phone
+(WhatsApp → Settings → Linked devices). The session lives in
+`bridges/whatsapp/session/` (Baileys credentials, **do not commit**, treat as
+a secret).
 
-## O que faz / limites honestos
+## What it does / honest limits
 
-- Chats e grupos, mensagens em tempo real, envio de texto, editar/apagar,
-  reações, typing e recibos de leitura conforme o protocolo.
-- Histórico: o que o WhatsApp sincroniza no login (`messages.upsert` append);
-  sem backfill profundo por conversa no MVP.
-- Envio de mídia ainda **não** suportado (501) — a app só guarda referências
-  de anexos (`name`/`meta`), sem bytes.
-- Cliente não-oficial: há risco (baixo mas real) de o WhatsApp restringir a
-  conta por automação. Uso pessoal, volume humano.
+- Chats and groups, real-time messages, text sending, edit/delete,
+  reactions, typing and read receipts as per the protocol.
+- History: whatever WhatsApp syncs on login (`messages.upsert` append);
+  no deep per-conversation backfill in the MVP.
+- Media sending is **not** supported yet (501) — the app only stores attachment
+  references (`name`/`meta`), without bytes.
+- Unofficial client: there is a (low but real) risk that WhatsApp restricts the
+  account for automation. Personal use, human volume.
 
-## Remover por completo
+## Remove completely
 
-1. App: Extensões → WhatsApp → remover (apaga conversas/sessão na app).
-2. Disco: apaga `bridges/whatsapp/session/` (a app não apaga processos nem
-   pastas de bridges externas — isto muda na fase Rust/sidecars).
-3. Opcional: revoga o dispositivo ligado nas definições do WhatsApp.
+1. App: Extensions → WhatsApp → remove (deletes conversations/session in the app).
+2. Disk: delete `bridges/whatsapp/session/` (the app does not delete processes or
+   folders of external bridges — this changes in the Rust/sidecars phase).
+3. Optional: revoke the linked device in WhatsApp settings.
 
-## Desenvolvimento
+## Development
 
-`normalize.mjs` é puro e testável (`npm test` — fixtures Baileys + boot
-offline com `STRAWBERRY_OFFLINE=1`). O desenho — sessão pessoal + QR — é o
-mesmo padrão que os devs de extensões devem seguir; ver
-`docs/EXTENSIONS.md` e `templates/extension-bridge/`.
+`normalize.mjs` is pure and testable (`npm test` — Baileys fixtures + offline
+boot with `STRAWBERRY_OFFLINE=1`). The design — personal session + QR — is the
+same pattern extension developers should follow; see
+`docs/EXTENSIONS.md` and `templates/extension-bridge/`.

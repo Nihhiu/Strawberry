@@ -1,12 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Toaster } from "sonner";
 import { cn } from "../../lib/cn";
-import { useResolvedTheme } from "../../lib/theme-provider";
 import { useAppStore } from "../../lib/store";
-import { useThickCaret } from "../../lib/useThickCaret";
-import { useTypingGlow } from "../../lib/useTypingGlow";
-import { LiquidOpticsDefs } from "../ui/RefractiveGlass";
-import { TooltipProvider } from "../ui/Tooltip";
 import { ConversationView } from "./ConversationView";
 import { SettingsDialog } from "./ExtensionsPanel";
 import { Sidebar } from "./Sidebar";
@@ -18,10 +12,8 @@ import { Sidebar } from "./Sidebar";
  * O showcase de design continua acessível em `#/design`.
  */
 export function DesktopApp() {
-  useTypingGlow();
-  useThickCaret();
-  const resolved = useResolvedTheme();
   const selectedId = useAppStore((s) => s.selectedId);
+  const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const prevCollapsedRef = useRef(sidebarCollapsed);
@@ -53,10 +45,7 @@ export function DesktopApp() {
   }, [mobileOpen]);
 
   return (
-    <TooltipProvider delayDuration={220} skipDelayDuration={140}>
       <div className="flex h-dvh overflow-hidden bg-canvas text-ink">
-        <LiquidOpticsDefs />
-
         {/* Desktop: sidebar fixa 288px, colapsável */}
         <div
           aria-hidden={sidebarCollapsed || undefined}
@@ -91,25 +80,12 @@ export function DesktopApp() {
           onOpenMobile={() => setMobileOpen(true)}
           showExpandSidebar={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
+          onOpenSettings={() => {
+            setMobileOpen(false);
+            setExtensionsOpen(true);
+          }}
         />
         <SettingsDialog />
       </div>
-      <Toaster
-        theme={resolved}
-        position="bottom-right"
-        offset={{ bottom: 112, right: 28 }}
-        mobileOffset={{ bottom: 184, right: 12, left: 12 }}
-        toastOptions={{
-          style: {
-            background: "var(--surface-panel)",
-            border: "1px solid var(--border-soft)",
-            color: "var(--text-primary)",
-            borderRadius: "16px",
-            boxShadow: "var(--shadow-float)",
-            fontFamily: "var(--font-sans)",
-          },
-        }}
-      />
-    </TooltipProvider>
   );
 }

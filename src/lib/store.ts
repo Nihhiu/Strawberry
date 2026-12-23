@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { BridgeAdapter } from "./extensions/bridge";
 import type { InstalledExtension } from "./extensions/manifest";
+import { defaultName, useProfileStore } from "./profile";
 import { BUILTIN_MANIFESTS, builtinInstalled } from "./extensions/manifest";
 import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
 import type {
@@ -436,7 +437,7 @@ export const useAppStore = create<AppState>()(
             id: `out-${Date.now()}`,
             conversationId,
             side: "out",
-            authorName: "Marina Silva",
+            authorName: useProfileStore.getState().name || defaultName(useProfileStore.getState().language),
             text: input.text.trim(),
             atLabel: "Sending…",
             status: "sending",

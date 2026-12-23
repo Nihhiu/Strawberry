@@ -33,7 +33,7 @@ export const GLASS_MODES: {
 }[] = [
   { id: "frost", label: "Frosted", description: "Blur 24 px · saturação 165%", note: "Vidro fosco clássico" },
   { id: "mica", label: "Mica", description: "Blur 38 px · tinta densa", note: "Superfície desktop densa" },
-  { id: "liquid", label: "Liquid", description: "Blur 7 px · Standard", note: "Preset Standard · distorção 124" },
+  { id: "liquid", label: "Liquid", description: "Blur 10 px · Standard refraction", note: "Preset Standard · displacement 84" },
   { id: "clear", label: "Clear", description: "Blur 2 px · rim nítido", note: "Vidro ótico quase transparente" },
   { id: "tinted", label: "Tinted", description: "Blur 20 px · cor da marca", note: "Acento difundido no vidro" },
   { id: "smoked", label: "Smoked", description: "Blur 32 px · overlay escuro", note: "Para media, modais e overlays" },

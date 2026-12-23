@@ -402,8 +402,8 @@
   }
 
   :where(button, a, input, textarea, select, [role="button"], [tabindex]):focus-visible {
-    outline: 1px solid var(--ring-focus);
-    outline-offset: 1px;
+    outline: 2px solid var(--ring-focus);
+    outline-offset: 2px;
   }
 
   ::selection {
@@ -445,6 +445,13 @@
       scroll-behavior: auto !important;
     }
   }
+}
+
+/* Monochrome Berry Bubble: cream body on dark surfaces, ink on light ones.
+   The seven seed holes are true transparent punch-outs in the SVG mask, so
+   brightness(0) only darkens the body while the holes keep showing the backdrop. */
+[data-theme="light"] .brand-mark {
+  filter: brightness(0);
 }
 
 /* ============================== AURORA ACTION ============================= */

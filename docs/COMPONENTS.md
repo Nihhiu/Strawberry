@@ -22,7 +22,11 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | --- | --- | --- |
 | **P0 — MVP do inbox** | Button, IconButton, Input/SearchField, Composer, Switch, Tabs/FilterTab, Badge/CountPill, Avatar, Keycap, MessageBubble, MessageMeta, MessageGroup, DateDivider, CatchUpStrip, ReplyHeader, ScheduledStrip, FileChip, Sidebar, AccountCard, ConversationHeader, ConversationRow, Dropdown/Menu, Tooltip, Toast, Drawer/Sheet, EmptyState, Spinner/Skeleton | Aparecem em quase todos os boards; sem eles não há inbox navegável nem estados de envio/IA. |
 | **P1 — aplicação completa** | Select, Popover, Dialog/Modal, CommandPalette (⌘K), AttachmentTray, ContactInfoDrawer, MessageToolbar, Calendar/DatePicker, Checkbox, Radio, Slider, Progress, VoiceRecorder, EmojiPicker, Credential/PlatformIcon, Banner/Alert, AvatarGroup, SegmentedControl | Necessários para pesquisa, agendamento, definições, anexos e gestão de contas. Alguns são sugeridos pelo mockup (⌘K, “Next send”, “Preferences”, “Edit time”), outros são lacunas claras. |
-| **P2 — polimento** | VirtualizedList, RichTextComposer, LinkPreview, CodeBlock/TokenTable, DataTable, FilePreview/AttachmentViewer, OnboardingTour, ShortcutsSheet, ThemePicker (já existe como Theme Studio), ContextMenu, Tooltip avançado, DragAndDropOverlay | Escala, acessibilidade e power-user; podem esperar. |
+| **P2 — polimento** | VirtualizedList, RichTextComposer, LinkPreview, CodeBlock/TokenTable, DataTable, FilePreview/AttachmentViewer, ShortcutsSheet, ThemePicker (já existe como Theme Studio), ContextMenu, Tooltip avançado, DragAndDropOverlay | Escala, acessibilidade e power-user; podem esperar. |
+
+> **Onboarding de primeiro arranque:** ✅ implementado em `src/components/onboarding/Onboarding.tsx`
+> (3 passos + live preview, `src/lib/profile.ts`, `src/lib/i18n.ts`) e reeditável em Settings
+> («Rever boas-vindas»). Os controlos partilhados vivem em `src/components/preferences/`.
 
 ---
 
@@ -175,9 +179,18 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
    (Pencil, “Editing message”, quote original) e edita a textarea; Save atualiza a bolha
    e marca `Edited`.
 9. **Catch-up:** faixa de resumo IA no topo da conversa, fecha com X.
-10. **Dados canónicos:** Marina Silva (MS), Ana Martins (AM), contagens 6/3/2 na inbox
-    Traditional, 12/86/2 na Sidebar Kitchen Sink. Nunca “Alex Ferreira” nem dados da
-    referência.
+10. **Dados canónicos:** contactos de demonstração (Ana Martins, AM) e identidade do utilizador
+    definida no onboarding (`profile.name`, iniciais dinâmicas, contagem real de
+    `authByExtension`). Nunca “Alex Ferreira” nem “4 accounts connected” da referência.
+11. **Ordem dos blocos da sidebar (contrato com a miniatura):** a sidebar real
+    (`src/components/app/Sidebar.tsx`) e a miniatura sem texto
+    (`SidebarWireframe` em `src/components/preferences/SidebarLayoutPicker.tsx`) seguem
+    exatamente esta sequência: 1 BrandMark + barra do nome · 2 botão primário (CTA) ·
+    3 campo de search · 4 grupo de navegação Inbox · People · Scheduled · Archive
+    (4 linhas ícone + barra/pill) · 5 título Recent + linhas de mensagens · 6 cartão de
+    conta no fundo (avatar circular + 2 linhas). Qualquer alteração de ordem na sidebar
+    real tem de ser replicada na miniatura e vice-versa. A sidebar é sempre ameixa escura
+    nos dois temas; não existem variantes de cor nem `data-sidebar`.
 
 ---
 
@@ -204,7 +217,18 @@ src/components/showcase/
   Foundations.tsx       Tokens, tipografia, raios, Glass Lab
   ComponentsPreview.tsx Demo de primitivos e padrões de mensagem
   InboxPreview.tsx      Composição viva do inbox (envio, schedule, catch-up, reply/edit)
+src/components/preferences/
+  NameField.tsx         Nome (onboarding + Settings)
+  LanguagePicker.tsx    PT-PT / EN (onboarding + Settings)
+  ThemePicker.tsx       Light / Dark / System
+  GlassPicker.tsx       7 swatches de vidro
+  SidebarLayoutPicker.tsx / SidebarWireframe  Layout Strawberry + miniatura
+  AccountConnectCard.tsx / ExtensionLogin     Login QR (3 s) / cookies real
+src/components/onboarding/
+  Onboarding.tsx        Fluxo de primeiro arranque (3 passos + live preview)
 src/lib/
+  profile.ts            Zustand persist strawberry-profile-v1
+  i18n.ts               Dicionário tipado PT-PT / EN
   useTypingGlow.ts      Hook global: data-typing no .focus-gradient mais próximo (glow ao escrever)
 ```
 

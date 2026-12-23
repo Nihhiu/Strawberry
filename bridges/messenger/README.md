@@ -1,28 +1,28 @@
-# Bridge Messenger — SPIKE
+# Messenger Bridge — SPIKE
 
-> **Estado: spike.** Esta bridge prova o fluxo de extensão (importar cookie →
-> sessão local → estado de login → remoção limpa) mas **ainda não fala com o
-> Messenger a sério**: `/conversations` devolve `[]`, as capacidades declaradas
-> são `[]` e enviar/editar/reagir devolvem **501**. Não é uma limitação
-> escondida — está no manifesto e no `GET /capabilities`.
+> **Status: spike.** This bridge proves the extension flow (import cookie →
+> local session → login state → clean removal) but **does not yet talk to
+> Messenger for real**: `/conversations` returns `[]`, the declared capabilities
+> are `[]` and send/edit/react return **501**. This is not a hidden
+> limitation — it is in the manifest and in `GET /capabilities`.
 
-## Correr o spike
+## Run the spike
 
 ```powershell
 node server.mjs          # http://127.0.0.1:8794
 ```
 
-Na app: Extensões → Messenger (spike) → Ligar, cola os cookies `c_user` e `xs`
-de messenger.com (DevTools → Application → Cookies). São guardados apenas em
+In the app: Extensions → Messenger (spike) → Connect, paste the `c_user` and `xs`
+cookies from messenger.com (DevTools → Application → Cookies). They are stored only in
 `bridges/messenger/session/cookie.txt`.
 
-## Próximos passos para sair do spike
+## Next steps to leave the spike
 
-1. Validar um cliente upstream (API web/GraphQL do Messenger) contra `MESSENGER_API_BASE` mockável, como no Instagram.
-2. Mapear threads/items para `normalize.mjs` (funções puras testáveis).
-3. Declarar capacidades reais no manifesto só quando funcionarem de verdade — incluindo o que os chats E2EE não permitem.
-4. Só então ligar `send` e remover o 501.
+1. Validate an upstream client (Messenger web API/GraphQL) against a mockable `MESSENGER_API_BASE`, as in Instagram.
+2. Map threads/items into `normalize.mjs` (pure, testable functions).
+3. Declare real capabilities in the manifest only once they actually work — including what E2EE chats do not allow.
+4. Only then wire up `send` and remove the 501.
 
-Enquanto isso, o valor deste spike é ser o **molde mínimo de uma extensão com
-login por cookie**: manifesto, sessão local, estados de auth e remoção limpa,
-sem o núcleo da app depender dele para nada.
+In the meantime, the value of this spike is being the **minimal mold for an extension with
+cookie login**: manifest, local session, auth states and clean removal,
+without the app core depending on it for anything.
