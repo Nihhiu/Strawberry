@@ -8,7 +8,7 @@ import { buildMessage, formatAttachmentMeta } from "../common/normalize.mjs";
 
 export const PROVIDER_ID = "com.strawberry.signal";
 export const PLATFORM_NAME = "Signal";
-export const CAPABILITIES = ["sendText", "media", "reactions", "reply", "typing", "groups"];
+export const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups", "readReceipts"];
 
 /** signal-cli: contactos [{number|uuid, name|profileName}], grupos [{id,name|title,members}] */
 export function contactName(contact, fallback) {
@@ -50,7 +50,32 @@ export function syncGroupsOf(params) {
  * `reaction`/`remoteDelete` preenchidos e texto vazio — é o servidor que
  * decide aplicá-las à mensagem alvo em vez de criar uma nova.
  */
-export function normalizeEnvelope(params, { names = new Map(), groups = new Map(), myNumber = null, myName = null } = {}) {
+/**
+ * Resolve um IDENTIFICADOR de autor (número/UUID do quote.author) para nome
+ * de exibição: os meus ids viram o meu nome; os outros passam pelos contactos
+ * (com aliases número<->UUID). Se já for um nome, devolve-o tal qual.
+ */
+export function displayNameOf(id, { names = new Map(), aliases = new Map(), myNumber = null, myIds = [], myName = null } = {}) {
+  if (!id) return "";
+  const myIdSet = new Set([myNumber, ...myIds].filter(Boolean));
+  if (myIdSet.has(id)) return myName ?? "Eu";
+  const canonical = aliases.get(id) ?? id;
+  if (myIdSet.has(canonical)) return myName ?? "Eu";
+  return names.get(id) ?? names.get(canonical) ?? String(id);
+}
+
+/**
+ * O identificador é meu? (mesma regra de displayNameOf, sem resolver nome).
+ * A bridge marca as citações próprias com `authorIsYou` e a UI mostra o nome
+ * local do utilizador ("You"/"Eu" ou o nome da app), não o nome do perfil.
+ */
+export function isSelfId(id, { aliases = new Map(), myNumber = null, myIds = [] } = {}) {
+  if (!id) return false;
+  const myIdSet = new Set([myNumber, ...myIds].filter(Boolean));
+  return myIdSet.has(id) || myIdSet.has(aliases.get(id) ?? id);
+}
+
+export function normalizeEnvelope(params, { names = new Map(), groups = new Map(), myNumber = null, myName = null, aliases = new Map(), myIds = [] } = {}) {
   const env = envelopeOf(params);
   const sent = env.syncMessage?.sentMessage ?? null; // mensagem que EU enviei pelo telemóvel
   const data = sent ?? env.dataMessage;
@@ -71,6 +96,10 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
   const authorName = sent
     ? (myName ?? "Eu")
     : (names.get(authorId) ?? names.get(env.source) ?? env.sourceName ?? authorId ?? "Signal");
+  // quote.author é um IDENTIFICADOR (número/UUID), nunca um nome: resolve-o
+  // pelos contactos (com aliases número<->UUID) e mapear-me a mim para o meu
+  // nome de utilizador/perfil.
+  const resolveDisplayName = (id) => displayNameOf(id, { names, aliases, myNumber, myIds, myName });
 
   const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
   // Todos os anexos (não só o primeiro), com campos estruturados + url para
@@ -106,8 +135,20 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
     : null;
   const targetTimestamp = data.delete?.targetTimestamp ?? data.delete?.timestamp ?? null;
   const remoteDelete = Boolean(data.delete);
-  if (text == null && !quote && !reaction && !remoteDelete && !attachments.length) return null;
+  // Edição recebida: dataMessage.editMessage {targetSentTimestamp, message}
+  // (é daqui que o signal-cli imprime "Edit: Target message timestamp").
+  // O servidor aplica o texto novo à mensagem alvo, como reaction/remoteDelete.
+  const editRaw = data.editMessage ?? null;
+  const editTargetTimestamp = editRaw ? Number(editRaw.targetSentTimestamp ?? editRaw.timestamp ?? null) || null : null;
+  const edit =
+    editTargetTimestamp && typeof editRaw?.message === "string"
+      ? { targetTimestamp: editTargetTimestamp, text: editRaw.message }
+      : null;
+  if (text == null && !quote && !reaction && !remoteDelete && !edit && !attachments.length) return null;
 
+  // JsonQuote (0.14): {id: ts da citada, authorNumber, authorUuid, author, text}.
+  const quoteTs = Number(quote?.id ?? quote?.timestamp ?? NaN) || null;
+  const quoteAuthorId = quote?.authorNumber ?? quote?.authorUuid ?? quote?.author ?? "";
   const message = buildMessage({
     id: `${externalId}:${ts}`,
     conversationId: `${PROVIDER_ID}:${externalId}`,
@@ -116,7 +157,15 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
     text: text ?? "",
     ts,
     platformName: PLATFORM_NAME,
-    replyTo: quote ? { author: quote.author ?? "", text: quote.text ?? "" } : undefined,
+    status: sent ? "sent" : undefined,
+    replyTo: quote
+      ? {
+          ...(quoteTs ? { id: `${externalId}:${quoteTs}` } : {}),
+          author: resolveDisplayName(quoteAuthorId),
+          ...(isSelfId(quoteAuthorId, { aliases, myNumber, myIds }) ? { authorIsYou: true } : {}),
+          text: quote.text ?? "",
+        }
+      : undefined,
     attachments: attachments.length ? attachments : undefined,
   });
 
@@ -130,6 +179,7 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
     message,
     reaction,
     remoteDelete,
+    edit,
     targetTimestamp,
   };
 }
@@ -142,6 +192,61 @@ export function typingOf(params) {
   const externalId = typing.groupId ?? env.sourceNumber ?? env.source ?? null;
   if (!externalId) return null;
   return { externalId, typing: typing.action === "START_TYPING" };
+}
+
+/**
+ * Envelope de recibo (receiptMessage) -> {status, timestamps, sourceId} | null.
+ * signal-cli 0.14 jsonRpc: {when, isDelivery, isRead, isViewed, timestamps[]}
+ * — timestamps são os ts das MINHAS mensagens confirmadas; source é quem leu.
+ * Aceita também a forma antiga type: DELIVERY|READ|VIEWED (signald).
+ */
+export function receiptOf(params) {
+  const env = envelopeOf(params);
+  const receipt = env.receiptMessage;
+  if (!receipt || typeof receipt !== "object") return null;
+  const type = typeof receipt.type === "string" ? receipt.type.toUpperCase() : null;
+  const status =
+    receipt.isRead || receipt.isViewed || type === "READ" || type === "VIEWED"
+      ? "read"
+      : receipt.isDelivery || type === "DELIVERY"
+        ? "delivered"
+        : null;
+  if (!status) return null;
+  const raw = Array.isArray(receipt.timestamps) ? receipt.timestamps : receipt.timestamp != null ? [receipt.timestamp] : [];
+  const timestamps = raw.map((t) => Number(t)).filter((t) => Number.isFinite(t) && t > 0);
+  if (!timestamps.length) return null;
+  return {
+    status,
+    timestamps,
+    sourceId: env.sourceNumber ?? env.sourceUuid ?? env.source ?? null,
+  };
+}
+
+/**
+ * Recibos de sync (syncMessage.readMessages[{sender,senderNumber,senderUuid,
+ * timestamp}] — JsonSyncMessage 0.14) -> lista de {status:"read", timestamps,
+ * sourceId}. via DEFENSIVA: as entradas são as leituras feitas noutro
+ * dispositivo; o servidor só as aplica a mensagens OUT, pelo que entradas
+ * sobre mensagens recebidas são inofensivamente ignoradas.
+ */
+export function syncReceiptsOf(params) {
+  const sync = envelopeOf(params)?.syncMessage;
+  if (!sync || typeof sync !== "object") return [];
+  const out = [];
+  for (const list of [sync.readMessages, sync.viewedMessages, sync.viewed]) {
+    if (!Array.isArray(list)) continue;
+    for (const e of list) {
+      if (!e || typeof e !== "object") continue;
+      const ts = Number(e.timestamp ?? e.ts ?? e.sentTimestamp);
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      out.push({
+        status: "read",
+        timestamps: [ts],
+        sourceId: e.senderNumber ?? e.senderUuid ?? e.sender ?? null,
+      });
+    }
+  }
+  return out;
 }
 
 /** Extrai um URI de aprovisionamento (QR) de texto/RPC do `signal-cli link`/`startLink`. */

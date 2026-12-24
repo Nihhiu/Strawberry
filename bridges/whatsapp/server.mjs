@@ -94,6 +94,13 @@ function rememberChat(jid, patch = {}) {
 function applyNormalized(norm, { silent = false, fromHistory = false } = {}) {
   const { externalId, message } = norm;
   const list = messagesByChat.get(externalId) ?? [];
+  // Reply citado (contextInfo.stanzaId): resolve para preview+id se a
+  // mensagem citada já é conhecida; senão fica só o id do outro lado.
+  if (norm.replyWaId && !message.replyTo) {
+    const targetId = `${externalId}:${norm.replyWaId}`;
+    const target = list.find((m) => m.id === targetId);
+    if (target) message.replyTo = { id: targetId, author: target.authorName, text: target.text };
+  }
   const existingAt = list.findIndex((m) => m.id === message.id);
   let stored = message;
   if (existingAt >= 0) {
@@ -118,8 +125,14 @@ function applyNormalized(norm, { silent = false, fromHistory = false } = {}) {
 
 function findRecordByReply(externalId, replyTo) {
   if (!replyTo) return null;
+  // v1.2: id primeiro (índice direto); fallback preview, da mais recente
+  // para trás (antes era a PRIMEIRA com o mesmo texto — duplicados erravam).
+  if (replyTo.id) {
+    const byId = index.get(String(replyTo.id));
+    if (byId) return byId;
+  }
   const list = messagesByChat.get(externalId) ?? [];
-  const found = list.find((m) => m.text === replyTo.text && m.authorName === replyTo.author);
+  const found = [...list].reverse().find((m) => m.text === replyTo.text && m.authorName === replyTo.author);
   return found ? index.get(found.id) : null;
 }
 
@@ -313,7 +326,6 @@ const server = createBridgeServer({
   capabilities: CAPABILITIES,
   onListen: () => {
     console.log(`[whatsapp] bridge em http://127.0.0.1:${PORT} (sessão: ${SESSION_DIR})`);
-    if (!OFFLINE) void connect().catch((error) => setAuth("error", `Falha ao ligar: ${error.message}`));
   },
   handlers: {
     auth: {
@@ -363,24 +375,56 @@ const server = createBridgeServer({
     messages: async (externalId) => messagesByChat.get(externalId) ?? [],
     send: async ({ conversationId, text, replyTo, attachments }) => {
       const s = requireSock();
-      if (!text && attachments?.length) {
-        throw new BridgeError("Envio de mídia ainda não suportado nesta bridge (só texto).", 501);
-      }
       const record = findRecordByReply(conversationId, replyTo);
-      const sent = await s.sendMessage(
-        conversationId,
-        { text: text ?? "" },
-        record?.rawMessage ? { quoted: record.rawMessage } : undefined,
-      );
-      const norm = normalizeBaileysMessage(
-        { key: sent.key, message: sent.message, messageTimestamp: sent.messageTimestamp },
-        {},
-      );
-      if (norm) {
-        const stored = applyNormalized(norm, { silent: true });
+      const quoteOpts = record?.rawMessage ? { quoted: record.rawMessage } : undefined;
+      const sendOne = async (content, opts) => {
+        const sent = await s.sendMessage(conversationId, content, opts);
+        const norm = normalizeBaileysMessage(
+          { key: sent.key, message: sent.message, messageTimestamp: sent.messageTimestamp },
+          {},
+        );
+        if (!norm) throw new BridgeError("O WhatsApp não devolveu a mensagem enviada.", 502);
+        return applyNormalized(norm, { silent: true });
+      };
+      // Bridge v1.2: anexos com bytes (dataBase64). Legenda (text) vai só na
+      // primeira media; sem anexos, comportamento de texto puro mantém-se.
+      if (attachments?.length) {
+        let stored = null;
+        for (const [i, att] of attachments.entries()) {
+          if (!att.dataBase64) {
+            throw new BridgeError(`Anexo "${att.name}" sem bytes para enviar.`, 501);
+          }
+          const buffer = Buffer.from(att.dataBase64, "base64");
+          const mime = att.mimeType || "application/octet-stream";
+          const caption = i === 0 && text ? { caption: text } : {};
+          const opts = i === 0 ? quoteOpts : undefined;
+          if (att.kind === "image" || mime.startsWith("image/")) {
+            stored = await sendOne({ image: buffer, ...caption }, opts);
+          } else if (att.kind === "voice" || att.kind === "audio" || mime.startsWith("audio/")) {
+            // ptt (nota de voz) exige opus/ogg no WhatsApp; outro formato vai
+            // como mensagem de áudio normal — tocável, sem fingir voz.
+            const ptt = att.kind === "voice" && /ogg|opus/i.test(mime);
+            stored = await sendOne(
+              {
+                audio: buffer,
+                mimetype: mime,
+                ptt,
+                ...(att.durationMs ? { seconds: Math.round(att.durationMs / 1000) } : {}),
+              },
+              opts,
+            );
+          } else if (mime.startsWith("video/")) {
+            stored = await sendOne({ video: buffer, ...caption }, opts);
+          } else {
+            stored = await sendOne(
+              { document: buffer, mimetype: mime, fileName: att.name, ...caption },
+              opts,
+            );
+          }
+        }
         return stored;
       }
-      throw new BridgeError("O WhatsApp não devolveu a mensagem enviada.", 502);
+      return sendOne({ text: text ?? "" }, quoteOpts);
     },
     edit: async ({ messageId, text }) => {
       const s = requireSock();
@@ -407,3 +451,6 @@ const server = createBridgeServer({
 
 broadcast = server.broadcast ?? (() => {});
 void server.listen();
+// A ligação ao WhatsApp arranca já (não no onListen): em modo stdio (M2) o
+// harness nunca chama onListen, e sem connect() nunca havia QR nem sessão.
+if (!OFFLINE) void connect().catch((error) => setAuth("error", `Falha ao ligar: ${error.message}`));

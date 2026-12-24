@@ -1,22 +1,73 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::Read as _;
+use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use tauri::{Manager, RunEvent, State};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+mod native_email;
+mod native_matrix;
+mod native_telegram;
 
 /// Supervisor central das bridges locais (Fase 3, arranques automáticos).
 ///
-/// Cada extensão continua a ter o seu processo/porta localhost (isolamento),
-/// mas o utilizador não gere terminais: ao ligar uma extensão na app, o
-/// núcleo arranca a bridge declarada no manifesto (`localBridgeDir`); ao
+/// Cada extensão continua a ter o seu processo (isolamento), mas o
+/// utilizador não gere terminais: ao ligar uma extensão na app, o núcleo
+/// arranca a bridge declarada no manifesto (`localBridgeDir`); ao
 /// desligá-la/removê-la — e quando a app fecha — pára-a (árvore de
 /// processos no Windows, para não deixar netos órfãos como o signal-cli).
 /// Em dev usa o Node do sistema (`node <dir>/server.mjs`); o empacotamento
 /// com binários próprios é a Fase Rust seguinte.
-struct Bridges(Mutex<HashMap<String, Child>>);
+///
+/// Transporte (M2): no desktop as bridges do harness correm em modo stdio
+/// (NDJSON sobre stdin/stdout, zero portas — ver `bridge_rpc`); HTTP
+/// localhost continua disponível para bridges externas e para dev/browser.
+///
+/// M5a: o Telegram corre NATIVO em Rust in-process (thread de polling +
+/// dispatch síncrono no `bridge_rpc`, sem processo filho nem runtime Node)
+/// — ver `native_telegram`. Kill-switch STRAWBERRY_NATIVE=0 volta ao Node.
+/// M5b: o mesmo para o Matrix (`native_matrix`, thread de /sync) e o
+/// Email (`native_email`, thread de polling IMAP + SMTP lettre).
+enum BridgeProc {
+    Process {
+        child: Child,
+        /// Presente só em modo stdio: canal de escrita para a bridge.
+        stdin: Option<Arc<Mutex<ChildStdin>>>,
+        /// Respostas por preencher, correlacionadas por id do pedido.
+        pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>>,
+        next_id: Arc<AtomicU64>,
+    },
+    NativeTelegram {
+        stop: Arc<AtomicBool>,
+        state: Arc<Mutex<native_telegram::BotState>>,
+    },
+    NativeMatrix {
+        stop: Arc<AtomicBool>,
+        state: Arc<Mutex<native_matrix::MatrixState>>,
+    },
+    NativeEmail {
+        stop: Arc<AtomicBool>,
+        state: Arc<Mutex<native_email::EmailState>>,
+    },
+}
+
+impl BridgeProc {
+    fn http(child: Child) -> Self {
+        Self::Process {
+            child,
+            stdin: None,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+}
+
+struct Bridges(Mutex<HashMap<String, BridgeProc>>);
 
 /// Fallback id -> pasta da bridge, para manifestos persistidos antigos sem
 /// `localBridgeDir`. Manifestos novos declaram a pasta no próprio manifesto.
@@ -85,7 +136,21 @@ fn resolve_bridge_dir(id: &str, dir: Option<String>) -> Result<PathBuf, String> 
             candidate.display()
         ));
     }
-    Ok(dir_canon)
+    Ok(strip_verbatim_prefix(dir_canon))
+}
+
+/// O `canonicalize()` do Windows devolve caminhos verbatim (`\\?\C:\…`);
+/// o Node não os aceita como entrada (`EISDIR … lstat 'C:'`). Remove o
+/// prefixo — a validação de contenção já foi feita com o caminho canónico.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
 }
 
 fn safe_log_name(id: &str) -> String {
@@ -148,6 +213,106 @@ fn spawn_bridge(id: &str, dir: Option<String>) -> Result<Child, String> {
         .map_err(|e| format!("falha ao arrancar `node ${}`: {e} (Node está no PATH?)", script.display()))
 }
 
+/// Ficheiro de log da bridge (stderr em modo stdio; stdout+stderr em HTTP).
+fn open_bridge_log(root: &Path, id: &str) -> Option<std::fs::File> {
+    let path = bridge_log_file(root, id);
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()
+}
+
+/// Arranque em modo stdio (M2): sem porta. stdout da bridge é o canal
+/// NDJSON do protocolo — uma thread lê linhas, resolve os pedidos
+/// pendentes por id e reemite as notificações `event` como eventos Tauri
+/// `bridge-event-<id>` para o frontend. stderr continua no ficheiro de log.
+fn spawn_bridge_stdio(id: &str, dir: Option<String>, app: AppHandle) -> Result<BridgeProc, String> {
+    let root = project_root()?;
+    let dir = resolve_bridge_dir(id, dir)?;
+    let script = dir.join("server.mjs");
+    if !script.is_file() {
+        return Err(format!("script da bridge não encontrado: {}", script.display()));
+    }
+
+    let stderr: Stdio = match open_bridge_log(&root, id) {
+        Some(file) => Stdio::from(file),
+        None => Stdio::null(),
+    };
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&script)
+        .current_dir(&dir)
+        .env("STRAWBERRY_TRANSPORT", "stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("falha ao arrancar `node ${}`: {e} (Node está no PATH?)", script.display()))?;
+
+    let stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
+    let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let next_id = Arc::new(AtomicU64::new(1));
+
+    if let Some(stdout) = child.stdout.take() {
+        let pending_thread = Arc::clone(&pending);
+        let event_name = format!("bridge-event-{id}");
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue; // linha não-JSON residual: ignorar, nunca quebrar o canal
+                };
+                if let Some(mid) = v.get("id").and_then(|x| x.as_u64()) {
+                    let tx = pending_thread
+                        .lock()
+                        .ok()
+                        .and_then(|mut m| m.remove(&mid));
+                    if let Some(tx) = tx {
+                        let res = match v.get("error") {
+                            Some(e) => Err(e
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("erro da bridge")
+                                .to_string()),
+                            None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+                        };
+                        let _ = tx.send(res);
+                    }
+                } else if v.get("method").and_then(|m| m.as_str()) == Some("event") {
+                    if let Some(params) = v.get("params").cloned() {
+                        let _ = app.emit(&event_name, params);
+                    }
+                }
+            }
+            if let Ok(mut m) = pending_thread.lock() {
+                for (_, tx) in m.drain() {
+                    let _ = tx.send(Err("bridge terminou".to_string()));
+                }
+            }
+        });
+    }
+
+    Ok(BridgeProc::Process {
+        child,
+        stdin,
+        pending,
+        next_id,
+    })
+}
+
 /// Para um processo e toda a sua árvore (netos como o signal-cli incluídos).
 fn kill_child_tree(child: &mut Child) {
     #[cfg(windows)]
@@ -163,28 +328,223 @@ fn kill_child_tree(child: &mut Child) {
 }
 
 #[tauri::command]
-fn start_bridge(id: String, dir: Option<String>, bridges: State<'_, Bridges>) -> Result<String, String> {
+fn start_bridge(
+    id: String,
+    dir: Option<String>,
+    stdio: bool,
+    app: AppHandle,
+    bridges: State<'_, Bridges>,
+) -> Result<String, String> {
     let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
-    if let Some(child) = map.get_mut(&id) {
-        match child.try_wait() {
-            Ok(Some(_)) => { /* morreu entretanto: rearrancar abaixo */ }
-            Ok(None) => return Ok(format!("{id} já estava a correr (pid {})", child.id())),
-            Err(_) => { /* estado incerto: rearrancar */ }
+    let already = match map.get_mut(&id) {
+        Some(BridgeProc::Process { child, .. }) => match child.try_wait() {
+            Ok(None) => Some(format!("{id} já estava a correr (pid {})", child.id())),
+            _ => None, // morreu entretanto: rearrancar abaixo
+        },
+        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+                        | BridgeProc::NativeEmail { stop, .. }) => {
+            if stop.load(Ordering::SeqCst) {
+                None
+            } else {
+                Some(format!("{id} já estava a correr (nativo Rust)"))
+            }
         }
+        None => None,
+    };
+    if let Some(msg) = already {
+        return Ok(msg);
     }
-    let child = spawn_bridge(&id, dir)?;
-    let pid = child.id();
-    map.insert(id.clone(), child);
-    Ok(format!("{id} arrancou (pid {pid})"))
+    map.remove(&id); // fecha o stdin de um eventual processo morto anterior
+
+    // M5a: Telegram nativo Rust in-process (sem processo Node). O frontend
+    // pede stdio como para as outras bridges do harness; aqui intercetamos
+    // antes do spawn. STRAWBERRY_NATIVE=0 força o caminho Node (fallback).
+    let native_enabled = std::env::var("STRAWBERRY_NATIVE")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    if stdio && id == native_telegram::PROVIDER_ID && native_enabled {
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(native_telegram::BotState::default()));
+        {
+            let app2 = app.clone();
+            let st2 = Arc::clone(&state);
+            let stop2 = Arc::clone(&stop);
+            std::thread::spawn(move || native_telegram::poll_loop(app2, st2, stop2));
+        }
+        map.insert(
+            id.clone(),
+            BridgeProc::NativeTelegram { stop, state },
+        );
+        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
+    }
+
+    // M5b: Matrix nativo Rust in-process (thread de /sync, sem processo Node).
+    if stdio && id == native_matrix::PROVIDER_ID && native_enabled {
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(native_matrix::MatrixState::new()));
+        {
+            let app2 = app.clone();
+            let st2 = Arc::clone(&state);
+            let stop2 = Arc::clone(&stop);
+            std::thread::spawn(move || native_matrix::poll_loop(app2, st2, stop2));
+        }
+        map.insert(
+            id.clone(),
+            BridgeProc::NativeMatrix { stop, state },
+        );
+        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
+    }
+
+    // M5b: Email nativo Rust in-process (polling IMAP + SMTP, sem processo Node).
+    if stdio && id == native_email::PROVIDER_ID && native_enabled {
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(native_email::EmailState::new()));
+        {
+            let app2 = app.clone();
+            let st2 = Arc::clone(&state);
+            let stop2 = Arc::clone(&stop);
+            std::thread::spawn(move || native_email::poll_loop(app2, st2, stop2));
+        }
+        map.insert(
+            id.clone(),
+            BridgeProc::NativeEmail { stop, state },
+        );
+        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
+    }
+
+    let proc_ = if stdio {
+        spawn_bridge_stdio(&id, dir, app)?
+    } else {
+        BridgeProc::http(spawn_bridge(&id, dir)?)
+    };
+    let (pid, modo) = match &proc_ {
+        BridgeProc::Process { child, .. } => (child.id(), if stdio { "stdio" } else { "http" }),
+        BridgeProc::NativeTelegram { .. } | BridgeProc::NativeMatrix { .. }
+            | BridgeProc::NativeEmail { .. } => (0, "nativo"),
+    };
+    map.insert(id.clone(), proc_);
+    Ok(format!("{id} arrancou ({modo}, pid {pid})"))
+}
+
+/// Chamada RPC a uma bridge em modo stdio (mesmos métodos do dispatch do
+/// harness: health, conversations, messages, send, edit, react, delete,
+/// hide, getMedia, auth*). Bloqueia até à resposta da bridge (timeout 180s
+/// para uploads/syncs lentos).
+#[tauri::command]
+async fn bridge_rpc(
+    id: String,
+    method: String,
+    params: Option<Value>,
+    bridges: State<'_, Bridges>,
+) -> Result<Value, String> {
+    // M5a: provider nativo despacha em memória (spawn_blocking), sem canal.
+    let native_state = {
+        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        match map.get(&id) {
+            Some(BridgeProc::NativeTelegram { state, .. }) => Some(Arc::clone(state)),
+            _ => None,
+        }
+    };
+    if let Some(state) = native_state {
+        let params = params.unwrap_or(Value::Null);
+        return tauri::async_runtime::spawn_blocking(move || {
+            native_telegram::dispatch(&state, &method, params)
+        })
+        .await
+        .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
+    }
+    // M5b: provider Matrix nativo despacha em memória (spawn_blocking), sem canal.
+    let matrix_state = {
+        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        match map.get(&id) {
+            Some(BridgeProc::NativeMatrix { state, .. }) => Some(Arc::clone(state)),
+            _ => None,
+        }
+    };
+    if let Some(state) = matrix_state {
+        let params = params.unwrap_or(Value::Null);
+        return tauri::async_runtime::spawn_blocking(move || {
+            native_matrix::dispatch(&state, &method, params)
+        })
+        .await
+        .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
+    }
+    // M5b: provider Email nativo despacha em memória (spawn_blocking), sem canal.
+    let email_state = {
+        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        match map.get(&id) {
+            Some(BridgeProc::NativeEmail { state, .. }) => Some(Arc::clone(state)),
+            _ => None,
+        }
+    };
+    if let Some(state) = email_state {
+        let params = params.unwrap_or(Value::Null);
+        return tauri::async_runtime::spawn_blocking(move || {
+            native_email::dispatch(&state, &method, params)
+        })
+        .await
+        .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
+    }
+    let (stdin, pending, next_id) = {
+        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let proc_ = map
+            .get(&id)
+            .ok_or_else(|| format!("bridge {id} não está a correr"))?;
+        let BridgeProc::Process {
+            stdin, pending, next_id, ..
+        } = proc_
+        else {
+            return Err(format!("bridge {id} não foi arrancada em modo stdio"));
+        };
+        let stdin = stdin
+            .clone()
+            .ok_or_else(|| format!("bridge {id} não foi arrancada em modo stdio"))?;
+        (stdin, Arc::clone(pending), Arc::clone(next_id))
+    };
+    let rpc_id = next_id.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    pending
+        .lock()
+        .map_err(|_| "estado da bridge bloqueado".to_string())?
+        .insert(rpc_id, tx);
+    let req = json!({ "id": rpc_id, "method": method, "params": params.unwrap_or(Value::Null) });
+    {
+        let mut w = stdin.lock().map_err(|_| "stdin da bridge bloqueado".to_string())?;
+        writeln!(w, "{req}").map_err(|e| format!("falha a escrever para a bridge: {e}"))?;
+        let _ = w.flush();
+    }
+    // Espera bloqueante fora do executor async (mpsc + timeout de 180s).
+    let pending_cleanup = Arc::clone(&pending);
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(Duration::from_secs(180))
+    })
+    .await;
+    match joined {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(e))) => Err(e),
+        Ok(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {
+            if let Ok(mut m) = pending_cleanup.lock() {
+                m.remove(&rpc_id);
+            }
+            Err("timeout (180s) à espera da bridge".to_string())
+        }
+        Ok(Err(_)) => Err("bridge terminou sem responder".to_string()),
+        Err(_) => Err("tarefa de espera da bridge falhou".to_string()),
+    }
 }
 
 #[tauri::command]
 fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String> {
     let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
     match map.remove(&id) {
-        Some(mut child) => {
+        Some(BridgeProc::Process { mut child, .. }) => {
             kill_child_tree(&mut child);
             Ok(format!("{id} parado"))
+        }
+        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+                        | BridgeProc::NativeEmail { stop, .. }) => {
+            stop.store(true, Ordering::SeqCst);
+            Ok(format!("{id} parado (nativo Rust)"))
         }
         None => Ok(format!("{id} não estava a correr")),
     }
@@ -194,7 +554,11 @@ fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String
 fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String> {
     let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
     match map.get_mut(&id) {
-        Some(child) => Ok(matches!(child.try_wait(), Ok(None))),
+        Some(BridgeProc::Process { child, .. }) => Ok(matches!(child.try_wait(), Ok(None))),
+        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+                        | BridgeProc::NativeEmail { stop, .. }) => {
+            Ok(!stop.load(Ordering::SeqCst))
+        }
         None => Ok(false),
     }
 }
@@ -216,6 +580,152 @@ fn bridge_logs(id: String) -> Result<String, String> {
     Ok(tail)
 }
 
+/// Um ficheiro de pacote de extensão vindo do frontend (M4): o zip é lido
+/// e validado em JS (zip.ts); aqui volta a validar-se tudo antes de escrever
+/// em disco — o núcleo nunca confia nos paths que chegam pela webview.
+#[derive(serde::Deserialize)]
+struct ImportedFile {
+    path: String,
+    #[serde(rename = "contentBase64")]
+    content_base64: String,
+}
+
+fn base64_value(b: u8) -> Result<u32, String> {
+    match b {
+        b'A'..=b'Z' => Ok((b - b'A') as u32),
+        b'a'..=b'z' => Ok((b - b'a' + 26) as u32),
+        b'0'..=b'9' => Ok((b - b'0' + 52) as u32),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err("base64 inválido num ficheiro do pacote".into()),
+    }
+}
+
+fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 == 1 {
+        return Err("base64 inválido num ficheiro do pacote".into());
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || clean[..clean.len().saturating_sub(pad)].contains(&b'=') {
+        return Err("base64 inválido num ficheiro do pacote".into());
+    }
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for (i, chunk) in clean.chunks(4).enumerate() {
+        let mut vals = [0u32; 4];
+        for (j, &b) in chunk.iter().enumerate() {
+            if b != b'=' {
+                vals[j] = base64_value(b)?;
+            }
+        }
+        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        let bytes_out = if i == clean.chunks(4).count() - 1 { 3 - pad } else { 3 };
+        out.push((n >> 16) as u8);
+        if bytes_out > 1 {
+            out.push((n >> 8) as u8);
+        }
+        if bytes_out > 2 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Path seguro dentro do pacote: mesmo contrato do zip.ts (relativo, sem
+/// ".."/".", sem absolutos nem unidades).
+fn validate_import_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > 512 || path.starts_with('/') || path.contains('\\') {
+        return Err(format!("caminho inseguro no pacote: {path}"));
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return Err(format!("caminho inseguro no pacote: {path}"));
+    }
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!("caminho inseguro no pacote: {path}"));
+        }
+    }
+    Ok(())
+}
+
+/// Importa um pacote de extensão já lido/validado no frontend (M4): escreve
+/// os ficheiros em `.strawberry-extensions/<id>/` (dentro da raiz do projeto,
+/// que `resolve_bridge_dir` aceita) via pasta de staging — em caso de erro
+/// nada fica a meio. Reimportar o mesmo id substitui a pasta anterior.
+/// Devolve o `localBridgeDir` relativo a gravar no registo da extensão.
+#[tauri::command]
+fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String, String> {
+    // Id no mesmo formato do ID_RE dos manifestos: [a-z0-9][a-z0-9.-]+
+    let mut chars = id.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    let rest_ok = id.chars().nth(1).is_some()
+        && id
+            .chars()
+            .skip(1)
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if id.len() < 2 || !first_ok || !rest_ok {
+        return Err(format!("id de extensão inválido: {id}"));
+    }
+    if files.is_empty() || files.len() > 1000 {
+        return Err("pacote de extensão vazio ou demasiado grande".into());
+    }
+
+    let root = project_root()?;
+    let ext_root = root.join(".strawberry-extensions");
+    let staging = ext_root.join(format!(".staging-{id}"));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| format!("limpeza do staging falhou: {e}"))?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| format!("criar pasta de staging falhou: {e}"))?;
+
+    // Qualquer erro a partir daqui limpa o staging (nada fica a meio).
+    let write_result = (|| -> Result<(), String> {
+        let mut total: usize = 0;
+        let mut has_entrypoint = false;
+        for file in &files {
+            validate_import_path(&file.path)?;
+            let data = decode_base64(&file.content_base64)?;
+            total += data.len();
+            if total > 100 * 1024 * 1024 {
+                return Err("pacote de extensão excede 100 MB".into());
+            }
+            if file.path == "server.mjs" {
+                has_entrypoint = true;
+            }
+            let dest = staging.join(&file.path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("criar pastas do pacote falhou: {e}"))?;
+            }
+            std::fs::write(&dest, &data).map_err(|e| format!("escrever {} falhou: {e}", file.path))?;
+        }
+        if !has_entrypoint {
+            return Err("pacote sem server.mjs na raiz".into());
+        }
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    let dest = ext_root.join(&id);
+    if dest.exists() {
+        // Reimportação substitui a versão anterior (fecha a extensão antes
+        // se a pasta estiver em uso pelo processo da bridge).
+        std::fs::remove_dir_all(&dest).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging);
+            format!("substituir a pasta da extensão falhou: {e}")
+        })?;
+    }
+    std::fs::rename(&staging, &dest).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging);
+        format!("mover pacote para o destino falhou: {e}")
+    })?;
+    Ok(format!(".strawberry-extensions/{id}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -225,7 +735,9 @@ pub fn run() {
             start_bridge,
             stop_bridge,
             bridge_status,
-            bridge_logs
+            bridge_logs,
+            bridge_rpc,
+            import_extension_files
         ])
         .build(tauri::generate_context!())
         .expect("error while building Strawberry");
@@ -235,8 +747,15 @@ pub fn run() {
         if matches!(event, RunEvent::Exit) {
             if let Some(state) = handle.try_state::<Bridges>() {
                 if let Ok(mut map) = state.0.lock() {
-                    for (_, mut child) in map.drain() {
-                        kill_child_tree(&mut child);
+                    for (_, proc_) in map.drain() {
+                        match proc_ {
+                            BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
+                            BridgeProc::NativeTelegram { stop, .. }
+                            | BridgeProc::NativeMatrix { stop, .. }
+                        | BridgeProc::NativeEmail { stop, .. } => {
+                                stop.store(true, Ordering::SeqCst)
+                            }
+                        }
                     }
                 }
             }

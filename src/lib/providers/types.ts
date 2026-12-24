@@ -104,8 +104,10 @@ export type MessageStatus =
 export interface AttachmentRef {
   name: string;
   meta: string;
-  kind?: "image" | "file";
+  kind?: "image" | "audio" | "voice" | "file";
   mimeType?: string;
+  /** Duração em ms (áudio/nota de voz), quando a bridge a conhece. */
+  durationMs?: number;
   sizeBytes?: number;
   width?: number;
   height?: number;
@@ -134,14 +136,20 @@ export interface Message {
   edited?: boolean;
   /** Mensagem apagada no provider (o UI mostra uma pill, sem bolha). */
   deleted?: boolean;
-  replyTo?: { author: string; text: string };
+  /** `id` = id da mensagem citada no provider (Bridge v1.2); bridges antigas
+   *  só trazem o preview author/text. `authorIsYou` = a citação é de uma
+   *  mensagem minha — a UI mostra o nome local ("You"/"Eu") em vez do
+   *  `author` do provider. */
+  replyTo?: { id?: string; author: string; text: string; authorIsYou?: boolean };
   reactions?: string[];
   attachments?: AttachmentRef[];
 }
 
 export interface SendInput {
   text: string;
-  replyTo?: { author: string; text: string };
+  /** `id` da mensagem citada quando disponível — a bridge cita por id e só
+   *  usa o preview author/text como fallback (duplicados têm o mesmo texto). */
+  replyTo?: { id?: string; author: string; text: string; authorIsYou?: boolean };
   attachments?: AttachmentRef[];
 }
 
@@ -157,6 +165,8 @@ export interface AuthStatus {
 export type ProviderEvent =
   | { type: "message.created"; conversationId: string; message: Message }
   | { type: "message.updated"; conversationId: string; message: Message }
+  /** Mensagem apagada/remota (por outro cliente ou por esta app noutra sessão). */
+  | { type: "message.deleted"; conversationId: string; messageId: string }
   | { type: "typing"; conversationId: string; typing: boolean }
   | { type: "login.updated"; state: AuthState; detail?: string };
 
@@ -167,6 +177,9 @@ export interface ProviderAdapter {
   listMessages(conversationId: string): Promise<Message[]>;
   sendMessage(conversationId: string, input: SendInput): Promise<Message>;
   editMessage(messageId: string, text: string): Promise<void>;
+  /** Apaga a mensagem NO provider (capability `delete`). Distinto de remover
+   *  só localmente — esse comportamento vive na app/store, não no adapter. */
+  deleteMessage(conversationId: string, messageId: string): Promise<void>;
   reactToMessage(messageId: string, reaction: string): Promise<void>;
   subscribe(handler: (event: ProviderEvent) => void): () => void;
 }

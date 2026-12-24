@@ -1,4 +1,4 @@
-import { ALL_CAPABILITIES, type Capability } from "../providers/types";
+import { ALL_CAPABILITIES, type Capability } from "../providers/types.ts";
 
 /**
  * Manifesto de extensão Strawberry (`.strawberry-extension`).
@@ -28,7 +28,10 @@ export interface ExtensionManifest {
   description?: string;
   platform: { name: string; color: string };
   transport: ExtensionTransport;
-  /** URL base (transport=bridge). Sidecar é executado pelo core nas fases seguintes. */
+  /**
+   * URL base HTTP. Bridge externa: é o único transporte. Sidecar gerido:
+   * usado só no browser/dev (hub); no desktop o núcleo fala stdio (M2).
+   */
   endpoint?: string;
   /**
    * Pasta (relativa à raiz do projeto) com o `server.mjs` da bridge local que
@@ -149,6 +152,14 @@ export interface InstalledExtension {
   enabled: boolean;
   connected: boolean;
   error?: string;
+  /**
+   * Ligação remota (M3b): endpoint fora de localhost — a bridge não corre
+   * como processo local (sem stdio/hub); fala-se HTTP+token com o endpoint
+   * tal como está (PC/VPS/LAN do utilizador). Definido automaticamente ao
+   * trocar o endpoint para um host não-local (ver setExtensionEndpoint).
+   * O token associado NÃO é persistido (só em memória — ver store.ts).
+   */
+  remote?: boolean;
 }
 
 /**
@@ -164,10 +175,11 @@ export const TELEGRAM_MANIFEST: ExtensionManifest = {
   description:
     "Bot API oficial. Corre bridges/telegram-bot com TELEGRAM_BOT_TOKEN=<token do @BotFather>. Fala como bot, não como a tua conta pessoal.",
   platform: { name: "Telegram", color: "#2AABEE" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8788",
   localBridgeDir: "bridges/telegram-bot",
-  capabilities: ["sendText", "reactions", "reply", "edit", "groups"],
+  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "groups"],
   auth: {
     type: "apiKey",
     fields: [{ key: "token", label: "Token do bot (@BotFather)", secret: true, placeholder: "123456:ABC-DEF..." }],
@@ -182,10 +194,11 @@ export const MATRIX_MANIFEST: ExtensionManifest = {
   description:
     "Client-Server API v3. Corre bridges/matrix com MATRIX_USER_ID e MATRIX_ACCESS_TOKEN (ou MATRIX_PASSWORD).",
   platform: { name: "Matrix", color: "#0DBD8B" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8789",
   localBridgeDir: "bridges/matrix",
-  capabilities: ["sendText", "media", "reactions", "reply", "edit", "typing", "groups"],
+  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups"],
   auth: {
     type: "usernamePassword",
     fields: [
@@ -205,7 +218,8 @@ export const EMAIL_MANIFEST: ExtensionManifest = {
   description:
     "IMAP/SMTP da tua conta. Corre bridges/email (npm install) com IMAP_HOST, IMAP_USER e IMAP_PASS. Segredos vivem só no processo da bridge.",
   platform: { name: "Email", color: "#E8A33D" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8790",
   localBridgeDir: "bridges/email",
   capabilities: ["sendText", "media", "reply"],
@@ -230,7 +244,7 @@ export const ECHO_MANIFEST: ExtensionManifest = {
   transport: "bridge",
   endpoint: "http://127.0.0.1:8787",
   localBridgeDir: "samples/echo-bridge",
-  capabilities: ["sendText", "media", "reply", "typing"],
+  capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"],
   auth: { type: "none", fields: [] },
   permissions: ["network:127.0.0.1"],
 };
@@ -242,10 +256,11 @@ export const WHATSAPP_MANIFEST: ExtensionManifest = {
   description:
     "Sessão pessoal via Baileys (protocolo WhatsApp Web). Login por QR na app. Corre bridges/whatsapp (npm install). Risco de banimento por automação não-oficial —experimental.",
   platform: { name: "WhatsApp", color: "#25D366" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8791",
   localBridgeDir: "bridges/whatsapp",
-  capabilities: ["sendText", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
+  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
   auth: { type: "qr", fields: [] },
   permissions: ["network:127.0.0.1", "network:web.whatsapp.com"],
   protocol: "bridge/1.1",
@@ -259,10 +274,11 @@ export const SIGNAL_MANIFEST: ExtensionManifest = {
   description:
     "Via signal-cli >= 0.14 local (modo jsonRpc). Login por QR de dispositivo na app. Experimental.",
   platform: { name: "Signal", color: "#3A76F0" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8792",
   localBridgeDir: "bridges/signal",
-  capabilities: ["sendText", "media", "reactions", "reply", "typing", "groups"],
+  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
   auth: { type: "qr", fields: [] },
   permissions: ["network:127.0.0.1", "network:signal daemon local"],
   protocol: "bridge/1.1",
@@ -276,7 +292,8 @@ export const INSTAGRAM_MANIFEST: ExtensionManifest = {
   description:
     "DMs via API web não-oficial com cookie de sessão. Corre bridges/instagram e cola o cookie na app. Pode partir com mudanças da Meta; risco de checkpoint/banimento.",
   platform: { name: "Instagram", color: "#E1306C" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8793",
   localBridgeDir: "bridges/instagram",
   capabilities: ["sendText"],
@@ -293,7 +310,8 @@ export const MESSENGER_MANIFEST: ExtensionManifest = {
   description:
     "Spike experimental: sessão por cookie guardada localmente, mas o upstream do Messenger ainda não está validado — envio/resposta devolvem 501. Corre bridges/messenger.",
   platform: { name: "Messenger", color: "#E1306C" },
-  transport: "bridge",
+  transport: "sidecar",
+  entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8794",
   localBridgeDir: "bridges/messenger",
   capabilities: ["sendText"],

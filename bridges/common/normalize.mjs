@@ -102,13 +102,20 @@ export function normalizeAttachment(a) {
   const id = a.id ?? a.mediaId ?? undefined;
   const url = a.url ?? (id != null ? `/media/${encodeURIComponent(id)}` : undefined);
   const meta = a.meta ?? formatAttachmentMeta(mimeType, sizeBytes);
-  const kind = a.kind ?? (mimeType?.startsWith("image/") ? "image" : undefined);
+  const kind =
+    a.kind ??
+    (mimeType?.startsWith("image/")
+      ? "image"
+      : mimeType?.startsWith("audio/")
+        ? "audio"
+        : undefined);
   return {
     name: String(name),
     meta,
     ...(kind ? { kind } : {}),
     ...(mimeType ? { mimeType } : {}),
     ...(sizeBytes != null ? { sizeBytes: Number(sizeBytes) } : {}),
+    ...(a.durationMs != null ? { durationMs: Number(a.durationMs) } : {}),
     ...(a.width != null ? { width: Number(a.width) } : {}),
     ...(a.height != null ? { height: Number(a.height) } : {}),
     ...(id != null ? { id: String(id) } : {}),
@@ -137,8 +144,9 @@ export function buildMessage({
   reactions,
   attachments,
 }) {
+  const statusWord = status === "sent" ? "Sent" : status === "read" ? "Seen" : "Delivered";
   const atLabel =
-    side === "out" ? `${timeLabel(ts)} · Delivered` : `${timeLabel(ts)} · ${platformName}`;
+    side === "out" ? `${timeLabel(ts)} · ${statusWord}` : `${timeLabel(ts)} · ${platformName}`;
   return {
     id,
     conversationId,

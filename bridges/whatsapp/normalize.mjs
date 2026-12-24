@@ -7,6 +7,7 @@ export const PROVIDER_ID = "com.strawberry.whatsapp";
 export const PLATFORM_NAME = "WhatsApp";
 export const CAPABILITIES = [
   "sendText",
+  "media",
   "reactions",
   "reply",
   "edit",
@@ -45,9 +46,22 @@ export function attachmentOf(message = {}) {
     const media = message[key];
     if (!media) continue;
     const contentType = media.mimetype ?? `application/${kind}`;
+    // Estruturados (v1.2): nota de voz = audioMessage com ptt=true.
+    const attachKind =
+      kind === "image"
+        ? "image"
+        : kind === "audio"
+          ? media.ptt
+            ? "voice"
+            : "audio"
+          : "file";
     return {
       name: media.fileName ?? `${kind} WhatsApp`,
       meta: formatAttachmentMeta(contentType, media.fileLength),
+      kind: attachKind,
+      mimeType: contentType,
+      ...(media.fileLength != null ? { sizeBytes: Number(media.fileLength) } : {}),
+      ...(media.seconds != null ? { durationMs: Number(media.seconds) * 1000 } : {}),
     };
   }
   return null;

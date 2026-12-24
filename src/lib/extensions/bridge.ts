@@ -41,6 +41,7 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *   GET  /conversations/:id/messages   → Message[]
  *   POST /messages/send { conversationId, text, replyTo?, attachments? } → Message
  *   POST /messages/edit { messageId, text }
+ *   POST /messages/delete { conversationId, messageId }  (v1.2, opcional; 501 sem handler)
  *   POST /messages/react { messageId, reaction }
  *   GET  /events  (SSE: ProviderEvent em JSON, campo `data`)
  *
@@ -52,6 +53,16 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *
  * As conversas/mensagens devolvidas já vêm no formato normalizado de
  * `providers/types.ts`, com providerId = id da extensão.
+ *
+ * Transporte stdio (M2, desktop): os mesmos métodos vão por JSON-RPC
+ * NDJSON para o núcleo Rust (`bridge_rpc`), sem porta nenhuma; eventos
+ * chegam pelo evento Tauri `bridge-event-<id>` e media `/media/:id` vem
+ * como data URL via `getMedia`. Browser/dev continua em HTTP+SSE.
+ *
+ * Token de bridge remota (M3a, só HTTP): se a bridge corre com
+ * STRAWBERRY_BRIDGE_TOKEN, o adapter envia `Authorization: Bearer …` em
+ * fetch e `?token=` só no SSE /events (EventSource não manda headers).
+ * O token vive só em memória de runtime (nunca persistido — ver store.ts).
  */
 export class BridgeAdapter implements ProviderAdapter {
   readonly capabilities: ProviderAdapter["capabilities"];
@@ -61,13 +72,60 @@ export class BridgeAdapter implements ProviderAdapter {
     readonly providerId: string,
     private baseUrl: string,
     capabilities: ProviderAdapter["capabilities"],
+    private readonly stdio = false,
+    private readonly token?: string,
   ) {
     this.capabilities = capabilities;
     this.baseUrl = baseUrl.replace(/\/$/, "");
   }
 
+  private async rpc<T>(method: string, params?: unknown): Promise<T> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>("bridge_rpc", { id: this.providerId, method, params: params ?? null });
+  }
+
+  private externalId(conversationId: string): string {
+    return conversationId.split(":").slice(1).join(":");
+  }
+
+  /** stdio: um URL `/media/:id` vira data URL via RPC (undefined se falhar). */
+  private async resolveMediaUrl(url: string | undefined): Promise<string | undefined> {
+    const match = url?.match(/^\/media\/(.+)$/);
+    if (!match) return url;
+    try {
+      const media = await this.rpc<{ contentType?: string; dataBase64?: string }>("getMedia", {
+        id: decodeURIComponent(match[1]),
+      });
+      return media.dataBase64
+        ? `data:${media.contentType ?? "application/octet-stream"};base64,${media.dataBase64}`
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** stdio: anexos `/media/:id` são descarregados em data URLs via RPC. */
+  private async resolveMediaUrls(messages: Message[]): Promise<Message[]> {
+    if (!this.stdio) return messages;
+    return Promise.all(
+      messages.map(async (m) => {
+        if (!m.attachments?.length) return m;
+        const attachments = await Promise.all(
+          m.attachments.map(async (a) => ({ ...a, url: await this.resolveMediaUrl(a.url) })),
+        );
+        return { ...m, attachments };
+      }),
+    );
+  }
+
+  private authHeaders(): Record<string, string> {
+    return this.token ? { Authorization: `Bearer ${this.token}` } : {};
+  }
+
   private async get<T>(path: string): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      headers: { Accept: "application/json", ...this.authHeaders() },
+    });
     if (!res.ok) throw new Error(`Bridge ${res.status} em ${path}`);
     return (await res.json()) as T;
   }
@@ -75,16 +133,29 @@ export class BridgeAdapter implements ProviderAdapter {
   private async post<T>(path: string, body: unknown): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...this.authHeaders() },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`Bridge ${res.status} em ${path}`);
+    if (!res.ok) {
+      // Propaga o { error } da bridge em vez de um genérico "Bridge 5xx":
+      // é a única pista visível no tooltip "Failed" da mensagem.
+      let detail = "";
+      try {
+        const data = (await res.json()) as { error?: string; message?: string };
+        detail = data.error ?? data.message ?? "";
+      } catch {
+        detail = "";
+      }
+      throw new Error(detail ? `${detail} (Bridge ${res.status} em ${path})` : `Bridge ${res.status} em ${path}`);
+    }
     return (await res.json()) as T;
   }
 
   async health(): Promise<boolean> {
     try {
-      const data = await this.get<{ ok?: boolean }>("/health");
+      const data = this.stdio
+        ? await this.rpc<{ ok?: boolean }>("health")
+        : await this.get<{ ok?: boolean }>("/health");
       return data.ok === true;
     } catch {
       return false;
@@ -92,37 +163,63 @@ export class BridgeAdapter implements ProviderAdapter {
   }
 
   async listConversations(): Promise<Conversation[]> {
-    const list = await this.get<Conversation[]>("/conversations");
-    return list.map((c) => ({
-      ...c,
-      providerId: this.providerId,
-      capabilities: this.capabilities,
-      avatarUrl: absolutizeUrl(this.baseUrl, c.avatarUrl),
-    }));
+    const list = this.stdio
+      ? await this.rpc<Conversation[]>("conversations", {})
+      : await this.get<Conversation[]>("/conversations");
+    return Promise.all(
+      list.map(async (c) => ({
+        ...c,
+        providerId: this.providerId,
+        capabilities: this.capabilities,
+        // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
+        // o avatar em data URL (falha → undefined, a UI usa as iniciais).
+        avatarUrl: this.stdio ? await this.resolveMediaUrl(c.avatarUrl) : absolutizeUrl(this.baseUrl, c.avatarUrl),
+      })),
+    );
   }
 
   async listMessages(conversationId: string): Promise<Message[]> {
-    const externalId = conversationId.split(":").slice(1).join(":");
+    const externalId = this.externalId(conversationId);
+    if (this.stdio) {
+      const list = await this.rpc<Message[]>("messages", { conversationId: externalId });
+      return this.resolveMediaUrls(list);
+    }
     const list = await this.get<Message[]>(`/conversations/${encodeURIComponent(externalId)}/messages`);
     return list.map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m));
   }
 
   async sendMessage(conversationId: string, input: SendInput): Promise<Message> {
-    const externalId = conversationId.split(":").slice(1).join(":");
-    const sent = await this.post<Message>("/messages/send", {
+    const externalId = this.externalId(conversationId);
+    const body = {
       conversationId: externalId,
       text: input.text,
       replyTo: input.replyTo,
       attachments: forWire(input.attachments),
-    });
+    };
+    if (this.stdio) {
+      const sent = await this.rpc<Message>("send", body);
+      const [resolved] = await this.resolveMediaUrls([sent]);
+      return resolved;
+    }
+    const sent = await this.post<Message>("/messages/send", body);
     return withAbsoluteAttachmentUrls(this.baseUrl, sent);
   }
 
   async editMessage(messageId: string, text: string): Promise<void> {
+    if (this.stdio) return this.rpc("edit", { messageId, text });
     await this.post("/messages/edit", { messageId, text });
   }
 
+  /** Bridge v1.2: apaga a mensagem NO provider (≠ hide local). Rejeita com
+   *  erro do post() em bridges sem handler (501) — quem chama decide o fallback. */
+  async deleteMessage(conversationId: string, messageId: string): Promise<void> {
+    const externalId = this.externalId(conversationId);
+    if (this.stdio) return this.rpc("delete", { conversationId: externalId, messageId });
+    await this.post("/messages/delete", { conversationId: externalId, messageId });
+  }
+
   async reactToMessage(messageId: string, reaction: string): Promise<void> {
+    if (this.stdio) return this.rpc("react", { messageId, reaction });
     await this.post("/messages/react", { messageId, reaction });
   }
 
@@ -132,9 +229,10 @@ export class BridgeAdapter implements ProviderAdapter {
    * bridges sem `/messages/hide` devolvem 404 — a remoção fica só na app.
    */
   async hideMessage(conversationId: string, messageId: string): Promise<boolean> {
-    const externalId = conversationId.split(":").slice(1).join(":");
+    const externalId = this.externalId(conversationId);
     try {
-      await this.post("/messages/hide", { conversationId: externalId, messageId });
+      if (this.stdio) await this.rpc("hide", { conversationId: externalId, messageId });
+      else await this.post("/messages/hide", { conversationId: externalId, messageId });
       return true;
     } catch {
       return false;
@@ -144,7 +242,9 @@ export class BridgeAdapter implements ProviderAdapter {
   /** Bridge v1.1: estado de login; `null` se a bridge não implementa /auth/*. */
   async getAuthStatus(): Promise<AuthStatus | null> {
     try {
-      return await this.get<AuthStatus>("/auth/status");
+      return this.stdio
+        ? await this.rpc<AuthStatus>("authStatus")
+        : await this.get<AuthStatus>("/auth/status");
     } catch {
       return null;
     }
@@ -153,7 +253,9 @@ export class BridgeAdapter implements ProviderAdapter {
   /** Bridge v1.1: QR atual (data URL ou URI em texto); `null` se indisponível. */
   async getAuthQr(): Promise<string | null> {
     try {
-      const data = await this.get<{ qr?: string }>("/auth/qr");
+      const data = this.stdio
+        ? await this.rpc<{ qr?: string }>("authQr")
+        : await this.get<{ qr?: string }>("/auth/qr");
       return data.qr ?? null;
     } catch {
       return null;
@@ -162,18 +264,54 @@ export class BridgeAdapter implements ProviderAdapter {
 
   /** Bridge v1.1: importa cookie de sessão (enviado só para 127.0.0.1). */
   async submitAuthCookie(value: string): Promise<AuthStatus> {
-    return this.post<AuthStatus>("/auth/cookie", { value });
+    return this.stdio
+      ? this.rpc<AuthStatus>("authCookie", { value })
+      : this.post<AuthStatus>("/auth/cookie", { value });
   }
 
   /** Bridge v1.1: termina a sessão remota e apaga a sessão local da bridge. */
   async logout(): Promise<void> {
+    if (this.stdio) return this.rpc("authLogout", {});
     await this.post("/auth/logout", {});
   }
 
   subscribe(handler: (event: ProviderEvent) => void): () => void {
+    if (this.stdio) {
+      // Eventos via Tauri (`bridge-event-<id>`), reemitidos pelo supervisor Rust.
+      let unlisten: (() => void) | undefined;
+      let cancelled = false;
+      void import("@tauri-apps/api/event")
+        .then(({ listen }) =>
+          listen<ProviderEvent>(`bridge-event-${this.providerId}`, (e) => {
+            const event = e.payload;
+            if (event.type === "message.created" || event.type === "message.updated") {
+              void this.resolveMediaUrls([event.message]).then(([message]) =>
+                handler({ ...event, message }),
+              );
+            } else {
+              handler(event);
+            }
+          }),
+        )
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {
+          /* sem Tauri: nenhuma subscrição */
+        });
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
+    }
     if (typeof EventSource === "undefined") return () => {};
     this.source?.close(); // reconexão: nunca duas ligações SSE ao mesmo tempo
-    this.source = new EventSource(`${this.baseUrl}/events`);
+    // EventSource não envia headers: com token, vai em ?token= (só aqui).
+    const eventsUrl = this.token
+      ? `${this.baseUrl}/events?token=${encodeURIComponent(this.token)}`
+      : `${this.baseUrl}/events`;
+    this.source = new EventSource(eventsUrl);
     this.source.onmessage = (ev) => {
       try {
         const event = JSON.parse(ev.data) as ProviderEvent;
@@ -191,4 +329,16 @@ export class BridgeAdapter implements ProviderAdapter {
       this.source = null;
     };
   }
+}
+
+/** Factory com transporte à escolha: stdio (desktop gerido) ou HTTP (externo/browser).
+ *  `token` (M3a) só se aplica ao HTTP de bridges remotas com STRAWBERRY_BRIDGE_TOKEN. */
+export function createBridgeAdapter(
+  providerId: string,
+  endpoint: string,
+  capabilities: ProviderAdapter["capabilities"],
+  stdio = false,
+  token?: string,
+): BridgeAdapter {
+  return new BridgeAdapter(providerId, endpoint, capabilities, stdio, token);
 }

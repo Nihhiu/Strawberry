@@ -1,6 +1,6 @@
 # Bridges reais — Fase 2 (Email · Telegram · Matrix)
 
-As três bridges da Fase 2 falam o protocolo Bridge v1 (`docs/EXTENSIONS.md`)
+As três bridges da Fase 2 falam o protocolo Bridge v1 + v1.2 aditivo (`docs/EXTENSIONS.md`)
 e correm **como processos separados do utilizador**, com as credenciais apenas
 no ambiente do processo — nunca no manifesto nem no `localStorage` da app.
 Na app: **Extensões** (puzzle na sidebar) → Ligar. O endpoint é editável em
@@ -16,6 +16,63 @@ Harness HTTP/SSE partilhado: `bridges/common/bridge-server.mjs`;
 normalização: `bridges/common/normalize.mjs`. Cada bridge tem o seu
 `manifest.json` (importável, igual aos cartões pré-instalados na app).
 
+**Bridge v1.2 (M1):** `POST /messages/delete` apaga na plataforma real —
+Telegram via `deleteMessage`, Matrix via redact (`PUT …/redact/…`), WhatsApp
+via `sendMessage(jid, { delete: waKey })` do Baileys (handler já existia,
+passou a ser roteado pelo harness), Signal via `remoteDelete` do signal-cli.
+Email/Instagram/Messenger continuam sem handler: o harness responde 501 e a
+capability `delete` **não** é declarada. As replies resolvem-se por
+`replyTo.id` (fallback autor/texto só para clientes antigos) e os anexos de
+áudio carregam `kind: "audio"|"voice"` + `durationMs`.
+
+**Envio de media (M1b) + stdio (M2):** Telegram envia media por multipart
+(`sendPhoto`/`sendAudio`/`sendVoice`/`sendVideo`/`sendDocument`) e o Matrix
+faz upload `mxc://` + eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
+sem `dataBase64` respondem 501. O Signal ganhou `edit` + `delete` reais
+(verificado na fonte do signal-cli, `client/src/jsonrpc.rs`): editar é
+`send` com `editTimestamp` = ts da mensagem original; apagar é o método
+`remoteDelete {targetTimestamp, recipients, groupIds}` — ambos só para
+mensagens próprias (`side: "out"`), como no protocolo. Edições recebidas
+(`dataMessage.editMessage`) aplicam-se à mensagem alvo tal como
+reações/remote-deletes recebidos.
+No desktop, as bridges do harness correm em **modo stdio** (NDJSON sobre
+stdin/stdout, zero portas; `STRAWBERRY_TRANSPORT=stdio`, supervisor Rust em
+`src-tauri/src/lib.rs`); browser/dev mantém HTTP pelo hub e a bridge echo
+continua HTTP.
+
+**Token em bridges remotas (M3a):** com `STRAWBERRY_BRIDGE_TOKEN` definido
+no processo da bridge, o harness HTTP exige `Authorization: Bearer <token>`
+(ou `X-Bridge-Token`) em todos os endpoints exceto `GET /health` — 401 sem
+token válido; o SSE aceita `?token=` como fallback (só `/events`). Sem a
+variável, comportamento local atual. Isto é a fundação para o cliente fino
+(Android) falar com a bridge no PC/VPS; não substitui TLS/rede privada.
+
+**Pairing na app (M3b):** endpoint+token fazem-se nos detalhes da
+extensão — código colável (JSON ou `strawberry://pair?…`), campo de
+token e teste de ligação antes de aplicar. Endpoint fora de localhost
+passa a ligação a modo remoto (HTTP direto, sem arrancar processo
+local); o token fica só em memória da sessão.
+
+**Catálogo e pacotes (M4):** extensões de terceiros instalam-se por
+catálogo JSON (URL) ou pacote `.zip` (`manifest.json` + `server.mjs`).
+No desktop o núcleo extrai o pacote para `.strawberry-extensions/<id>/`
+e a bridge corre em stdio como as built-ins; remotas do catálogo
+(endpoint) não precisam de ficheiros. No browser, zip não corre código —
+só bridges remotas. Detalhe do formato em `docs/EXTENSIONS.md`.
+
+**Telegram nativo Rust (M5a):** no desktop a bridge do Telegram corre
+in-process no núcleo Rust (mesmo contrato, mesmos eventos, zero
+processo Node — o bridge Node idle mede ~71,5 MB). `STRAWBERRY_NATIVE=0`
+volta ao bridge Node em stdio. As restantes built-ins continuam Node
+em stdio (WhatsApp/Signal/Instagram/Messenger).
+
+**Matrix e Email nativos Rust (M5b):** o mesmo para o Matrix
+(`/sync`, login, mxc, redact — Node idle ~70,2 MB) e o Email (IMAP
+`imap`+`mailparse`, envio SMTP `lettre` com threading — Node idle
+~97,6 MB), em `src-tauri/src/native_matrix.rs` e
+`src-tauri/src/native_email.rs`. Sem config, poller inativo com log
+(o Node sairia com erro). Delete no Email continua 501 sem capability.
+
 ## Telegram (Bot API)
 
 - **Como ligar**: cria um bot com o [@BotFather](https://t.me/BotFather),
@@ -24,7 +81,7 @@ normalização: `bridges/common/normalize.mjs`. Cada bridge tem o seu
 - **Honestidade de âmbito**: a Bot API é oficial, mas fala **como bot, não
   como a tua conta pessoal**. Telegram pessoal (MTProto, sessão de
   utilizador) é uma fase posterior e exigiria sessão gerida pelo core.
-- **Capabilities**: `sendText reactions reply edit groups`. Long-polling de
+- **Capabilities**: `sendText media reactions reply edit delete groups`. Long-polling de
   `getUpdates` (25 s) com dedupe por `chat_id:message_id`; reações via
   `setMessageReaction`; typing não existe para bots, por isso não anunciado.
 - **Estado**: chats/mensagens em memória da bridge (limitado às últimas 100
@@ -36,14 +93,17 @@ normalização: `bridges/common/normalize.mjs`. Cada bridge tem o seu
   `MATRIX_ACCESS_TOKEN` (recomendado) ou `MATRIX_PASSWORD` (a bridge faz
   login e guarda o token só em memória). `MATRIX_HOMESERVER_URL` opcional
   (default `https://matrix.org`).
-- **Capabilities**: `sendText media reactions reply edit typing groups`.
+- **Capabilities**: `sendText media reactions reply edit delete typing groups`.
   `/sync` contínuo (30 s) alimenta mensagens, typing (`m.typing`) e
   não-lidas (`notification_count`); backfill via `/rooms/:id/messages`.
 - Edições são `m.replace` (a bridge normaliza para o id do evento
   original → `message.updated`); reações são `m.annotation`; reply usa
   `m.in_reply_to`.
-- **Limite atual**: corpo texto-simples; media é listada (nome/tipo/tamanho)
-  a partir de `m.image/m.file/...`, ainda não descarrega nem envia ficheiros.
+- **Envio de media (M1b)**: upload `/media/v3/upload` + `m.image`/`m.audio`/
+  `m.video`/`m.file` com `info` (mimetype, size, duration em ms para áudio);
+  a legenda vai no primeiro anexo. Na **receção**, media continua só
+  metadados (nome/tipo/tamanho) a partir de `m.image/m.file/...` — ainda não
+  descarrega ficheiros recebidos.
 
 ## Email (IMAP/SMTP)
 

@@ -547,17 +547,37 @@ export function InboxPreview() {
                             >
                               {message.replyTo && (
                                 <div
+                                  title={message.replyTo.text}
                                   className={cn(
-                                    "mb-1.5 rounded-[10px] border-l-2 px-2.5 py-1 text-left text-[11.5px] leading-snug",
-                                    message.side === "in"
-                                      ? "border-berry/40 bg-ink/[0.05]"
-                                      : "border-white/25 bg-white/[0.08]",
+                                    "mb-2 flex gap-2 rounded-[10px] px-2.5 py-2 text-left",
+                                    message.side === "in" ? "bg-berry/[0.08]" : "bg-white/[0.12]",
                                   )}
                                 >
-                                  <span className="block font-semibold opacity-80">
-                                    {message.replyTo.author}
+                                  <span
+                                    aria-hidden
+                                    className={cn(
+                                      "w-[3px] shrink-0 rounded-full",
+                                      message.side === "in" ? "bg-berry" : "bg-white/70",
+                                    )}
+                                  />
+                                  <span className="min-w-0">
+                                    <span
+                                      className={cn(
+                                        "block truncate text-[12px] font-semibold leading-tight",
+                                        message.side === "in" ? "text-berry" : "text-white",
+                                      )}
+                                    >
+                                      {message.replyTo.author}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "mt-0.5 block text-[12.5px] leading-snug line-clamp-2",
+                                        message.side === "in" ? "text-ink-secondary" : "text-white/85",
+                                      )}
+                                    >
+                                      {message.replyTo.text}
+                                    </span>
                                   </span>
-                                  <span className="block truncate opacity-70">{message.replyTo.text}</span>
                                 </div>
                               )}
                               {message.text}

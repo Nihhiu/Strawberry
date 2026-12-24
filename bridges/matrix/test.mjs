@@ -17,6 +17,8 @@ const now = Date.now();
 
 let pushed = false;
 const sentBodies = [];
+const redactUrls = [];
+const uploads = [];
 
 function joinedRoom(events, { typing = [], unread = 0 } = {}) {
   return {
@@ -51,7 +53,13 @@ const mock = createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${MOCK_PORT}`);
   const chunks = [];
   for await (const c of req) chunks.push(c);
-  const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+  const raw = Buffer.concat(chunks);
+  let body = {};
+  try {
+    body = raw.length ? JSON.parse(raw.toString()) : {};
+  } catch {
+    body = {}; // upload de media: bytes não-JSON
+  }
   const json = (obj, status = 200) => {
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(obj));
@@ -74,6 +82,18 @@ const mock = createServer(async (req, res) => {
       next_batch: "s2",
       rooms: { join: { [ROOM]: joinedRoom([pushEvent]) } },
     });
+  }
+  if (url.pathname.includes("/_matrix/media/v3/upload")) {
+    uploads.push({
+      filename: url.searchParams.get("filename"),
+      contentType: req.headers["content-type"],
+      bytes: raw.toString(),
+    });
+    return json({ content_uri: "mxc://test/media1" });
+  }
+  if (url.pathname.includes("/redact/")) {
+    redactUrls.push(url.pathname);
+    return json({ event_id: "$redacted:test" });
   }
   if (url.pathname.includes("/send/")) {
     sentBodies.push(body);
@@ -124,6 +144,9 @@ try {
   }, "bridge /health");
   assert(health.ok === true, "health ok");
 
+  const caps = await (await fetch(`${BASE}/capabilities`)).json();
+  assert(caps.capabilities.includes("delete"), "capabilities inclui delete (v1.2)");
+
   const conversations = await waitFor(async () => {
     const list = await (await fetch(`${BASE}/conversations`)).json();
     return list.length > 0 ? list : null;
@@ -142,6 +165,86 @@ try {
   })).json();
   assert(sent.id === `${ROOM}:$sent:test` && sent.status === "delivered", "send via PUT /send/m.room.message");
   assert(sentBodies.some((b) => b.body === "resposta do teste" && b.msgtype === "m.text"), "mock recebeu o conteúdo certo");
+
+  // M1b: envio de media — upload mxc:// + evento m.image com legenda.
+  const mediaRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: ROOM,
+      text: "legenda da foto",
+      attachments: [
+        { name: "foto.png", kind: "image", mimeType: "image/png", dataBase64: Buffer.from("fake-png-bytes").toString("base64") },
+      ],
+    }),
+  });
+  assert(mediaRes.ok, "send com anexo imagem aceite");
+  assert(
+    uploads.some((u) => u.filename === "foto.png" && u.contentType === "image/png" && u.bytes === "fake-png-bytes"),
+    "upload mxc recebeu filename/content-type/bytes",
+  );
+  assert(
+    sentBodies.some((b) => b.msgtype === "m.image" && b.url === "mxc://test/media1" && b.body === "legenda da foto" && b.info?.size === 14),
+    "evento m.image com url mxc e legenda",
+  );
+
+  // M1b: áudio/voz → m.audio com info.duration (ms).
+  const audioRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: ROOM,
+      text: "",
+      attachments: [
+        { name: "voz.ogg", kind: "voice", mimeType: "audio/ogg", durationMs: 4200, dataBase64: Buffer.from("fake-ogg").toString("base64") },
+      ],
+    }),
+  });
+  assert(audioRes.ok, "send com anexo voice aceite");
+  assert(
+    sentBodies.some((b) => b.msgtype === "m.audio" && b.info?.duration === 4200 && b.info?.mimetype === "audio/ogg"),
+    "evento m.audio com duration em ms",
+  );
+
+  // Anexo sem bytes → 501 honesto.
+  const noBytesRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: ROOM,
+      text: "",
+      attachments: [{ name: "sem-bytes.png", kind: "image", mimeType: "image/png" }],
+    }),
+  });
+  assert(noBytesRes.status === 501, "anexo sem dataBase64 → 501");
+
+  // v1.2: reply resolvido por replyTo.id mesmo com author/text errados.
+  const replyRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: ROOM,
+      text: "a responder por id",
+      replyTo: { id: incoming.id, author: "Autor Errado", text: "Texto errado de propósito" },
+    }),
+  });
+  assert(replyRes.ok, "send com replyTo.id aceite");
+  assert(
+    sentBodies.some((b) => b.body === "a responder por id" && b["m.relates_to"]?.["m.in_reply_to"]?.event_id === "$ev1:test"),
+    "m.in_reply_to.event_id vem de replyTo.id",
+  );
+
+  // v1.2: delete remoto chama PUT /redact/ no homeserver.
+  const deleteRes = await fetch(`${BASE}/messages/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messageId: incoming.id }),
+  });
+  assert(deleteRes.ok, "redact aceite");
+  assert(
+    redactUrls.some((u) => decodeURIComponent(u).includes("$ev1:test")),
+    "mock recebeu redact do evento $ev1:test",
+  );
 
   const editRes = await fetch(`${BASE}/messages/edit`, {
     method: "POST",

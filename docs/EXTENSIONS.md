@@ -1,4 +1,4 @@
-# Extensões Strawberry — protocolo Bridge v1.1
+# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 aditivo
 
 Uma extensão liga uma plataforma de mensagens à caixa de entrada unificada
 **sem correr dentro do WebView**. É um servidor (bridge) ou, mais tarde, um
@@ -14,7 +14,7 @@ Ver `samples/echo-bridge/manifest.json`. Esquema validado em
 | `id` | sim | `com.exemplo.plataforma` (minúsculas, pontos e hífenes) |
 | `name`, `version` | sim | |
 | `platform.name/color` | sim | Nome/cor mostrados na sidebar e no dot |
-| `transport` | sim | `bridge` (HTTP/SSE) ou `sidecar` (executado pelo core — fase seguinte) |
+| `transport` | sim | `bridge` (HTTP/SSE) ou `sidecar` (executado pelo core via stdio — M2, ver abaixo) |
 | `endpoint` | bridge | URL base, ex.: `http://127.0.0.1:8787` |
 | `localBridgeDir` | — | Pasta relativa (dentro do projeto) com o `server.mjs` da bridge que o núcleo pode arrancar/parar ao ligar/desligar a extensão. Ausente = bridge gerida externamente (a app só se liga ao `endpoint`) |
 | `entrypoint` | sidecar | Caminho do executável dentro do pacote |
@@ -39,6 +39,7 @@ POST /messages/send { conversationId, text, replyTo?, attachments? } → Message
 POST /messages/edit { messageId, text }
 POST /messages/react { messageId, reaction }
 POST /messages/hide { conversationId, messageId }   (opcional; ver abaixo)
+POST /messages/delete { messageId }                 (v1.2, opcional; ver abaixo)
 GET  /events                    → SSE, `data: <ProviderEvent JSON>`
 ```
 
@@ -50,6 +51,139 @@ o devolver nas listas — assim a remoção sobrevive a reconnects e a outras
 instalações da app. Sem handler, a remoção fica só no cliente. Ocultar na
 bridge **não** apaga nada no provider (para isso existe a capability `delete`,
 quando o provider a suporta).
+
+**Bridge v1.2 (aditivo — manifestos `bridge/1.1` continuam válidos):**
+
+- **`POST /messages/delete` — delete remoto ≠ hide.** Apaga a mensagem *no
+  provider* (ex.: `deleteMessage` na Bot API do Telegram, redact no Matrix,
+  `delete` no Baileys). Só declarar a capability `delete` se o handler chamar
+  mesmo o upstream. Sem handler, o harness responde **501** — comportamento
+  honesto: a app sabe que nada foi apagado fora do cliente e faz fallback para
+  remoção local + hide. Ao apagar, emitir também o evento SSE
+  `{ "type": "message.deleted", "conversationId": ..., "messageId": ... }`
+  para outras sessões convergirem.
+- **`replyTo.id`:** o envio recebe `replyTo: { id?, author?, text? }`. Resolver
+  primeiro pelo `id` (sem ambiguidade com textos duplicados) e só depois pelo
+  fallback `author`/`text` (clientes antigos). As mensagens recebidas devem
+  trazer o `id` da mensagem citada sempre que o upstream o expuser.
+- **Áudio:** `AttachmentRef.kind` aceita agora `"audio"` e `"voice"` (nota de
+  voz), com `durationMs` opcional. Áudio descarregado expõe-se como os outros
+  anexos (URL via `/media/:id`); um anexo recebido com `kind: "audio"|"voice"`
+  e `url` é reproduzível na app. Nunca inferir `"voice"` de um ficheiro
+  genérico enviado pelo utilizador — voz é-semântica do upstream (ex.: ptt).
+- **Envio de media (M1b):** anexos em `send` com `dataBase64` são enviados ao
+  provider (Telegram: `sendPhoto/sendAudio/sendVoice/sendVideo/sendDocument`
+  multipart; Matrix: upload `/media/v3/upload` → `mxc://` + `m.image/m.audio/
+  m.video/m.file`; WhatsApp: Baileys image/audio/ptt/video/document). Cada
+  anexo é uma mensagem própria no provider; a legenda vai no primeiro. Anexo
+  sem `dataBase64` → **501** (nunca fingir envio). Só declarar `media` se o
+  envio estiver mesmo implementado.
+
+**Transporte stdio (M2 — desktop, zero portas):** com `transport: "sidecar"`
+(manifesto) e o harness a correr com `STRAWBERRY_TRANSPORT=stdio`, os mesmos
+handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
+
+```
+→ {"id":1,"method":"send","params":{"conversationId":"42","text":"oi"}}
+← {"id":1,"result":{ ...Message }}
+← {"id":2,"error":{"code":501,"message":"delete não implementado nesta bridge"}}
+← {"method":"event","params":{"type":"message.created", ...}}   (substitui o SSE)
+```
+
+Métodos: `health`, `capabilities`, `conversations`, `messages`, `send`,
+`edit`, `react`, `delete`, `hide`, `getMedia` (devolve `{contentType,
+dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout` — mesma
+semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
+supervisiona estes processos e faz a ponte (`bridge_rpc` + eventos Tauri
+`bridge-event-<id>`); nenhuma porta local é aberta. No browser/dev (e para
+bridges externas/echo) o transporte continua a ser HTTP+SSE via hub. stdout
+é o canal do protocolo: logs da bridge têm de ir para stderr.
+
+**Bridge remota com token (M3a — só HTTP):** uma bridge do harness pode
+exigir `STRAWBERRY_BRIDGE_TOKEN` (ou opt `token`): todos os endpoints
+(exceto `GET /health`, probe do hub) passam a exigir
+`Authorization: Bearer <token>` ou `X-Bridge-Token: <token>` e respondem
+**401** sem token válido. O cliente (`BridgeAdapter` com token em runtime)
+envia o Bearer em fetch; no SSE usa `?token=` porque `EventSource` não
+manda headers — esse fallback só vale para `/events` (nas outras rotas
+`?token=` continua a dar 401) e é mais fraco (a query pode acabar em
+logs), por isso prefere sempre o header. Sem token configurado, o
+comportamento local histórico mantém-se. O transporte stdio ignora o
+token (canal local do supervisor). O token **não** é TLS: para expor a
+bridge fora do localhost, coloca-a atrás de HTTPS/reverse-proxy ou de
+uma rede privada (ex.: Tailscale). Na app, o token vive só em memória
+de runtime (nunca no manifesto nem no localStorage).
+
+**Pairing endpoint+token (M3b):** nos detalhes de cada extensão há um
+bloco "Bridge remota" para emparelhar sem tocar em ficheiros. Aceita um
+código colável em três formatos — JSON
+(`{"endpoint":"https://…","token":"…","id":"…"}`), URL
+`strawberry://pair?endpoint=…&token=…&id=…` (formato pensado para QR
+futuro) ou um endpoint http(s) só — mais um campo manual de token como
+alternativa. "Testar ligação" chama `/conversations` ao candidato sem
+alterar a store (200 = token válido, 401 = token recusado); "Aplicar e
+ligar" só muda o endpoint (que limpa o token anterior) e guarda o token
+em memória depois de o teste passar. Endpoint fora de localhost
+(127.0.0.1/localhost/::1) liga automaticamente o modo remoto
+(`remote` no registo instalado): sem processo local nem stdio — HTTP
+direto onde a bridge estiver (PC/VPS/LAN). Leitura de QR por câmara fica
+para depois (não há leitor de QR no projeto; `qrcode` só gera).
+
+**Catálogo e pacotes (M4):** em Definições → Extensões → Adicionar extensão,
+a secção "Catálogo e pacotes" lista extensões de terceiros a partir de um
+catálogo JSON por URL e importa pacotes `.zip` locais:
+
+- Formato do catálogo: array de manifestos, ou
+  `{ "extensions": [ … ] }`. Cada entrada é um manifesto direto ou um
+  invólucro `{ "manifest": {…} | "<url>", "packageUrl": "<url do .zip>" }`
+  (alias `zip`); URLs relativas resolvem-se contra a URL do catálogo.
+  Entradas inválidas são saltadas com o erro visível; ids duplicados — a
+  última entrada ganha.
+- Entrada **remota** (`transport: "bridge"` com `endpoint`): instala já,
+  sem ficheiros locais — corre onde o endpoint diz (ver pairing M3b).
+- Entrada **pacote** (`transport: "sidecar"` com `packageUrl`): o zip traz
+  `manifest.json` + `server.mjs`; Instalar descarrega, valida e extrai (só
+  desktop). Sidecar sem `packageUrl` aparece como "requer pacote .zip" —
+  não é instalável a partir do catálogo, e a UI diz isso em vez de fingir.
+- Pacote `.zip` local: `manifest.json` à raiz ou numa pasta de topo
+  (o prefixo é removido) + `server.mjs` na raiz do pacote. Métodos
+  store/deflate; ZIP64 recusado; paths com `..`/absolutos recusados
+  (zip-slip) no frontend **e** outra vez no Rust ao escrever.
+- Onde ficam: o núcleo extrai para `.strawberry-extensions/<id>/` na raiz
+  do projeto (`import_extension_files`), que o supervisor já aceita como
+  bridge local — corre em stdio (M2), zero portas. Reimportar o mesmo id
+  substitui a pasta (staging + rename; em caso de erro nada fica a meio).
+- Limites honestos: no browser um zip não pode correr código — o import
+  de pacotes fica desativado com explicação (só bridges remotas); o
+  entrypoint tem de ser `server.mjs` (o supervisor arranca esse nome);
+  tokens nunca vêm no catálogo nem no pacote (memória, M3a).
+
+**Telegram nativo Rust (M5a — desktop):** a bridge
+`com.strawberry.telegram` corre **in-process no núcleo Rust**
+(`src-tauri/src/native_telegram.rs`): thread de polling de `getUpdates`
+(25 s, backoff em erro, offset em memória) + dispatch síncrono dos
+mesmos métodos do harness no `bridge_rpc`, emitindo os mesmos eventos
+`bridge-event-<id>`. O frontend não muda — pede stdio como às outras
+built-ins, e o supervisor interceta no `start_bridge`. Sem processo
+filho nem runtime Node para esta bridge (medido: o bridge Node idle
+ocupa ~71,5 MB; o nativo é uma thread no processo principal).
+`TELEGRAM_BOT_TOKEN` continua a ser o segredo (env do processo da app).
+Kill-switch de regressão: `STRAWBERRY_NATIVE=0` volta ao bridge Node
+em stdio.
+
+**Matrix e Email nativos Rust (M5b — desktop):** o mesmo padrão para
+`com.strawberry.matrix` (`src-tauri/src/native_matrix.rs`, thread de
+`/sync` com 30 s de timeout, login por password se não houver token,
+upload de media mxc, redact para delete) e `com.strawberry.email`
+(`src-tauri/src/native_email.rs`, crates `imap`+`mailparse`+`lettre`:
+polling IMAP da janela recente, parse RFC822 normalizado igual ao
+Node, envio SMTP com threading In-Reply-To/References). Medido: os
+bridges Node idle ocupam ~70,2 MB (Matrix) e ~97,6 MB (Email); os
+nativos são threads no processo principal. Sem configuração
+(MATRIX_*/IMAP_*), o poller fica inativo com log no ficheiro da bridge
+— o Node sairia com erro; é uma divergência aceite do caminho nativo.
+`delete` no Email continua não implementado (501 honesto, sem
+capability), como no Node.
 
 Bridge v1.1 — login (opcional; a app distingue "bridge a correr" de "conta ligada"):
 
@@ -76,7 +210,8 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
 {
   "name": "foto.png",          // nome original do ficheiro
   "meta": "PNG · 200 KB",      // fallback legível (bridges antigas)
-  "kind": "image",             // "image" | "file" (opcional)
+  "kind": "image",             // "image" | "audio" | "voice" | "file" (opcional)
+  "durationMs": 4200,          // opcional (áudio/voz)
   "mimeType": "image/png",     // opcional
   "sizeBytes": 204800,         // opcional
   "width": 1282, "height": 752,// opcional (sem isto a app usa 4/3)
@@ -122,6 +257,7 @@ processo da bridge) — gerar um código novo a cada polling invalida o anterior
 ```jsonc
 { "type": "message.created", "conversationId": "echo", "message": { /* Message */ } }
 { "type": "message.updated", "conversationId": "echo", "message": { /* Message */ } }
+{ "type": "message.deleted", "conversationId": "echo", "messageId": "echo-1" }   // v1.2
 { "type": "typing",          "conversationId": "echo", "typing": true }
 ```
 
@@ -169,10 +305,13 @@ removível sem tocar no núcleo (remover no painel apaga conversas/rascunhos/
 agendados da app; a sessão local da bridge apaga-se à mão na pasta indicada):
 
 - **WhatsApp** (`bridges/whatsapp`, 8791): Baileys, login por QR de dispositivo
-  ligado. Risco de banimento baixo mas real; mídia de envio ainda 501.
+  ligado. Risco de banimento baixo mas real. Reply/reações/editar/apagar/media
+  reais (M1/M1b).
 - **Signal** (`bridges/signal`, 8792): via signal-cli ≥0.14 (modo `jsonRpc`).
   Experimental: login por QR de dispositivo gerado pela bridge (`startLink`/
-  `finishLink`); o núcleo desenha o QR a partir do URI em texto.
+  `finishLink`); o núcleo desenha o QR a partir do URI em texto. Reply/
+  reações/media reais; editar (`send` + `editTimestamp`) e apagar
+  (`remoteDelete`) também reais para mensagens próprias.
 - **Instagram** (`bridges/instagram`, 8793): API web não-oficial por cookie de
   sessão. Só `sendText` hoje; checkpoints da Meta fazem parte do risco.
 - **Messenger** (`bridges/messenger`, 8794): **spike** — fluxo de extensão

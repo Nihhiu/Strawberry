@@ -18,7 +18,7 @@ const PROVIDER_ID = "com.strawberry.matrix";
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8789;
 const HOMESERVER = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/$/, "");
 const USER_ID = process.env.MATRIX_USER_ID ?? "";
-const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "typing", "groups"];
+const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups"];
 
 if (!USER_ID) {
   console.error("Em falta MATRIX_USER_ID (ex.: @marina:matrix.org).");
@@ -44,6 +44,29 @@ async function matrix(path, { method = "GET", body } = {}) {
     );
   }
   return data;
+}
+
+/** Upload de media para o homeserver: devolve o URI mxc:// (spec media v3). */
+async function uploadMedia(buffer, contentType, filename) {
+  const res = await fetch(
+    `${HOMESERVER}/_matrix/media/v3/upload?filename=${encodeURIComponent(filename)}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": contentType || "application/octet-stream",
+      },
+      body: buffer,
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.content_uri) {
+    throw new BridgeError(
+      `Matrix upload falhou (${res.status}): ${data.error ?? data.errcode ?? "sem content_uri"}`,
+      res.status,
+    );
+  }
+  return data.content_uri;
 }
 
 async function ensureLogin() {
@@ -110,7 +133,22 @@ function attachmentOf(content) {
             : null);
   if (!name) return undefined;
   const mime = content.info?.mimetype;
-  return { name: String(name), meta: formatAttachmentMeta(mime, content.info?.size) };
+  // Estruturados (v1.2): kind por msgtype/mime + duração (info.duration, ms
+  // no Matrix) para a app mostrar player em m.audio.
+  const kind =
+    content.msgtype === "m.image" || mime?.startsWith("image/")
+      ? "image"
+      : content.msgtype === "m.audio" || mime?.startsWith("audio/")
+        ? "audio"
+        : "file";
+  return {
+    name: String(name),
+    meta: formatAttachmentMeta(mime, content.info?.size),
+    kind,
+    ...(mime ? { mimeType: mime } : {}),
+    ...(content.info?.size != null ? { sizeBytes: content.info.size } : {}),
+    ...(content.info?.duration != null ? { durationMs: content.info.duration } : {}),
+  };
 }
 
 function normalizeEvent(roomId, event) {
@@ -147,7 +185,7 @@ function normalizeEvent(roomId, event) {
 
 function findReply(roomId, eventId) {
   const target = (messagesByRoom.get(roomId) ?? []).find((m) => m.id === `${roomId}:${eventId}`);
-  return target ? { author: target.authorName, text: target.text } : undefined;
+  return target ? { id: target.id, author: target.authorName, text: target.text } : undefined;
 }
 
 function ingest(roomId, normalized, { isNewEvent }) {
@@ -296,45 +334,106 @@ const bridge = createBridgeServer({
     async send(body) {
       const roomId = String(body.conversationId ?? "");
       const text = String(body.text ?? "").trim();
-      if (!text) throw new BridgeError("Texto vazio.", 400);
-      const content = { msgtype: "m.text", body: text };
+      const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+      if (!text && attachments.length === 0) throw new BridgeError("Texto vazio.", 400);
+
+      // v1.2: replyTo.id primeiro; fallback preview só para clientes antigos.
+      let relatesTo;
       if (body.replyTo) {
-        const list = messagesByRoom.get(roomId) ?? [];
-        const target = [...list]
-          .reverse()
-          .find((m) => m.text === body.replyTo.text && m.authorName === body.replyTo.author);
-        if (target) {
-          const eventId = messageIndex.get(target.id)?.eventId;
-          if (eventId) {
-            content["m.relates_to"] = { "m.in_reply_to": { event_id: eventId } };
-            content.body = text; // clientes Matrix leem o fallback/plain body
-          }
+        const direct = body.replyTo.id ? messageIndex.get(String(body.replyTo.id))?.eventId : undefined;
+        let eventId = direct;
+        if (!eventId) {
+          const list = messagesByRoom.get(roomId) ?? [];
+          const target = [...list]
+            .reverse()
+            .find((m) => m.text === body.replyTo.text && m.authorName === body.replyTo.author);
+          eventId = target ? messageIndex.get(target.id)?.eventId : undefined;
         }
+        if (eventId) relatesTo = { "m.in_reply_to": { event_id: eventId } };
       }
-      const label = txnId("send");
-      const result = await matrix(
-        `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(label)}`,
-        { method: "PUT", body: content },
-      );
-      const eventId = result.event_id;
-      const normalized = buildMessage({
-        id: `${roomId}:${eventId}`,
-        conversationId: fullRoomId(roomId),
-        side: "out",
-        authorName: "Marina Silva",
-        text,
-        ts: Date.now(),
-        platformName: "Matrix",
-        replyTo: body.replyTo,
-      });
-      messageIndex.set(normalized.id, { roomId, eventId });
-      const list = messagesByRoom.get(roomId) ?? [];
-      list.push(normalized);
-      messagesByRoom.set(roomId, list.slice(-100));
-      const room = roomState(roomId);
-      room.preview = text;
-      room.ts = Date.now();
-      return normalized;
+
+      async function postMessage(content) {
+        const result = await matrix(
+          `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(txnId("send"))}`,
+          { method: "PUT", body: content },
+        );
+        return result.event_id;
+      }
+
+      function record(eventId, msgText, atts) {
+        const normalized = buildMessage({
+          id: `${roomId}:${eventId}`,
+          conversationId: fullRoomId(roomId),
+          side: "out",
+          authorName: "Marina Silva",
+          text: msgText,
+          ts: Date.now(),
+          platformName: "Matrix",
+          replyTo: body.replyTo,
+          attachments: atts,
+        });
+        messageIndex.set(normalized.id, { roomId, eventId });
+        const list = messagesByRoom.get(roomId) ?? [];
+        list.push(normalized);
+        messagesByRoom.set(roomId, list.slice(-100));
+        const room = roomState(roomId);
+        room.preview = msgText;
+        room.ts = Date.now();
+        return normalized;
+      }
+
+      if (attachments.length > 0) {
+        // Bridge v1.2/M1b: upload mxc:// + evento m.image/m.audio/m.video/m.file.
+        // Cada anexo é um evento próprio; a legenda (text) vai só no primeiro.
+        let last;
+        for (const [i, att] of attachments.entries()) {
+          if (!att.dataBase64) {
+            throw new BridgeError(
+              `Anexo "${att.name ?? "sem nome"}" sem bytes (dataBase64) — envio de media não suportado para este anexo.`,
+              501,
+            );
+          }
+          const buffer = Buffer.from(att.dataBase64, "base64");
+          const mime = String(att.mimeType ?? "");
+          const kind = String(att.kind ?? "");
+          const filename = String(att.name ?? "ficheiro");
+          const url = await uploadMedia(buffer, mime || "application/octet-stream", filename);
+          const msgtype =
+            kind === "image" || mime.startsWith("image/")
+              ? "m.image"
+              : kind === "audio" || kind === "voice" || mime.startsWith("audio/")
+                ? "m.audio"
+                : mime.startsWith("video/")
+                  ? "m.video"
+                  : "m.file";
+          const caption = i === 0 && text ? text : filename;
+          const info = {
+            mimetype: mime || "application/octet-stream",
+            size: buffer.length,
+            ...(msgtype === "m.audio" && att.durationMs ? { duration: att.durationMs } : {}),
+            ...(msgtype === "m.file" ? { filename } : {}),
+          };
+          const content = { msgtype, body: caption, url, info };
+          if (i === 0 && relatesTo) content["m.relates_to"] = relatesTo;
+          const eventId = await postMessage(content);
+          last = record(eventId, caption, [
+            {
+              name: filename,
+              meta: formatAttachmentMeta(mime || undefined, buffer.length),
+              kind: msgtype === "m.image" ? "image" : msgtype === "m.audio" ? "audio" : "file",
+              ...(mime ? { mimeType: mime } : {}),
+              sizeBytes: buffer.length,
+              ...(att.durationMs ? { durationMs: att.durationMs } : {}),
+            },
+          ]);
+        }
+        return last;
+      }
+
+      const content = { msgtype: "m.text", body: text };
+      if (relatesTo) content["m.relates_to"] = relatesTo;
+      const eventId = await postMessage(content);
+      return record(eventId, text, undefined);
     },
     async edit(body) {
       const ref = lookup().get(String(body.messageId));
@@ -351,6 +450,15 @@ const bridge = createBridgeServer({
             "m.relates_to": { rel_type: "m.replace", event_id: ref.eventId },
           },
         },
+      );
+    },
+    async delete(body) {
+      const ref = lookup().get(String(body.messageId));
+      if (!ref) throw new BridgeError("Mensagem desconhecida nesta sessão da bridge.", 404);
+      // Redact (spec C-S): PUT /rooms/{roomId}/redact/{eventId}/{txnId}
+      await matrix(
+        `/rooms/${encodeURIComponent(ref.roomId)}/redact/${encodeURIComponent(ref.eventId)}/${encodeURIComponent(txnId("redact"))}`,
+        { method: "PUT", body: {} },
       );
     },
     async react(body) {

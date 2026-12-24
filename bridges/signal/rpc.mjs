@@ -10,21 +10,84 @@
 // Esta camada isola o processo: a bridge só fala connosco por funções, o que
 // permite trocar a implementação sem tocar no servidor da bridge.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { provisioningUriOf } from "./normalize.mjs";
 
-const BIN = process.env.SIGNAL_CLI_BIN ?? "signal-cli";
+// Instalação manual dedicada em ~/.strawberry-tools (fora do PATH):
+// SIGNAL_CLI_BIN manda; sem ele sondamos signal-cli-*/bin nessa pasta antes
+// de cair para "signal-cli" no PATH. O JRE 25 daí tem prioridade sobre um
+// JAVA_HOME genérico (ex.: JDK 17) porque o signal-cli >= 0.14 rebenta com
+// UnsupportedClassVersionError em Java < 25.
+const TOOLS_DIR = join(homedir(), ".strawberry-tools");
+const IS_WIN = process.platform === "win32";
+const JAVA_NAME = IS_WIN ? "java.exe" : "java";
+
+function byVersionDesc(a, b) {
+  const pa = a.match(/\d+/g)?.map(Number) ?? [];
+  const pb = b.match(/\d+/g)?.map(Number) ?? [];
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function listToolDirs(pattern) {
+  try {
+    return readdirSync(TOOLS_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && pattern.test(e.name))
+      .map((e) => e.name)
+      .sort(byVersionDesc);
+  } catch {
+    return [];
+  }
+}
+
+function probeSignalCliBin() {
+  const names = IS_WIN ? ["signal-cli.bat", "signal-cli.cmd"] : ["signal-cli"];
+  for (const dir of listToolDirs(/^signal-cli-\d/)) {
+    for (const name of names) {
+      const bin = join(TOOLS_DIR, dir, "bin", name);
+      if (existsSync(bin)) return bin;
+    }
+  }
+  return null;
+}
+
+function probeJava25() {
+  for (const dir of listToolDirs(/25/)) {
+    const direct = join(TOOLS_DIR, dir, "bin", JAVA_NAME);
+    if (existsSync(direct)) return direct;
+    try {
+      const subs = readdirSync(join(TOOLS_DIR, dir), { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort(byVersionDesc);
+      for (const sub of subs) {
+        const exe = join(TOOLS_DIR, dir, sub, "bin", JAVA_NAME);
+        if (existsSync(exe)) return exe;
+      }
+    } catch { /* pasta seguinte da sonda */ }
+  }
+  return null;
+}
+
+const BIN = process.env.SIGNAL_CLI_BIN || probeSignalCliBin() || "signal-cli";
+const PROBED_JAVA = probeJava25();
 const ACCOUNT_FILTER = process.env.SIGNAL_ACCOUNT ?? "";
 const REQUEST_TIMEOUT_MS = 30_000;
 const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
 
 function javaExecutable() {
   const home = process.env.JAVA_HOME;
-  if (home) {
-    const exe = join(home, "bin", process.platform === "win32" ? "java.exe" : "java");
-    if (existsSync(exe)) return exe;
-  }
+  const homeExe = home ? join(home, "bin", JAVA_NAME) : null;
+  // JAVA_HOME explicitamente >= 25 (nome da pasta) manda; resto: JRE 25 sondado.
+  const homeMajor = Number(home?.match(/(?:jdk|jre|java|temurin)[-_ ]?(\d+)/i)?.[1] ?? NaN);
+  if (homeExe && existsSync(homeExe) && homeMajor >= 25) return homeExe;
+  if (PROBED_JAVA) return PROBED_JAVA;
+  if (homeExe && existsSync(homeExe)) return homeExe;
   return "java";
 }
 
@@ -73,6 +136,11 @@ export function createSignalCli({ onNotify } = {}) {
   function handleLine(line) {
     const trimmed = line.trim();
     if (!trimmed) return;
+    // Diagnóstico (SIGNAL_BRIDGE_DEBUG=1): mostra cada envelope que o
+    // signal-cli emite — é assim que se vê se um recibo READ chegou mesmo.
+    if (process.env.SIGNAL_BRIDGE_DEBUG) {
+      console.error(`[signal][debug] receive ${trimmed.slice(0, 4000)}`);
+    }
     let msg;
     try {
       msg = JSON.parse(trimmed);
@@ -118,7 +186,7 @@ export function createSignalCli({ onNotify } = {}) {
     proc.on("error", (err) => {
       const hint =
         err.code === "ENOENT"
-          ? `signal-cli não encontrado (${cmd}). Instala o signal-cli >= 0.14 e mete-o no PATH (ou define SIGNAL_CLI_BIN) — ver README desta bridge.`
+          ? `signal-cli não encontrado (${cmd}). Instala o signal-cli >= 0.14 e mete-o no PATH (ou define SIGNAL_CLI_BIN; ~/.strawberry-tools/signal-cli-*/bin também é sondado) — ver README desta bridge.`
           : `signal-cli falhou ao arrancar: ${err.message}`;
       lastError = hint;
       if (child === proc) child = null;
@@ -216,11 +284,23 @@ export function createSignalCli({ onNotify } = {}) {
     resolveAccount,
     startLink,
     finishLink,
-    listContacts: () => accountRequest("listContacts"),
+    listContacts: (params) => accountRequest("listContacts", params ?? {}),
     listGroups: () => accountRequest("listGroups"),
     sendSyncRequest: () => accountRequest("sendSyncRequest"),
     sendMessage: (params) => accountRequest("send", params),
     sendReaction: (params) => accountRequest("sendReaction", params),
+    /**
+     * Editar uma mensagem própria: é o método `send` com `editTimestamp`
+     * (ts da mensagem original) — assinatura verificada na fonte do
+     * signal-cli (client/src/jsonrpc.rs, master): send tem o parâmetro
+     * opcional `editTimestamp`.
+     */
+    editMessage: (params) => accountRequest("send", params),
+    /**
+     * Apagar remotamente uma mensagem própria: método `remoteDelete`
+     * {targetTimestamp, recipients[], groupIds[], noteToSelf} (mesma fonte).
+     */
+    remoteDelete: (params) => accountRequest("remoteDelete", params),
     /**
      * Baixa os bytes de um anexo já descarregado. Contrato real do
      * signal-cli 0.14 (verificado no jar, GetAttachmentCommand):
@@ -261,6 +341,65 @@ export function createSignalCli({ onNotify } = {}) {
         }
       }
       throw lastErr ?? new Error("getAttachment RPC indisponível");
+    },
+    /**
+     * Nome do PERFIL de um contacto via `listContacts` detalhado
+     * ({allRecipients:true, detailed:true} — trait 0.14.11; verificado
+     * empiricamente: {recipients:[self]} devolve [] para a própria conta,
+     * mas allRecipients inclui-a com profile.{givenName,familyName}).
+     * Nota: `getUserStatus` NÃO serve — devolve só estado de registo
+     * (number/uuid/isRegistered), sem campos de nome. Devolve null se
+     * nada útil vier.
+     */
+    async getProfileNameFor(id) {
+      const result = await accountRequest("listContacts", { allRecipients: true, detailed: true });
+      const list = Array.isArray(result) ? result : [];
+      const entry = list.find(
+        (u) => u && typeof u === "object" && [u.number, u.uuid, u.aci].filter(Boolean).includes(id),
+      );
+      if (!entry) return null;
+      const profileJoined = [entry.profile?.givenName, entry.profile?.familyName].filter(Boolean).join(" ");
+      const flatJoined =
+        [entry.profileGivenName, entry.profileFamilyName].filter(Boolean).join(" ") ||
+        [entry.givenName, entry.familyName].filter(Boolean).join(" ");
+      const name = profileJoined || entry.profileName || entry.name || entry.displayName || flatJoined || null;
+      return name ? String(name) : null;
+    },
+    /**
+     * Avatar via RPC (`getAvatar` {profile|contact|groupId} -> {data}).
+     * Tenta profile-<id> antes de contact-<id> (a foto de perfil da pessoa,
+     * não a da lista de contactos). Quem chama degrada para só-iniciais em
+     * falha — nunca rebentar por causa de um avatar.
+     */
+    async getAvatar(id, { isGroup = false } = {}) {
+      const extract = (r) =>
+        r && typeof r === "object"
+          ? (r.data ?? r.dataBase64 ?? r.base64 ?? null)
+          : typeof r === "string"
+            ? r
+            : null;
+      const attempts = isGroup
+        ? [{ groupId: id }]
+        : [{ profile: id }, { contact: id }];
+      let lastErr = null;
+      for (const params of attempts) {
+        try {
+          const result = await accountRequest("getAvatar", params);
+          const dataBase64 = extract(result);
+          if (dataBase64) {
+            return {
+              ...(result && typeof result === "object" ? result : {}),
+              dataBase64,
+              data: dataBase64,
+              contentType: result?.contentType ?? result?.mimeType ?? undefined,
+            };
+          }
+          lastErr = new Error("sem bytes na resposta de getAvatar");
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr ?? new Error("getAvatar RPC indisponível");
     },
     request,
     stop() {

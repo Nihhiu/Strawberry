@@ -1035,6 +1035,20 @@
   animation: dialog-pop-out 140ms ease-in both;
 }
 
+/* Settings inputs stay crisp inside the narrow dialog: the decorative typing
+   vapour spills past the input box and would create horizontal overflow. */
+.settings-panel .focus-vapor {
+  display: none;
+}
+
+/* Brief highlight when jumping to a setting from the in-dialog search. */
+[data-setting-highlight="true"] {
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--accent-berry) 7%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-berry) 45%, transparent);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
 /* ============================ MESSAGE BUBBLES =========================== */
 /* Penpot light/dark outgoing bubbles:
    - Light: solid ink #1C1518, cream text #FBF7F4, no visible border/shadow.

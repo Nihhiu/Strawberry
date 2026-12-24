@@ -7,9 +7,11 @@ import { useProfileStore } from "../../lib/profile";
 export function NameField({
   autoFocus,
   onEnter,
+  hideHelper = false,
 }: {
   autoFocus?: boolean;
   onEnter?: () => void;
+  hideHelper?: boolean;
 }) {
   const { t } = useI18n();
   const name = useProfileStore((s) => s.name);
@@ -37,12 +39,14 @@ export function NameField({
         onKeyDown={onKeyDown}
         placeholder={t("prefs.namePlaceholder")}
         aria-labelledby={labelId}
-        aria-describedby={helperId}
+        aria-describedby={hideHelper ? undefined : helperId}
         wrapperClassName="h-12 rounded-[14px] px-4"
       />
-      <p id={helperId} className="text-[11.5px] leading-relaxed text-ink-muted">
-        {t("prefs.nameHelper")}
-      </p>
+      {!hideHelper && (
+        <p id={helperId} className="text-[11.5px] leading-relaxed text-ink-muted">
+          {t("prefs.nameHelper")}
+        </p>
+      )}
     </div>
   );
 }

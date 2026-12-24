@@ -304,6 +304,7 @@ export class SimulatorAdapter implements ProviderAdapter {
   }
 
   async editMessage(): Promise<void> {}
+  async deleteMessage(): Promise<void> {}
   async reactToMessage(): Promise<void> {}
 
   subscribe(handler: (event: ProviderEvent) => void): () => void {

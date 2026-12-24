@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
 import {
-  BookOpen,
-  Download,
-  Plug,
+  AtSign,
+  ChevronDown,
+  Plus,
   Puzzle,
   RotateCcw,
+  Search,
+  Sparkles,
   SunMoon,
   Trash2,
   Upload,
@@ -15,25 +17,41 @@ import {
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
-import { validateManifest, type InstalledExtension } from "../../lib/extensions/manifest";
-import { defaultName, nameInitials, useProfileStore } from "../../lib/profile";
+import {
+  BUILTIN_MANIFESTS,
+  builtinInstalled,
+  validateManifest,
+  type InstalledExtension,
+} from "../../lib/extensions/manifest";
+import { useProfileStore } from "../../lib/profile";
 import { useAppStore } from "../../lib/store";
 import { ExtensionLogin } from "../preferences/AccountConnectCard";
+import { RemoteBridgePairing } from "./RemoteBridgePairing";
+import { ExtensionCatalog } from "./ExtensionCatalog";
 import { GlassPicker } from "../preferences/GlassPicker";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
-import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
-import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
 
-const AURORA_DISC =
-  "linear-gradient(135deg, var(--aurora-1) 0%, var(--aurora-3) 42%, var(--aurora-8) 78%, var(--aurora-5) 100%)";
+const TAB_ORDER = ["profile", "appearance", "accounts", "extensions", "features"] as const;
+
+type SearchEntry = {
+  id: string;
+  tab: (typeof TAB_ORDER)[number];
+  title: string;
+  keywords: string;
+  targetId?: string;
+};
+
+function normalize(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
 
 function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(
@@ -57,93 +75,345 @@ function SectionLabel({ children }: { children: ReactNode }) {
   );
 }
 
+/** Cabeçalho único e direto de cada separador: só o título, sem descrição. */
+function TabHeader({ children }: { children: ReactNode }) {
+  return (
+    <div className="border-b border-line pb-3">
+      <h3 className="font-display text-[24px] leading-none text-ink">{children}</h3>
+    </div>
+  );
+}
+
 /** Perfil: mesmos controlos do passo 1 do onboarding + rever boas-vindas. */
 function ProfileTab({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const resetOnboarding = useProfileStore((s) => s.resetOnboarding);
 
   return (
-    <div className="space-y-6">
-      <section className="space-y-5">
-        <div>
-          <SectionLabel>{t("settings.tabProfile")}</SectionLabel>
-          <h3 className="mt-1.5 font-display text-[28px] leading-tight text-ink">
-            {t("onboarding.step1Title")}
-          </h3>
-        </div>
-        <NameField />
-        <div className="border-t border-line pt-5">
-          <LanguagePicker />
-        </div>
-      </section>
-
-      <section className="rounded-[18px] border border-line-soft bg-inset/60 p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[13px] font-semibold text-ink">{t("settings.revisit")}</p>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-ink-secondary">
-              {t("settings.revisitNote")}
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="shrink-0 gap-1.5"
-            onClick={() => {
-              resetOnboarding();
-              onClose();
-            }}
-          >
-            <RotateCcw className="size-3.5" aria-hidden />
-            {t("settings.revisit")}
-          </Button>
-        </div>
-      </section>
+    <div className="space-y-5">
+      <TabHeader>{t("settings.tabProfile")}</TabHeader>
+      <div data-setting-id="setting-profile-name" className="scroll-mt-4">
+        <NameField hideHelper />
+      </div>
+      <div data-setting-id="setting-profile-language" className="border-t border-line pt-5 scroll-mt-4">
+        <LanguagePicker compact />
+      </div>
+      <div data-setting-id="setting-profile-revisit" className="border-t border-line pt-5 scroll-mt-4">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="gap-1.5"
+          onClick={() => {
+            resetOnboarding();
+            onClose();
+          }}
+        >
+          <RotateCcw className="size-3.5" aria-hidden />
+          {t("settings.revisit")}
+        </Button>
+      </div>
     </div>
   );
 }
 
 /** Aparência: ThemePicker, GlassPicker e SidebarLayoutPicker. */
 function AppearanceTab() {
+  const { t } = useI18n();
   return (
-    <div className="space-y-6">
-      <ThemePicker />
-      <div className="border-t border-line pt-5">
+    <div className="space-y-5">
+      <TabHeader>{t("settings.tabAppearance")}</TabHeader>
+      <div data-setting-id="setting-theme" className="scroll-mt-4">
+        <ThemePicker />
+      </div>
+      <div data-setting-id="setting-glass" className="border-t border-line pt-5 scroll-mt-4">
         <GlassPicker />
       </div>
-      <div className="border-t border-line pt-5">
+      <div data-setting-id="setting-sidebar-layout" className="border-t border-line pt-5 scroll-mt-4">
         <SidebarLayoutPicker />
       </div>
     </div>
   );
 }
 
+/** Linha compacta de extensão: switch = ativar/desativar, detalhes sob demanda. */
+function ExtensionRow({
+  ext,
+  onRequestRemove,
+}: {
+  ext: InstalledExtension;
+  onRequestRemove: (ext: InstalledExtension, trigger: HTMLElement) => void;
+}) {
+  const { t } = useI18n();
+  const setExtensionEnabled = useAppStore((s) => s.setExtensionEnabled);
+  const setExtensionEndpoint = useAppStore((s) => s.setExtensionEndpoint);
+  const connecting = useAppStore((s) => Boolean(s.connectingByExtension[ext.manifest.id]));
+  const [expanded, setExpanded] = useState(() => Boolean(ext.error));
+
+  useEffect(() => {
+    if (ext.error) setExpanded(true);
+  }, [ext.error]);
+
+  const statusColor = ext.error
+    ? "bg-error"
+    : connecting
+      ? "bg-warning"
+      : ext.connected
+        ? "bg-success"
+        : "bg-ink-muted/40";
+
+  return (
+    <article
+      data-setting-id={`setting-ext-${ext.manifest.id}`}
+      className="scroll-mt-4 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card transition-colors"
+    >
+      <div className="flex min-h-14 items-center gap-2.5 px-3">
+        <span
+          aria-hidden
+          className="size-2.5 shrink-0 rounded-full"
+          style={{ background: ext.manifest.platform.color }}
+        />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12.5px] font-semibold text-ink">
+            {ext.manifest.name}
+            <span className="ml-1.5 font-normal text-ink-muted">
+              {ext.manifest.platform.name} · v{ext.manifest.version}
+            </span>
+          </p>
+        </div>
+        {connecting && (
+          <span className="hidden shrink-0 font-mono text-[9px] text-ink-muted sm:inline">
+            {t("ext.connecting")}
+          </span>
+        )}
+        {ext.error && !expanded && (
+          <span className="max-w-24 shrink-0 truncate font-mono text-[9px] text-error">
+            {t("ext.error")}
+          </span>
+        )}
+        <span
+          aria-hidden
+          className={cn("size-1.5 shrink-0 rounded-full", statusColor)}
+          title={ext.connected ? t("ext.connected") : t("ext.disconnected")}
+        />
+        <Switch
+          checked={ext.enabled}
+          disabled={connecting}
+          onCheckedChange={(v) => setExtensionEnabled(ext.manifest.id, v)}
+          aria-label={t("ext.enableAria", { name: ext.manifest.name })}
+        />
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={t("settings.detailsAria", { name: ext.manifest.name })}
+          title={t("settings.details")}
+          className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <ChevronDown
+            className={cn("size-4 transition-transform duration-150", expanded && "rotate-180")}
+            aria-hidden
+          />
+        </button>
+        <button
+          type="button"
+          aria-label={t("ext.removeAria", { name: ext.manifest.name })}
+          title={t("settings.removeButton")}
+          className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-error transition-colors hover:bg-error-bg"
+          onClick={(event) => onRequestRemove(ext, event.currentTarget)}
+        >
+          <Trash2 className="size-4" aria-hidden />
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="space-y-2.5 border-t border-line-soft px-3 py-3">
+          <Input
+            key={ext.endpoint}
+            defaultValue={ext.endpoint}
+            inputSize="sm"
+            aria-label={t("ext.endpointAria", { name: ext.manifest.name })}
+            className="font-mono text-[11px]"
+            onBlur={(e) => {
+              if (e.currentTarget.value.trim() !== ext.endpoint) {
+                setExtensionEndpoint(ext.manifest.id, e.currentTarget.value);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+          />
+          <RemoteBridgePairing ext={ext} />
+          {ext.manifest.description && (
+            <p className="text-[11.5px] leading-relaxed text-ink-secondary">
+              {ext.manifest.description}
+            </p>
+          )}
+          {ext.manifest.capabilities.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {ext.manifest.capabilities.slice(0, 5).map((c, capIndex) => (
+                <Badge key={`${c}-${capIndex}`} variant="soft" className="h-5 px-2 text-[8.5px]">
+                  {c}
+                </Badge>
+              ))}
+              {ext.manifest.capabilities.length > 5 && (
+                <Badge variant="soft" className="h-5 px-2 text-[8.5px]">
+                  +{ext.manifest.capabilities.length - 5}
+                </Badge>
+              )}
+            </div>
+          )}
+          {ext.manifest.permissions.length > 0 && (
+            <p className="text-[10.5px] leading-relaxed text-warning">
+              {t("settings.permissions", { list: ext.manifest.permissions.join(" · ") })}
+            </p>
+          )}
+          {ext.error && (
+            <p className="rounded-[10px] bg-error-bg px-2.5 py-2 text-[11px] leading-relaxed text-error">
+              {ext.error}
+            </p>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** Contas: apenas iniciar / terminar sessão nas extensões com login. */
+function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void }) {
+  const { t } = useI18n();
+  const extensions = useAppStore((s) => s.extensions);
+  const authByExtension = useAppStore((s) => s.authByExtension);
+  const connectingByExtension = useAppStore((s) => s.connectingByExtension);
+  const connectExtension = useAppStore((s) => s.connectExtension);
+  const logoutExtension = useAppStore((s) => s.logoutExtension);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const connectable = extensions.filter(
+    (ext) => ext.manifest.auth.type === "qr" || ext.manifest.auth.type === "cookies",
+  );
+
+  return (
+    <div data-setting-id="setting-accounts" className="space-y-4 scroll-mt-4">
+      <TabHeader>{t("settings.tabAccounts")}</TabHeader>
+      {connectable.length === 0 ? (
+        <div className="rounded-[14px] border border-dashed border-line bg-inset/40 p-5 text-center">
+          <p className="text-[12px] text-ink-muted">{t("settings.accountsEmpty")}</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-3 gap-1.5"
+            onClick={onGoToExtensions}
+          >
+            <Puzzle className="size-3.5" aria-hidden />
+            {t("settings.accountsEmptyAction")}
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {connectable.map((ext) => {
+            const auth = authByExtension[ext.manifest.id];
+            const loggedIn = auth?.state === "logged_in";
+            const connecting = Boolean(connectingByExtension[ext.manifest.id]);
+            const expanded = expandedId === ext.manifest.id && !loggedIn;
+            return (
+              <article
+                key={ext.manifest.id}
+                data-setting-id={`setting-account-${ext.manifest.id}`}
+                className="scroll-mt-4 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card transition-colors"
+              >
+                <div className="flex min-h-14 items-center gap-2.5 px-3">
+                  <span
+                    aria-hidden
+                    className="size-2.5 shrink-0 rounded-full"
+                    style={{ background: ext.manifest.platform.color }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] font-semibold text-ink">
+                      {ext.manifest.platform.name}
+                    </p>
+                    <p className="truncate text-[10.5px] text-ink-muted">{ext.manifest.name}</p>
+                  </div>
+                  {!loggedIn && auth && (
+                    <span className="hidden shrink-0 font-mono text-[9px] text-ink-muted sm:inline">
+                      {t(`ext.${auth.state}`)}
+                    </span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant={loggedIn ? "ghost" : "secondary"}
+                    className={cn(
+                      "h-8 shrink-0 px-2.5 text-[11.5px]",
+                      loggedIn && "text-ink-muted hover:text-error",
+                    )}
+                    disabled={connecting}
+                    onClick={() => {
+                      if (loggedIn) {
+                        void logoutExtension(ext.manifest.id).then(() => toast(t("ext.logoutToast")));
+                      } else {
+                        setExpandedId(ext.manifest.id);
+                        void connectExtension(ext.manifest.id);
+                      }
+                    }}
+                  >
+                    {loggedIn
+                      ? t("ext.signOut")
+                      : connecting
+                        ? t("ext.connecting")
+                        : t("ext.signIn")}
+                  </Button>
+                </div>
+                {expanded && (
+                  <div className="border-t border-line-soft px-3 pb-3">
+                    <ExtensionLogin ext={ext} />
+                  </div>
+                )}
+                {ext.error && !loggedIn && (
+                  <p
+                    title={ext.error}
+                    className="truncate border-t border-line-soft bg-error-bg px-3 py-2 font-mono text-[10px] text-error"
+                  >
+                    {ext.error}
+                  </p>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Funcionalidades: espaço reservado, sem controlos inventados. */
+function FeaturesTab() {
+  const { t } = useI18n();
+  return (
+    <section data-setting-id="setting-features" className="scroll-mt-4">
+      <TabHeader>{t("settings.tabFeatures")}</TabHeader>
+    </section>
+  );
+}
+
 /**
- * Settings dialog (Radix Dialog): Perfil + Aparência + Contas e extensões.
- * Abre pela engrenagem do cartão de conta na sidebar; o separador por defeito
- * continua a ser `extensions` (preserva o comportamento existente).
+ * Settings dialog (Radix Dialog): Perfil + Aparência + Contas + Extensões
+ * + Funcionalidades, com pesquisa local. O separador por defeito é `profile`.
  */
 export function SettingsDialog() {
   const { t } = useI18n();
   const open = useAppStore((s) => s.extensionsOpen);
   const setOpen = useAppStore((s) => s.setExtensionsOpen);
   const extensions = useAppStore((s) => s.extensions);
-  const authByExtension = useAppStore((s) => s.authByExtension);
   const installExtension = useAppStore((s) => s.installExtension);
   const removeExtension = useAppStore((s) => s.removeExtension);
-  const setExtensionEnabled = useAppStore((s) => s.setExtensionEnabled);
-  const setExtensionEndpoint = useAppStore((s) => s.setExtensionEndpoint);
-  const connectExtension = useAppStore((s) => s.connectExtension);
-  const disconnectExtension = useAppStore((s) => s.disconnectExtension);
-  const connectingByExtension = useAppStore((s) => s.connectingByExtension);
-  const name = useProfileStore((s) => s.name);
-  const language = useProfileStore((s) => s.language);
   const fileRef = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const referenceRef = useRef<HTMLElement>(null);
   const importTriggerRef = useRef<HTMLElement | null>(null);
-  const [tab, setTab] = useState("extensions");
+  const highlightTimerRef = useRef<number | null>(null);
+  const [tab, setTab] = useState<string>("profile");
+  const [addOpen, setAddOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pendingTargetId, setPendingTargetId] = useState<string | null>(null);
   const [pending, setPending] = useState<InstalledExtension | null>(null);
   const [pendingRemove, setPendingRemove] = useState<InstalledExtension | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -151,17 +421,196 @@ export function SettingsDialog() {
   const wasOpenRef = useRef(false);
   const confirmReturnRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
 
+  const tabMeta = useMemo(
+    () => [
+      { value: "profile", label: t("settings.tabProfile"), icon: User },
+      { value: "appearance", label: t("settings.tabAppearance"), icon: SunMoon },
+      { value: "accounts", label: t("settings.tabAccounts"), icon: AtSign },
+      { value: "extensions", label: t("settings.tabExtensions"), icon: Puzzle },
+      { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
+    ],
+    [t],
+  );
+
+  const installedIds = useMemo(() => new Set(extensions.map((e) => e.manifest.id)), [extensions]);
+  const availableBuiltins = useMemo(
+    () => BUILTIN_MANIFESTS.filter((m) => !installedIds.has(m.id)),
+    [installedIds],
+  );
+
+  const searchIndex = useMemo<SearchEntry[]>(() => {
+    const connectable = extensions.filter(
+      (ext) => ext.manifest.auth.type === "qr" || ext.manifest.auth.type === "cookies",
+    );
+    return [
+      {
+        id: "profile-name",
+        tab: "profile",
+        title: t("prefs.nameLabel"),
+        keywords: "nome name perfil profile identidade",
+        targetId: "setting-profile-name",
+      },
+      {
+        id: "profile-language",
+        tab: "profile",
+        title: t("prefs.languageLabel"),
+        keywords: "idioma language portugues english",
+        targetId: "setting-profile-language",
+      },
+      {
+        id: "profile-revisit",
+        tab: "profile",
+        title: t("settings.revisit"),
+        keywords: "boas-vindas welcome onboarding",
+        targetId: "setting-profile-revisit",
+      },
+      {
+        id: "appearance-theme",
+        tab: "appearance",
+        title: t("prefs.themeLabel"),
+        keywords: "tema theme claro escuro light dark sistema system",
+        targetId: "setting-theme",
+      },
+      {
+        id: "appearance-glass",
+        tab: "appearance",
+        title: t("prefs.glassLabel"),
+        keywords: "vidro glass material frost mica liquid",
+        targetId: "setting-glass",
+      },
+      {
+        id: "appearance-sidebar",
+        tab: "appearance",
+        title: t("prefs.sidebarLabel"),
+        keywords: "sidebar layout organizacao organisation",
+        targetId: "setting-sidebar-layout",
+      },
+      {
+        id: "accounts",
+        tab: "accounts",
+        title: t("settings.tabAccounts"),
+        keywords: "contas accounts signin signout login logout sessao session",
+        targetId: "setting-accounts",
+      },
+      ...connectable.map((ext) => ({
+        id: `account-${ext.manifest.id}`,
+        tab: "accounts" as const,
+        title: ext.manifest.platform.name,
+        keywords: `${ext.manifest.name} ${ext.manifest.platform.name} ${ext.manifest.auth.type} conta account signin signout login logout`,
+        targetId: `setting-account-${ext.manifest.id}`,
+      })),
+      {
+        id: "extensions-add",
+        tab: "extensions",
+        title: t("settings.addExtension"),
+        keywords: "adicionar add + importar import manifesto manifest json extensao extension",
+        targetId: "setting-add-extension",
+      },
+      ...availableBuiltins.map((manifest) => ({
+        id: `add-${manifest.id}`,
+        tab: "extensions" as const,
+        title: manifest.platform.name,
+        keywords: `${manifest.name} ${manifest.platform.name} adicionar add extensao extension`,
+        targetId: "setting-add-extension",
+      })),
+      ...extensions.map((ext) => ({
+        id: `ext-${ext.manifest.id}`,
+        tab: "extensions" as const,
+        title: ext.manifest.name,
+        keywords: `${ext.manifest.name} ${ext.manifest.platform.name} ${ext.manifest.version} ${ext.manifest.description ?? ""} ${ext.manifest.capabilities.join(" ")} extensao extension`,
+        targetId: `setting-ext-${ext.manifest.id}`,
+      })),
+      {
+        id: "features",
+        tab: "features",
+        title: t("settings.tabFeatures"),
+        keywords: "funcionalidades features em breve coming soon",
+        targetId: "setting-features",
+      },
+    ];
+  }, [availableBuiltins, extensions, t]);
+
+  const searchResults = useMemo(() => {
+    const terms = normalize(query).split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return [];
+    const labels = Object.fromEntries(tabMeta.map((meta) => [meta.value, meta.label]));
+    const bilingualTabLabels: Record<string, string> = {
+      profile: "perfil profile",
+      appearance: "aparencia appearance",
+      accounts: "contas accounts",
+      extensions: "extensoes extensions",
+      features: "funcionalidades features",
+    };
+    return TAB_ORDER.map((tabId) => ({
+      tab: tabId,
+      label: labels[tabId],
+      entries: searchIndex.filter((entry) => {
+        if (entry.tab !== tabId) return false;
+        const haystack = normalize(`${entry.title} ${entry.keywords} ${bilingualTabLabels[tabId]}`);
+        return terms.every((term) => haystack.includes(term));
+      }),
+    })).filter((group) => group.entries.length > 0);
+  }, [query, searchIndex, tabMeta]);
+
   useEffect(() => {
-    if (!open) return;
-    setTab("extensions");
+    if (!open) {
+      setQuery("");
+      setPendingTargetId(null);
+      return;
+    }
+    setTab("profile");
+    setAddOpen(false);
+    setQuery("");
+    setPendingTargetId(null);
     setImportError(null);
     const frame = window.requestAnimationFrame(() => contentRef.current?.scrollTo({ top: 0 }));
     return () => window.cancelAnimationFrame(frame);
   }, [open]);
 
   useEffect(() => {
-    contentRef.current?.scrollTo({ top: 0 });
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (!query.trim()) contentRef.current?.scrollTo({ top: 0 });
   }, [tab]);
+
+  useEffect(() => {
+    if (!pendingTargetId) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-id]") ?? [])]
+        .find((node) => node.dataset.settingId === pendingTargetId);
+      if (target) {
+        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+        document
+          .querySelectorAll<HTMLElement>("[data-setting-highlight]")
+          .forEach((node) => delete node.dataset.settingHighlight);
+        target.dataset.settingHighlight = "true";
+        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          delete target.dataset.settingHighlight;
+        }, 1400);
+      }
+      setPendingTargetId(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pendingTargetId, tab, query]);
 
   // Sem Dialog.Trigger (abre pela engrenagem da sidebar via store),
   // devolvemos o foco ao botão visível da engrenagem.
@@ -195,6 +644,18 @@ export function SettingsDialog() {
     return () => window.cancelAnimationFrame(frame);
   }, [pending, pendingRemove]);
 
+  function openFilePicker(trigger: HTMLElement) {
+    importTriggerRef.current = trigger;
+    fileRef.current?.click();
+  }
+
+  function selectResult(entry: SearchEntry) {
+    setQuery("");
+    if (entry.targetId === "setting-add-extension") setAddOpen(true);
+    setPendingTargetId(entry.targetId ?? null);
+    setTab(entry.tab);
+  }
+
   async function onImportFile(file: File | undefined) {
     setImportError(null);
     if (!file) return;
@@ -226,13 +687,9 @@ export function SettingsDialog() {
     setPending(null);
   }
 
-  const linkedAccounts = Object.values(authByExtension).filter((a) => a.state === "logged_in").length;
-  const accountMeta =
-    linkedAccounts === 0
-      ? t("sidebar.noAccounts")
-      : linkedAccounts === 1
-        ? t("sidebar.oneAccount")
-        : t("sidebar.nAccounts", { count: linkedAccounts });
+  const shortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
+    ? "⌘K"
+    : "Ctrl K";
 
   return (
     <>
@@ -242,28 +699,30 @@ export function SettingsDialog() {
           <Dialog.Content
             ref={dialogRef}
             tabIndex={-1}
+            onEscapeKeyDown={(event) => {
+              if (query.trim()) {
+                event.preventDefault();
+                setQuery("");
+                setPendingTargetId(null);
+              }
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
               (event.currentTarget as HTMLElement).focus();
             }}
             className="settings-panel fixed left-1/2 top-1/2 z-[71] flex h-[min(680px,86vh)] w-[min(820px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] border border-line bg-panel text-ink shadow-float outline-none max-md:h-[min(92dvh,820px)] max-md:rounded-[24px]"
           >
-            <header className="relative flex shrink-0 items-start gap-3 border-b border-line px-5 pb-4 pt-5 sm:px-6">
-              <BrandMark size={30} className="mt-1 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <Dialog.Title className="font-display text-[30px] leading-none tracking-[-0.01em] text-ink">
-                  {t("settings.title")}
-                </Dialog.Title>
-                <Dialog.Description className="mt-1.5 text-[12px] leading-snug text-ink-secondary">
-                  {t("settings.description")}
-                </Dialog.Description>
-              </div>
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
+              <Dialog.Title className="font-display text-[28px] leading-none tracking-[-0.01em] text-ink">
+                {t("settings.title")}
+              </Dialog.Title>
+              <Dialog.Description className="sr-only">{t("settings.description")}</Dialog.Description>
               <Dialog.Close asChild>
                 <button
                   type="button"
                   aria-label={t("settings.close")}
                   title={t("settings.close")}
-                  className="focus-aura -mr-1 -mt-1 inline-flex size-9 shrink-0 items-center justify-center rounded-[11px] text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
+                  className="focus-aura inline-flex size-9 shrink-0 items-center justify-center rounded-[11px] text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
                 >
                   <X className="size-[18px]" aria-hidden />
                 </button>
@@ -272,339 +731,225 @@ export function SettingsDialog() {
 
             <Tabs
               value={tab}
-              onValueChange={setTab}
+              onValueChange={(value) => {
+                setAddOpen(false);
+                setQuery("");
+                setPendingTargetId(null);
+                setTab(value);
+              }}
               orientation={isMobile ? "horizontal" : "vertical"}
               className="flex min-h-0 flex-1 flex-col gap-0 md:flex-row"
             >
-              <aside className="flex shrink-0 flex-col gap-2 border-b border-line bg-inset/50 p-2.5 md:w-[208px] md:border-b-0 md:border-r md:p-3">
-                <TabsList className="flex w-full items-center gap-1 rounded-none border-0 bg-transparent p-0 md:flex-col md:items-stretch md:gap-1">
-                  <TabsTrigger
-                    value="profile"
-                    className="flex-1 justify-center gap-2 rounded-[12px] px-3 py-2.5 text-[13px] md:flex-none md:justify-start"
-                  >
-                    <User className="size-4 shrink-0" aria-hidden />
-                    {t("settings.tabProfile")}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value="appearance"
-                    className="flex-1 justify-center gap-2 rounded-[12px] px-3 py-2.5 text-[13px] md:flex-none md:justify-start"
-                  >
-                    <SunMoon className="size-4 shrink-0" aria-hidden />
-                    {t("settings.tabAppearance")}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value="extensions"
-                    className="flex-1 justify-center gap-2 rounded-[12px] px-3 py-2.5 text-[12px] md:flex-none md:justify-start md:whitespace-nowrap"
-                  >
-                    <Puzzle className="size-4 shrink-0" aria-hidden />
-                    {t("settings.tabExtensions")}
-                    <span className="ml-auto hidden h-5 min-w-5 shrink-0 items-center justify-center rounded-[7px] bg-inset px-1.5 font-mono text-[9.5px] font-semibold text-ink-muted md:inline-flex">
-                      {extensions.length}
-                    </span>
-                  </TabsTrigger>
+              <aside className="flex shrink-0 flex-col gap-2 overflow-x-hidden border-b border-line bg-inset/50 p-2.5 md:w-[208px] md:border-b-0 md:border-r md:p-3">
+                <Input
+                  inputRef={searchRef}
+                  inputSize="sm"
+                  leading={<Search />}
+                  value={query}
+                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  placeholder={t("settings.searchPlaceholder")}
+                  aria-label={t("settings.searchLabel")}
+                  trailing={
+                    <kbd className="hidden rounded-[6px] border border-line-soft bg-inset px-1.5 py-0.5 font-mono text-[9px] font-medium text-ink-muted md:inline-flex">
+                      {shortcut}
+                    </kbd>
+                  }
+                />
+                <TabsList className="scrollbar-none flex w-full items-center gap-1 overflow-x-auto rounded-none border-0 bg-transparent p-0 md:flex-col md:items-stretch md:gap-1 md:overflow-visible">
+                  {tabMeta.map(({ value, label, icon: Icon }) => (
+                    <TabsTrigger
+                      key={value}
+                      value={value}
+                      className="flex flex-none items-center gap-2 rounded-[12px] px-3 py-2.5 text-[12.5px] md:flex-none md:justify-start"
+                    >
+                      <Icon className="size-4 shrink-0" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+                      {value === "extensions" && extensions.length > 0 && (
+                        <span className="ml-auto hidden h-5 min-w-5 shrink-0 items-center justify-center rounded-[7px] bg-inset px-1.5 font-mono text-[9.5px] font-semibold text-ink-muted md:inline-flex">
+                          {extensions.length}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                  ))}
                 </TabsList>
-                <div className="mt-auto hidden items-center gap-2.5 rounded-[14px] border border-line-soft bg-panel/70 p-2.5 md:flex">
-                  <Avatar initials={nameInitials(name)} size="row" tone="peach" />
-                  <div className="min-w-0">
-                    <p className="truncate text-[11.5px] font-semibold leading-tight text-ink">
-                      {name || defaultName(language)}
-                    </p>
-                    <p className="mt-0.5 truncate text-[9.8px] leading-none text-ink-muted">
-                      {accountMeta}
-                    </p>
-                  </div>
-                </div>
               </aside>
 
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto">
-                  {/* ------------------------------ Profile ------------------------------ */}
-                  <TabsContent value="profile" className="p-4 outline-none sm:p-5">
-                    <ProfileTab onClose={() => setOpen(false)} />
-                  </TabsContent>
-
-                  {/* ------------------------------ Appearance --------------------------- */}
-                  <TabsContent value="appearance" className="p-4 outline-none sm:p-5">
-                    <AppearanceTab />
-                  </TabsContent>
-
-                  {/* ------------------------------ Extensions -------------------------- */}
-                  <TabsContent value="extensions" className="p-4 outline-none sm:p-5">
-                    <div className="space-y-5">
-                      <section>
-                        <SectionLabel>{t("settings.builtIn")}</SectionLabel>
-                        <div className="mt-2 flex items-center gap-3 rounded-[18px] border border-line-soft bg-inset/60 p-3.5">
-                          <span
-                            aria-hidden
-                            className="flex size-10 shrink-0 items-center justify-center rounded-[14px] font-mono text-[10px] font-bold text-ink-on-accent shadow-aura-sm"
-                            style={{ backgroundImage: AURORA_DISC }}
-                          >
-                            SIM
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[13px] font-semibold text-ink">
-                              {t("settings.simulatorName")}
-                            </p>
-                            <p className="mt-0.5 text-[11px] text-ink-muted">
-                              {t("settings.simulatorDesc")}
-                            </p>
-                          </div>
-                          <Badge variant="success">{t("settings.active")}</Badge>
+                <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
+                  {query.trim() ? (
+                    <div className="p-4 outline-none sm:p-5">
+                      <SectionLabel>{t("settings.searchResults")}</SectionLabel>
+                      {searchResults.length === 0 ? (
+                        <p className="mt-4 text-[12.5px] text-ink-muted">{t("settings.searchEmpty")}</p>
+                      ) : (
+                        <div className="mt-3 space-y-5">
+                          {searchResults.map((group) => {
+                            const meta = tabMeta.find((m) => m.value === group.tab);
+                            const Icon = meta?.icon;
+                            return (
+                              <div key={group.tab}>
+                                <SectionLabel>{group.label}</SectionLabel>
+                                <div className="mt-2 space-y-1">
+                                  {group.entries.map((entry) => (
+                                    <button
+                                      key={entry.id}
+                                      type="button"
+                                      onClick={() => selectResult(entry)}
+                                      className="focus-aura flex w-full items-center gap-2.5 rounded-[12px] border border-transparent px-2.5 py-2 text-left transition-colors hover:border-line-soft hover:bg-inset/70"
+                                    >
+                                      {Icon && <Icon className="size-3.5 shrink-0 text-ink-muted" aria-hidden />}
+                                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
+                                        {entry.title}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[9.5px] text-ink-muted">
+                                        {group.label}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      </section>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {/* ------------------------------ Profile ------------------------------ */}
+                      <TabsContent value="profile" className="min-w-0 p-4 outline-none sm:p-5">
+                        <ProfileTab onClose={() => setOpen(false)} />
+                      </TabsContent>
 
-                      <section>
-                        <SectionLabel>{t("settings.import")}</SectionLabel>
-                        <div className="mt-2 rounded-[18px] border border-dashed border-line p-4">
-                          <p className="text-[13px] font-semibold text-ink">{t("settings.importTitle")}</p>
-                          <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">
-                            {t("settings.importDesc")}
-                          </p>
-                          <input
-                            ref={fileRef}
-                            type="file"
-                            accept="application/json,.json"
-                            className="hidden"
-                            onChange={(e) => {
-                              void onImportFile(e.target.files?.[0]);
-                              e.target.value = "";
-                            }}
-                          />
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {/* ------------------------------ Appearance --------------------------- */}
+                      <TabsContent value="appearance" className="min-w-0 p-4 outline-none sm:p-5">
+                        <AppearanceTab />
+                      </TabsContent>
+
+                      {/* ------------------------------ Accounts ----------------------------- */}
+                      <TabsContent value="accounts" className="min-w-0 p-4 outline-none sm:p-5">
+                        <AccountsTab onGoToExtensions={() => setTab("extensions")} />
+                      </TabsContent>
+
+                      {/* ------------------------------ Extensions -------------------------- */}
+                      <TabsContent value="extensions" className="min-w-0 p-4 outline-none sm:p-5">
+                        <div className="space-y-5">
+                          <TabHeader>{t("settings.tabExtensions")}</TabHeader>
+
+                          <section data-setting-id="setting-add-extension" className="scroll-mt-4">
                             <Button
                               variant="secondary"
                               size="sm"
                               data-settings-import
-                              className="gap-1.5"
+                              aria-expanded={addOpen}
+                              className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
                               onClick={(event) => {
                                 importTriggerRef.current = event.currentTarget;
-                                fileRef.current?.click();
+                                setAddOpen((v) => !v);
                               }}
                             >
-                              <Upload className="size-3.5" aria-hidden />
-                              {t("settings.importButton")}
+                              <Plus className="size-4" aria-hidden />
+                              {t("settings.addExtension")}
                             </Button>
-                            <span className="text-[10.5px] text-ink-muted">
-                              {t("settings.importHint")}
-                            </span>
-                          </div>
-                          <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
-                            <Download className="mr-1 inline size-3 align-[-2px]" aria-hidden />
-                            Bridge de exemplo:{" "}
-                            <code className="font-mono">node samples/echo-bridge/server.mjs</code>.
-                          </p>
-                        </div>
-                      </section>
 
-                      <section>
-                        <SectionLabel>{t("settings.installed", { count: extensions.length })}</SectionLabel>
-                        <div className="mt-2 space-y-3">
-                          {extensions.map((ext) => (
-                            <article
-                              key={ext.manifest.id}
-                              className="rounded-[18px] border border-line-soft bg-panel p-4 shadow-card"
-                            >
-                              <div className="flex items-start gap-3">
-                                <span
-                                  className="mt-1 size-3 shrink-0 rounded-full"
-                                  style={{ background: ext.manifest.platform.color }}
-                                  aria-hidden
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-[13.5px] font-semibold text-ink">
-                                    {ext.manifest.name}
-                                  </p>
-                                  <p className="mt-0.5 text-[11px] text-ink-muted">
-                                    {ext.manifest.platform.name} · v{ext.manifest.version} ·{" "}
-                                    {ext.manifest.transport}
-                                  </p>
-                                  {ext.manifest.description && (
-                                    <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-secondary">
-                                      {ext.manifest.description}
-                                    </p>
-                                  )}
+                            {addOpen && (
+                              <div className="mt-2 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card">
+                                <p className="border-b border-line-soft px-3 py-2 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+                                  {t("settings.availableExtensions")}
+                                </p>
+                                <div className="scrollbar-none max-h-56 overflow-y-auto p-1.5">
+                                  {availableBuiltins.map((manifest) => (
+                                    <button
+                                      key={manifest.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setAddOpen(false);
+                                        confirmReturnRef.current = {
+                                          element: importTriggerRef.current,
+                                          selector: "[data-settings-import]",
+                                        };
+                                        setPending(builtinInstalled(manifest));
+                                      }}
+                                      className="focus-aura flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-inset"
+                                    >
+                                      <span
+                                        aria-hidden
+                                        className="size-2.5 shrink-0 rounded-full"
+                                        style={{ background: manifest.platform.color }}
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-[12.5px] font-semibold text-ink">
+                                          {manifest.platform.name}
+                                        </span>
+                                        <span className="block truncate text-[10.5px] text-ink-muted">
+                                          {manifest.name}
+                                        </span>
+                                      </span>
+                                      <Plus className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
+                                    </button>
+                                  ))}
                                 </div>
-                                <Switch
-                                  checked={ext.enabled}
-                                  disabled={Boolean(connectingByExtension[ext.manifest.id])}
-                                  onCheckedChange={(v) => setExtensionEnabled(ext.manifest.id, v)}
-                                  aria-label={t("ext.enableAria", { name: ext.manifest.name })}
-                                />
-                              </div>
-                              <div className="mt-3">
-                                <Input
-                                  key={ext.endpoint}
-                                  defaultValue={ext.endpoint}
-                                  inputSize="sm"
-                                  aria-label={t("ext.endpointAria", { name: ext.manifest.name })}
-                                  className="font-mono text-[11px]"
-                                  onBlur={(e) => {
-                                    if (e.currentTarget.value.trim() !== ext.endpoint) {
-                                      setExtensionEndpoint(ext.manifest.id, e.currentTarget.value);
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") e.currentTarget.blur();
-                                  }}
-                                />
-                                <p className="mt-1.5 text-[10px] leading-relaxed text-ink-muted">
-                                  {ext.manifest.auth.type === "none"
-                                    ? t("ext.noAuth")
-                                    : t("ext.credentialsHint")}
-                                </p>
-                              </div>
-                              <div className="mt-2 flex flex-wrap gap-1">
-                                {ext.manifest.capabilities.slice(0, 5).map((c, capIndex) => (
-                                  <Badge key={`${c}-${capIndex}`} variant="soft" className="h-5 px-2 text-[8.5px]">
-                                    {c}
-                                  </Badge>
-                                ))}
-                                {ext.manifest.capabilities.length > 5 && (
-                                  <Badge variant="soft" className="h-5 px-2 text-[8.5px]">
-                                    +{ext.manifest.capabilities.length - 5}
-                                  </Badge>
-                                )}
-                              </div>
-                              {ext.manifest.permissions.length > 0 && (
-                                <p className="mt-2 text-[10.5px] leading-relaxed text-warning">
-                                  Permissões: {ext.manifest.permissions.join(" · ")}
-                                </p>
-                              )}
-                              <ExtensionLogin ext={ext} />
-                              {ext.error && (
-                                <p className="mt-2 rounded-[10px] bg-error-bg px-2.5 py-2 text-[11px] leading-relaxed text-error">
-                                  {ext.error}
-                                </p>
-                              )}
-                              <div className="mt-3 flex items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  className="gap-1.5"
-                                  disabled={Boolean(connectingByExtension[ext.manifest.id])}
-                                  onClick={() => void connectExtension(ext.manifest.id)}
-                                >
-                                  <Plug className="size-3.5" aria-hidden />
-                                  {connectingByExtension[ext.manifest.id]
-                                    ? t("ext.connecting")
-                                    : ext.connected
-                                      ? t("ext.reconnect")
-                                      : t("ext.connect")}
-                                </Button>
-                                {(ext.connected || ext.enabled) && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="gap-1.5 text-error"
-                                    disabled={Boolean(connectingByExtension[ext.manifest.id])}
-                                    onClick={() => disconnectExtension(ext.manifest.id)}
+                                <div className="border-t border-line-soft p-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(event) => openFilePicker(event.currentTarget)}
+                                    className="focus-aura flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[12px] text-ink-secondary transition-colors hover:bg-inset"
                                   >
-                                    {t("ext.disconnect")}
-                                  </Button>
-                                )}
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center gap-1.5 text-[11px] font-medium",
-                                    ext.connected ? "text-success" : "text-ink-muted",
-                                  )}
-                                >
-                                  <span
-                                    aria-hidden
-                                    className={cn(
-                                      "size-1.5 rounded-full",
-                                      ext.connected ? "bg-success" : "bg-ink-muted/50",
-                                    )}
-                                  />
-                                  {ext.connected ? t("ext.connected") : t("ext.disconnected")}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={t("ext.removeAria", { name: ext.manifest.name })}
-                                  title={t("settings.removeButton")}
-                                  className="focus-aura ml-auto inline-flex size-8 items-center justify-center rounded-sm text-error transition-colors hover:bg-error-bg"
-                                  onClick={(event) => {
-                                    confirmReturnRef.current = { element: event.currentTarget, selector: null };
-                                    setPendingRemove(ext);
-                                  }}
-                                >
-                                  <Trash2 className="size-4" aria-hidden />
-                                </button>
+                                    <Upload className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
+                                    <span className="min-w-0 flex-1">{t("settings.importButton")}</span>
+                                  </button>
+                                </div>
+                                <div className="border-t border-line-soft">
+                                  <ExtensionCatalog />
+                                </div>
                               </div>
-                            </article>
-                          ))}
-                        </div>
-                      </section>
+                            )}
 
-                      <section ref={referenceRef} className="scroll-mt-4">
-                        <SectionLabel>{t("settings.reference")}</SectionLabel>
-                        <div className="mt-2 rounded-[18px] border border-line-soft bg-inset/60 p-4">
-                          <p className="text-[13px] font-semibold text-ink">
-                            {t("settings.referenceTitle")}
-                          </p>
-                          <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">
-                            {t("settings.referenceDesc")}
-                          </p>
-                          <ul className="mt-2 space-y-1.5 font-mono text-[10.5px] leading-relaxed text-ink-secondary">
-                            <li>TELEGRAM_BOT_TOKEN=… node bridges/telegram-bot/server.mjs</li>
-                            <li>MATRIX_USER_ID=… MATRIX_ACCESS_TOKEN=… node bridges/matrix/server.mjs</li>
-                            <li>IMAP_HOST=… IMAP_USER=… IMAP_PASS=… node bridges/email/server.mjs</li>
-                            <li>WHATSAPP: npm install em bridges/whatsapp && node bridges/whatsapp/server.mjs</li>
-                            <li>SIGNAL: signal-cli ≥0.14 instalado — a app arranca a bridge ao ligares</li>
-                            <li>META: node bridges/instagram/server.mjs · node bridges/messenger/server.mjs</li>
-                          </ul>
-                          <p className="mt-2 text-[10.5px] leading-relaxed text-ink-muted">
-                            {t("settings.referenceNote")}
-                          </p>
+                            {importError && (
+                              <p
+                                role="alert"
+                                className="mt-2 rounded-[10px] bg-error-bg px-2.5 py-1.5 text-[11px] leading-snug text-error"
+                              >
+                                {importError}
+                              </p>
+                            )}
+                          </section>
+
+                          {extensions.length > 0 && (
+                            <section data-setting-id="setting-installed" className="scroll-mt-4 space-y-2">
+                              {extensions.map((ext) => (
+                                <ExtensionRow
+                                  key={ext.manifest.id}
+                                  ext={ext}
+                                  onRequestRemove={(target, trigger) => {
+                                    confirmReturnRef.current = { element: trigger, selector: null };
+                                    setPendingRemove(target);
+                                  }}
+                                />
+                              ))}
+                            </section>
+                          )}
+
                         </div>
-                      </section>
-                    </div>
-                  </TabsContent>
+                      </TabsContent>
+
+                      {/* ------------------------------ Features ----------------------------- */}
+                      <TabsContent value="features" className="min-w-0 p-4 outline-none sm:p-5">
+                        <FeaturesTab />
+                      </TabsContent>
+                    </>
+                  )}
                 </div>
 
-                {/* Barra fixa do separador Extensions: Import e Referência sempre à vista */}
-                {tab === "extensions" && (
-                  <div className="shrink-0 border-t border-line bg-panel px-4 py-2.5 sm:px-5">
-                    {importError && (
-                      <p
-                        role="alert"
-                        className="mb-2 rounded-[10px] bg-error-bg px-2.5 py-1.5 text-[11px] leading-snug text-error"
-                      >
-                        {importError}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        data-settings-import
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={(event) => {
-                          importTriggerRef.current = event.currentTarget;
-                          fileRef.current?.click();
-                        }}
-                      >
-                        <Upload className="size-3.5" aria-hidden />
-                        <span className="sm:hidden">{t("settings.import")}</span>
-                        <span className="hidden sm:inline">{t("settings.importButton")}</span>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px] text-ink-muted"
-                        onClick={() => {
-                          const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-                          referenceRef.current?.scrollIntoView({
-                            behavior: reduce ? "auto" : "smooth",
-                            block: "start",
-                          });
-                        }}
-                      >
-                        <BookOpen className="size-3.5" aria-hidden />
-                        {t("settings.reference")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    void onImportFile(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
               </div>
             </Tabs>
           </Dialog.Content>

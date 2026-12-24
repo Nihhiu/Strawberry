@@ -1,7 +1,8 @@
 // Strawberry — Echo Bridge (exemplo de extensão, sem dependências)
 // Corre com: node samples/echo-bridge/server.mjs   (porta 8787)
 //
-// Implementa o protocolo Bridge v1: REST + SSE em /events.
+// Implementa o protocolo Bridge v1 (+ v1.2 aditivo: /messages/delete,
+// replyTo.id): REST + SSE em /events.
 // Na app: abre Extensões (ícone do puzzle na sidebar) → "Ligar" em
 // "Echo Bridge (exemplo)".
 
@@ -86,7 +87,7 @@ const server = createServer(async (req, res) => {
 
   if (path === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true });
   if (path === "/capabilities" && req.method === "GET")
-    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing"] });
+    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"] });
   if (path === "/conversations" && req.method === "GET") return sendJson(res, 200, conversations);
 
   const messagesMatch = path.match(/^\/conversations\/([^/]+)\/messages$/);
@@ -120,7 +121,9 @@ const server = createServer(async (req, res) => {
       atLabel: "Delivered · Echo",
       status: "delivered",
       replyTo: body.replyTo ?? undefined,
-      attachments: body.attachments ?? undefined,
+      // Bytes nunca ficam guardados: mensagens servidas carregam só metadados
+      // (kind/mimeType/durationMs) — contrato Bridge v1.2.
+      attachments: body.attachments?.map(({ dataBase64: _bytes, ...rest }) => rest),
     };
     (messages[conversationId] ??= []).push(message);
     sendJson(res, 200, message);
@@ -154,6 +157,22 @@ const server = createServer(async (req, res) => {
   }
 
   if (path === "/messages/react" && req.method === "POST") return sendJson(res, 200, { ok: true });
+
+  // Bridge v1.2: delete remoto. Marca tombstone + avisa outras sessões.
+  if (path === "/messages/delete" && req.method === "POST") {
+    const body = await readJson(req);
+    for (const [conversationId, list] of Object.entries(messages)) {
+      const m = list.find((x) => x.id === body.messageId);
+      if (m) {
+        m.deleted = true;
+        m.text = "[mensagem apagada]";
+        delete m.attachments;
+        broadcast({ type: "message.deleted", conversationId, messageId: m.id });
+        break;
+      }
+    }
+    return sendJson(res, 200, { ok: true });
+  }
 
   return sendJson(res, 404, { error: `not found: ${req.method} ${path}` });
 });

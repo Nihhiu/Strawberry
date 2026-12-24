@@ -4,10 +4,11 @@
   "version": "1.0.0",
   "description": "Client-Server API v3. Corre bridges/matrix com MATRIX_USER_ID e MATRIX_ACCESS_TOKEN (ou MATRIX_PASSWORD).",
   "platform": { "name": "Matrix", "color": "#0DBD8B" },
-  "transport": "bridge",
+  "transport": "sidecar",
+  "entrypoint": "server.mjs",
   "endpoint": "http://127.0.0.1:8789",
   "localBridgeDir": "bridges/matrix",
-  "capabilities": ["sendText", "media", "reactions", "reply", "edit", "typing", "groups"],
+  "capabilities": ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups"],
   "auth": {
     "type": "usernamePassword",
     "fields": [

@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { BridgeAdapter } from "./extensions/bridge";
+import { BridgeAdapter, createBridgeAdapter } from "./extensions/bridge";
+import { isLocalEndpoint } from "./extensions/pairing";
 import type { InstalledExtension } from "./extensions/manifest";
 import { defaultName, useProfileStore } from "./profile";
-import { BUILTIN_MANIFESTS, builtinInstalled } from "./extensions/manifest";
+import { BUILTIN_MANIFESTS } from "./extensions/manifest";
 import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
 import type {
   AuthStatus,
@@ -48,6 +49,11 @@ interface AppState {
    * filtra todos os syncs: remover na app não apaga no provider, mas a
    * mensagem não volta a aparecer após reconnect. */
   hiddenMessageIds: Record<string, string[]>;
+  /** Ids de mensagens recebidas que o utilizador já viu, por conversa.
+   *  Persiste para que um resync da bridge (que mantém o seu próprio
+   *  contador de não-lidas, nunca limpo pela app) não ressuscite o badge
+   *  de uma conversa já aberta aqui. */
+  readMessageIds: Record<string, string[]>;
 
   selectConversation: (id: string) => void;
   setPlatformFilter: (id: string) => void;
@@ -60,6 +66,9 @@ interface AppState {
   editMessage: (conversationId: string, messageId: string, text: string) => void;
   reactToMessage: (conversationId: string, messageId: string, reaction: string) => void;
   deleteMessage: (conversationId: string, messageId: string) => void;
+  /** Delete remoto no provider (capability `delete`): sucesso → tombstone
+   *  `deleted`; falha/501 → fallback honesto para remoção local (deleteMessage). */
+  deleteMessageRemote: (conversationId: string, messageId: string) => Promise<void>;
   scheduleMessage: (conversationId: string, draft: ScheduledDraft) => void;
   clearScheduled: (conversationId: string) => void;
   sendScheduledNow: (conversationId: string) => Promise<void>;
@@ -111,6 +120,22 @@ function isHiddenMessage(
   return hidden?.[conversationId]?.includes(messageId) ?? false;
 }
 
+function isIncomingVisible(message: Message): boolean {
+  return message.side === "in" && !message.deleted && message.text !== "[mensagem apagada]";
+}
+
+/** Ids das mensagens recebidas visíveis de uma lista (as únicas que contam
+ *  para não-lidas / registo de leitura). */
+function incomingVisibleIds(list: Message[] | undefined, hiddenIds?: string[]): string[] {
+  const hidden = new Set(hiddenIds ?? []);
+  return (list ?? []).filter((m) => isIncomingVisible(m) && !hidden.has(m.id)).map((m) => m.id);
+}
+
+function unionIds(existing: string[], incoming: string[]): string[] {
+  const seen = new Set(existing);
+  return [...existing, ...incoming.filter((id) => !seen.has(id))];
+}
+
 function dedupeMessages(map: Record<string, Message[]>): Record<string, Message[]> {
   const out: Record<string, Message[]> = {};
   for (const [conversationId, list] of Object.entries(map ?? {})) {
@@ -144,6 +169,26 @@ function previewFromMessages(list: Message[], hiddenIds?: string[]): string | un
 
 const bridgeAdapters = new Map<string, BridgeAdapter>();
 const bridgeUnsubs = new Map<string, () => void>();
+/**
+ * Tokens de bridges REMOTAS (M3a) por id de extensão — só em memória de
+ * runtime, nunca no estado persistido: os segredos vivem apenas no
+ * ambiente do processo da bridge (política em extensions/manifest.ts),
+ * por isso o token não entra no manifesto nem no localStorage. Quem faz
+ * pairing (M3b) chama setBridgeToken() durante a sessão; ao reabrir a
+ * app, a bridge remota volta a pedir o token.
+ */
+const bridgeTokens = new Map<string, string>();
+
+export function setBridgeToken(id: string, token: string | null | undefined): void {
+  const clean = token?.trim();
+  if (clean) bridgeTokens.set(id, clean);
+  else bridgeTokens.delete(id);
+}
+
+/** Há token de bridge remota ativo nesta sessão para a extensão? (UI M3b) */
+export function hasBridgeToken(id: string): boolean {
+  return bridgeTokens.has(id);
+}
 let simulatorWired = false;
 
 function unwireBridge(id: string) {
@@ -165,6 +210,52 @@ const BRIDGE_HUB_CONTROL = "http://127.0.0.1:8795";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * Bridges built-in do harness comum: no desktop correm em modo stdio (M2,
+ * zero portas, via `bridge_rpc`); no browser/dev continuam HTTP pelo hub.
+ * A bridge de exemplo (echo) e extensões externas ficam sempre em HTTP.
+ * Manifestos persistidos antigos (transport "bridge") também contam.
+ */
+const STDIO_BRIDGE_IDS = new Set([
+  "com.strawberry.telegram",
+  "com.strawberry.matrix",
+  "com.strawberry.email",
+  "com.strawberry.whatsapp",
+  "com.strawberry.signal",
+  "com.strawberry.instagram",
+  "com.strawberry.messenger",
+]);
+
+/**
+ * M3b: extensão em modo remoto? Flag persistida ou, para registos antigos,
+ * derivada do endpoint: host fora de localhost = bridge HTTP remota.
+ */
+function effectiveRemote(ext: InstalledExtension): boolean {
+  return ext.remote ?? !isLocalEndpoint(ext.endpoint);
+}
+
+function useStdioTransport(ext: InstalledExtension): boolean {
+  return (
+    // M3b: endpoint remoto (host fora de localhost) nunca é processo local.
+    !effectiveRemote(ext) &&
+    isTauriRuntime() &&
+    !!ext.manifest.localBridgeDir &&
+    (ext.manifest.transport === "sidecar" || STDIO_BRIDGE_IDS.has(ext.manifest.id))
+  );
+}
+
+export function adapterFor(ext: InstalledExtension): BridgeAdapter {
+  const stdio = useStdioTransport(ext);
+  return createBridgeAdapter(
+    ext.manifest.id,
+    ext.endpoint,
+    ext.manifest.capabilities,
+    stdio,
+    // M3a: token só faz sentido no HTTP de bridges remotas (stdio ignora).
+    stdio ? undefined : bridgeTokens.get(ext.manifest.id),
+  );
 }
 
 async function tauriInvoke(
@@ -195,9 +286,12 @@ async function hubControl(action: "start" | "stop", id: string, dir?: string): P
 
 async function ensureBridgeRunning(ext: InstalledExtension): Promise<{ ok: boolean; error?: string }> {
   const { id } = ext.manifest;
+  // M3b: bridge remota corre no endpoint do utilizador (PC/VPS/LAN) — nunca
+  // arrancar processo local nem pedir ao hub para arrancar a nossa cópia.
+  if (effectiveRemote(ext)) return { ok: true };
   const dir = ext.manifest.localBridgeDir;
   if (isTauriRuntime()) {
-    const started = await tauriInvoke("start_bridge", { id, dir: dir ?? null });
+    const started = await tauriInvoke("start_bridge", { id, dir: dir ?? null, stdio: useStdioTransport(ext) });
     if (started.ok) return { ok: true };
     // Sem bridge local declarada, arrancar falha — mas pode haver uma bridge
     // externa a responder no endpoint; quem decide é o /health.
@@ -272,6 +366,29 @@ function applyUpdatedMessage(
   });
 }
 
+/** Evento `message.deleted` (Bridge v1.2): a mensagem fica como tombstone
+ *  local (`deleted`) em vez de desaparecer — mesma semântica de um delete
+ *  feito noutro cliente. O X na pill chama deleteMessage (remoção local). */
+function applyDeletedMessage(
+  state: AppState,
+  set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
+  conversationId: string,
+  messageId: string,
+) {
+  if (isHiddenMessage(state.hiddenMessageIds, conversationId, messageId)) return;
+  const list = state.messages[conversationId] ?? [];
+  if (!list.some((m) => m.id === messageId)) return;
+  const next = list.map((m) => (m.id === messageId ? { ...m, deleted: true } : m));
+  set({
+    messages: { ...state.messages, [conversationId]: next },
+    conversations: state.conversations.map((c) =>
+      c.id === conversationId
+        ? { ...c, lastPreview: previewFromMessages(next, state.hiddenMessageIds?.[conversationId]) ?? "" }
+        : c,
+    ),
+  });
+}
+
 function receiveMessage(
   state: AppState,
   set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
@@ -283,8 +400,22 @@ function receiveMessage(
   const list = state.messages[conversationId] ?? [];
   if (list.some((m) => m.id === message.id)) return;
   const isActive = state.selectedId === conversationId;
+  const alreadyRead =
+    isIncomingVisible(message) &&
+    (state.readMessageIds?.[conversationId]?.includes(message.id) ?? false);
+  // Conversa aberta ao chegar: fica lida já (regista o id para o próximo
+  // sync não a ressuscitar como não-lida).
+  const markRead = isIncomingVisible(message) && isActive && !alreadyRead;
   set({
     messages: { ...state.messages, [conversationId]: [...list, message] },
+    ...(markRead
+      ? {
+          readMessageIds: {
+            ...state.readMessageIds,
+            [conversationId]: [...(state.readMessageIds?.[conversationId] ?? []), message.id],
+          },
+        }
+      : {}),
     conversations: state.conversations.map((c) =>
       c.id === conversationId
         ? {
@@ -295,7 +426,7 @@ function receiveMessage(
                 : message.text || (message.attachments?.length ? `📎 ${message.attachments[0].name}` : ""),
             lastAtLabel: message.atLabel.split("·").pop()?.trim() ?? "now",
             sortKey: Date.now(),
-            unread: message.deleted ? c.unread : isActive ? 0 : c.unread + 1,
+            unread: message.deleted ? c.unread : isActive ? 0 : alreadyRead ? c.unread : c.unread + 1,
           }
         : c,
     ),
@@ -308,7 +439,7 @@ function wireBridge(
   set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
 ) {
   unwireBridge(ext.manifest.id); // reconexão não duplica subscrições SSE
-  const adapter = new BridgeAdapter(ext.manifest.id, ext.endpoint, ext.manifest.capabilities);
+  const adapter = adapterFor(ext);
   bridgeAdapters.set(ext.manifest.id, adapter);
   const unsub = adapter.subscribe((event) => {
     const state = get();
@@ -323,6 +454,7 @@ function wireBridge(
           : "";
     if (event.type === "message.created") receiveMessage(state, set, cid, { ...event.message, conversationId: cid });
     if (event.type === "message.updated") applyUpdatedMessage(state, set, cid, { ...event.message, conversationId: cid });
+    if (event.type === "message.deleted") applyDeletedMessage(state, set, cid, event.messageId);
     if (event.type === "typing") set({ typingByConversation: { ...state.typingByConversation, [cid]: event.typing } });
     if (event.type === "login.updated") {
       set({
@@ -360,17 +492,47 @@ async function syncExtensionConversations(
         messages[c.id] = [];
       }
     }
+    // Leituras: a app é a autoridade. A bridge nunca é avisada de que uma
+    // conversa foi lida aqui, por isso o `unread` que ela devolve pode
+    // ressuscitar badges já limpos a cada reconnect/login.updated. Em vez
+    // disso, reconstrói-se o contador a partir dos ids já lidos.
+    const before = get();
+    const syncedIds = new Set(conversations.map((c) => c.id));
+    const nextReadMessageIds: Record<string, string[]> = { ...(before.readMessageIds ?? {}) };
+    // Conversas deste provider que já não vêm no sync: descarta o registo.
+    for (const old of before.conversations) {
+      if (old.providerId === id && !syncedIds.has(old.id)) delete nextReadMessageIds[old.id];
+    }
     // O preview vem da última mensagem VÍVEL da bridge — o preview que a
     // bridge declara pode referir uma mensagem apagada/escondida depois.
     const syncedConversations = conversations.map((c) => {
       const derived = previewFromMessages(messages[c.id] ?? [], hidden[c.id]);
-      return derived !== undefined ? { ...c, lastPreview: derived } : c;
+      const incoming = incomingVisibleIds(messages[c.id] ?? [], hidden[c.id]);
+      const present = new Set((messages[c.id] ?? []).map((m) => m.id));
+      let readIds = nextReadMessageIds[c.id];
+      if (readIds === undefined) {
+        // Primeira vez que vemos esta conversa (ou estado anterior a esta
+        // correção): sementeiam-se como lidas todas exceto as últimas N,
+        // com N = não-lidas atuais (locais, ou as da bridge se for nova).
+        const prevUnread = before.conversations.find((p) => p.id === c.id)?.unread ?? c.unread ?? 0;
+        const tail = Math.min(Math.max(prevUnread, 0), incoming.length);
+        readIds = incoming.slice(0, incoming.length - tail);
+      }
+      if (c.id === before.selectedId) readIds = unionIds(readIds, incoming);
+      readIds = readIds.filter((rid) => present.has(rid));
+      nextReadMessageIds[c.id] = readIds;
+      const readSet = new Set(readIds);
+      const unread =
+        c.id === before.selectedId ? 0 : incoming.filter((mid) => !readSet.has(mid)).length;
+      const withPreview = derived !== undefined ? { ...c, lastPreview: derived } : c;
+      return { ...withPreview, unread };
     });
     set((s) => ({
       conversations: [...s.conversations.filter((c) => c.providerId !== id), ...syncedConversations].sort(
         (a, b) => b.sortKey - a.sortKey,
       ),
       messages,
+      readMessageIds: nextReadMessageIds,
       extensions: s.extensions.map((e) => (e.manifest.id === id ? { ...e, enabled: true, connected: true } : e)),
     }));
   } catch {
@@ -392,16 +554,26 @@ export const useAppStore = create<AppState>()(
         drafts: {},
         typingByConversation: {},
         scheduledByConversation: {},
-        extensions: BUILTIN_MANIFESTS.map(builtinInstalled),
+        extensions: [],
         extensionsOpen: false,
         authByExtension: {},
         connectingByExtension: {},
         hiddenMessageIds: {},
+        readMessageIds: {},
 
         selectConversation: (id) =>
           set((s) => ({
             selectedId: id,
             conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
+            // Abrir a conversa marca todas as recebidas atuais como lidas —
+            // persistido, para o próximo sync não repô-las como não-lidas.
+            readMessageIds: {
+              ...s.readMessageIds,
+              [id]: unionIds(
+                s.readMessageIds?.[id] ?? [],
+                incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
+              ),
+            },
           })),
         setPlatformFilter: (platformFilter) => set({ platformFilter }),
         setView: (view) => set({ view: normalizeView(view) }),
@@ -467,20 +639,31 @@ export const useAppStore = create<AppState>()(
               if (!adapter) throw new Error("Extensão não ligada");
               const sent = await adapter.sendMessage(conversationId, input);
               const cleanSent = stripAttachmentBytes(sent);
-              set((s) => ({
-                messages: {
-                  ...s.messages,
-                  [conversationId]: (s.messages[conversationId] ?? []).map((m) => {
-                    if (m.id !== optimistic.id) return m;
-                    // Bridge sem URL de volta: mantém o preview local (blob:)
-                    // da mensagem otimista para a imagem não desaparecer.
-                    const attachments = (cleanSent.attachments?.length ? cleanSent.attachments : m.attachments)?.map(
-                      (a, i) => (a.url ? a : { ...a, url: m.attachments?.[i]?.url }),
-                    );
-                    return { ...cleanSent, id: m.id, atLabel: sent.atLabel || "Delivered", attachments };
-                  }),
-                },
-              }));
+              set((s) => {
+                const list = s.messages[conversationId] ?? [];
+                // Adopta o id da bridge (ex.: `conv:ts`): os eventos seguintes
+                // (recibos delivered/read, reações, edits) vêm com esse id —
+                // com o id otimista `out-…` nunca casavam. Se o eco de sync já
+                // trouxe a mensagem com esse id, descarta a otimista (dedupe).
+                const bridgeId = cleanSent.id || optimistic.id;
+                const alreadySynced = list.some((m) => m.id === bridgeId && m.id !== optimistic.id);
+                return {
+                  messages: {
+                    ...s.messages,
+                    [conversationId]: alreadySynced
+                      ? list.filter((m) => m.id !== optimistic.id)
+                      : list.map((m) => {
+                          if (m.id !== optimistic.id) return m;
+                          // Bridge sem URL de volta: mantém o preview local (blob:)
+                          // da mensagem otimista para a imagem não desaparecer.
+                          const attachments = (cleanSent.attachments?.length ? cleanSent.attachments : m.attachments)?.map(
+                            (a, i) => (a.url ? a : { ...a, url: m.attachments?.[i]?.url }),
+                          );
+                          return { ...cleanSent, id: bridgeId, atLabel: sent.atLabel || "Sent", attachments };
+                        }),
+                  },
+                };
+              });
             }
           } catch (err) {
             set((s) => ({
@@ -591,8 +774,61 @@ export const useAppStore = create<AppState>()(
             : undefined;
           const adapter =
             registered ??
-            (ext ? new BridgeAdapter(ext.manifest.id, ext.endpoint, ext.manifest.capabilities) : undefined);
+            (ext ? adapterFor(ext) : undefined);
           if (adapter) void adapter.hideMessage(conversationId, messageId);
+        },
+
+        deleteMessageRemote: async (conversationId, messageId) => {
+          const before = get().messages[conversationId]?.find((m) => m.id === messageId);
+          if (!before) return;
+          // Apagar remotamente só as MINHAS: mensagens de terceiros nunca
+          // entram no fluxo (nem tombstone otimista nem degradação local).
+          // A remoção local dessas continua disponível via deleteMessage
+          // (pill de apagada / mensagem falhada).
+          if (before.side !== "out") return;
+          const providerId = get().conversations.find((c) => c.id === conversationId)?.providerId;
+          const ext = providerId
+            ? get().extensions.find((e) => e.manifest.id === providerId)
+            : undefined;
+          const registered = providerId ? bridgeAdapters.get(providerId) : undefined;
+          const adapter =
+            registered ??
+            (ext ? adapterFor(ext) : undefined);
+          // Sem adapter (simulador/desligada): nada remoto para apagar — o
+          // comportamento histórico (só local) é o único honesto aqui.
+          if (!adapter) {
+            get().deleteMessage(conversationId, messageId);
+            return;
+          }
+          // Otimista: tombstone imediato; se a bridge recusar, repõe — e só
+          // degrada para remoção local+hide quando não sabe apagar (501).
+          set((s) => ({
+            messages: {
+              ...s.messages,
+              [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
+                m.id === messageId ? { ...m, deleted: true } : m,
+              ),
+            },
+          }));
+          try {
+            await adapter.deleteMessage(conversationId, messageId);
+          } catch (err) {
+            set((s) => ({
+              messages: {
+                ...s.messages,
+                [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
+                  m.id === messageId ? before : m,
+                ),
+              },
+            }));
+            // Degrada para remoção local SÓ quando a bridge não sabe apagar
+            // remotamente (501/sem handler). Uma recusa explícita (400/
+            // permissão/rede) repõe a mensagem e não apaga nada.
+            const detail = err instanceof Error ? err.message : "";
+            if (/501|not implemented|unsupported|não suport|sem handler|unknown method/i.test(detail)) {
+              get().deleteMessage(conversationId, messageId);
+            }
+          }
         },
 
         scheduleMessage: (conversationId, draft) =>
@@ -619,6 +855,7 @@ export const useAppStore = create<AppState>()(
             extensions: [...s.extensions.filter((e) => e.manifest.id !== ext.manifest.id), ext],
           })),
         removeExtension: (id) => {
+          bridgeTokens.delete(id);
           unwireBridge(id);
           stopBridgeProcess(id); // desktop: o supervisor pára o processo da bridge
           set((s) => {
@@ -637,6 +874,8 @@ export const useAppStore = create<AppState>()(
               conversations: remaining,
               messages: drop(s.messages),
               drafts: drop(s.drafts),
+              readMessageIds: drop(s.readMessageIds ?? {}),
+              hiddenMessageIds: drop(s.hiddenMessageIds ?? {}),
               scheduledByConversation: drop(s.scheduledByConversation),
               typingByConversation: drop(s.typingByConversation),
               selectedId: removedIds.has(s.selectedId) ? (remaining[0]?.id ?? "") : s.selectedId,
@@ -669,8 +908,12 @@ export const useAppStore = create<AppState>()(
         setExtensionEndpoint: (id, endpoint) => {
           const clean = endpoint.trim().replace(/\/$/, "");
           if (!clean) return;
+          bridgeTokens.delete(id); // token era do endpoint anterior (M3a)
           unwireBridge(id); // endpoint novo exige nova ligação
           stopBridgeProcess(id);
+          // M3b: host fora de localhost = ligação remota (HTTP+token, sem
+          // processo local); localhost = bridge gerida como até aqui.
+          const remote = !isLocalEndpoint(clean);
           set((s) => {
             const authByExtension = { ...s.authByExtension };
             delete authByExtension[id];
@@ -678,7 +921,7 @@ export const useAppStore = create<AppState>()(
               authByExtension,
               extensions: s.extensions.map((e) =>
                 e.manifest.id === id
-                  ? { ...e, endpoint: clean, enabled: false, connected: false, error: undefined }
+                  ? { ...e, endpoint: clean, remote, enabled: false, connected: false, error: undefined }
                   : e,
               ),
             };
@@ -767,7 +1010,7 @@ export const useAppStore = create<AppState>()(
           if (!ext) return null;
           const adapter =
             bridgeAdapters.get(id) ??
-            new BridgeAdapter(id, ext.endpoint, ext.manifest.capabilities);
+            adapterFor(ext);
           const status = await adapter.getAuthStatus();
           if (!status) return null;
           set((s) => ({ authByExtension: { ...s.authByExtension, [id]: status } }));
@@ -781,7 +1024,7 @@ export const useAppStore = create<AppState>()(
         submitExtensionCookie: async (id, value) => {
           const ext = get().extensions.find((e) => e.manifest.id === id);
           if (!ext || !value.trim()) return;
-          const adapter = new BridgeAdapter(id, ext.endpoint, ext.manifest.capabilities);
+          const adapter = adapterFor(ext);
           const status = await adapter.submitAuthCookie(value.trim());
           set((s) => ({ authByExtension: { ...s.authByExtension, [id]: status } }));
           if (status.state === "logged_in") await get().connectExtension(id);
@@ -792,7 +1035,7 @@ export const useAppStore = create<AppState>()(
           if (!ext) return;
           const adapter =
             bridgeAdapters.get(id) ??
-            new BridgeAdapter(id, ext.endpoint, ext.manifest.capabilities);
+            adapterFor(ext);
           await adapter.logout().catch(() => undefined);
           unwireBridge(id);
           stopBridgeProcess(id); // sessão terminada: a bridge também pára
@@ -806,6 +1049,8 @@ export const useAppStore = create<AppState>()(
               conversations: remaining,
               messages: drop(s.messages),
               drafts: drop(s.drafts),
+              readMessageIds: drop(s.readMessageIds ?? {}),
+              hiddenMessageIds: drop(s.hiddenMessageIds ?? {}),
               scheduledByConversation: drop(s.scheduledByConversation),
               selectedId: removedIds.has(s.selectedId) ? (remaining[0]?.id ?? "") : s.selectedId,
               extensions: s.extensions.map((e) =>
@@ -827,12 +1072,13 @@ export const useAppStore = create<AppState>()(
         ),
         selectedId: s.selectedId,
         hiddenMessageIds: s.hiddenMessageIds,
+        readMessageIds: s.readMessageIds,
         drafts: s.drafts,
         scheduledByConversation: s.scheduledByConversation,
         // Nada corre entre sessões: nenhuma bridge está viva ao reabrir a app.
         extensions: s.extensions.map((e) => ({ ...e, enabled: false, connected: false })),
       }),
-      version: 3,
+      version: 4,
       // Estado persistido antigo pode conter conversas/mensagens duplicadas
       // (ou ids de vista antigos como "priority"): normaliza na hidratação.
       merge: (persisted, current) => {
@@ -859,6 +1105,16 @@ export const useAppStore = create<AppState>()(
         );
         const onlyForConversations = <T,>(rec: Record<string, T> | undefined) =>
           Object.fromEntries(Object.entries(rec ?? {}).filter(([cid]) => conversationIds.has(cid)));
+        // Leituras persistidas: só para conversas existentes, e podadas aos
+        // ids ainda presentes (estado antigo não traz o campo → {}).
+        const readMessageIds = Object.fromEntries(
+          Object.entries(onlyForConversations(saved.readMessageIds ?? current.readMessageIds ?? {})).map(
+            ([cid, ids]) => {
+              const present = new Set((messages[cid] ?? []).map((m) => m.id));
+              return [cid, (Array.isArray(ids) ? ids : []).filter((mid) => present.has(mid))];
+            },
+          ),
+        );
         const selectedId =
           saved.selectedId && conversations.some((c) => c.id === saved.selectedId)
             ? saved.selectedId
@@ -902,6 +1158,7 @@ export const useAppStore = create<AppState>()(
           conversations: refreshedConversations,
           messages,
           hiddenMessageIds,
+          readMessageIds,
           drafts: onlyForConversations(saved.drafts),
           scheduledByConversation: onlyForConversations(saved.scheduledByConversation),
           selectedId,
@@ -913,19 +1170,15 @@ export const useAppStore = create<AppState>()(
         };
       },
       migrate: (persisted) => {
-        // v1 → v2: bridges da Fase 2. v2 → v3: extensões da Fase 3
-        // (WhatsApp/Signal/Instagram/Messenger). Em ambos os casos,
-        // acrescenta as em falta sem apagar o que o utilizador configurou.
+        // v4: as extensões deixam de vir pré-instaladas — o utilizador escolhe
+        //qualquer uma pelo "+" e só depois a ativa. Mantém-se o que foi
+        //personalizado ou importado; descartam-se os builtins intocados.
         const state = (persisted ?? {}) as { extensions?: InstalledExtension[] };
-        const existing = state.extensions ?? [];
-        const known = new Set(existing.map((e) => e.manifest.id));
-        return {
-          ...state,
-          extensions: [
-            ...existing,
-            ...BUILTIN_MANIFESTS.filter((m) => !known.has(m.id)).map(builtinInstalled),
-          ],
-        } as never;
+        const existing = (state.extensions ?? []).filter((e) => {
+          const builtin = BUILTIN_MANIFESTS.find((m) => m.id === e.manifest.id);
+          return !builtin || e.endpoint !== (builtin.endpoint ?? "http://127.0.0.1:8787");
+        });
+        return { ...state, extensions: existing } as never;
       },
     },
   ),

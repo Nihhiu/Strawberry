@@ -20,7 +20,7 @@ const PROVIDER_ID = "com.strawberry.telegram";
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8788;
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? "";
 const API_BASE = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").replace(/\/$/, "");
-const CAPABILITIES = ["sendText", "reactions", "reply", "edit", "groups"];
+const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "delete", "groups"];
 
 if (!TOKEN) {
   console.error(
@@ -35,6 +35,28 @@ async function bot(method, body = {}) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new BridgeError(
+      `Telegram ${method} falhou: ${data.description ?? res.status}`,
+      res.status === 404 ? 404 : 502,
+    );
+  }
+  return data.result;
+}
+
+/** Upload de ficheiro (Bot API multipart/form-data): foto/áudio/voz/vídeo/documento. */
+async function botForm(method, fields, file) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined) form.append(k, String(v));
+  }
+  form.append(
+    file.field,
+    new Blob([file.buffer], { type: file.contentType ?? "application/octet-stream" }),
+    file.filename,
+  );
+  const res = await fetch(`${API_BASE}/bot${TOKEN}/${method}`, { method: "POST", body: form });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
     throw new BridgeError(
@@ -81,12 +103,30 @@ function authorName(from) {
 }
 
 function attachmentOf(message) {
-  const att = (name, kind) => ({ name, meta: formatAttachmentMeta(kind, undefined) });
-  if (message.document) return att(message.document.file_name ?? "documento", message.document.mime_type ?? "file");
-  if (message.photo?.length) return att("Foto", "image/jpeg");
+  // kind/mimeType/durationMs estruturados (Bridge v1.2): a app renderiza
+  // player para audio/voice em vez de chip genérico.
+  const att = (name, mimeType, extra = {}) => ({
+    name,
+    meta: formatAttachmentMeta(mimeType, undefined),
+    mimeType,
+    ...extra,
+  });
+  if (message.document)
+    return att(message.document.file_name ?? "documento", message.document.mime_type ?? "application/octet-stream", {
+      kind: message.document.mime_type?.startsWith("audio/") ? "audio" : "file",
+    });
+  if (message.photo?.length) return att("Foto", "image/jpeg", { kind: "image" });
   if (message.video) return att(message.video.file_name ?? "vídeo", "video/mp4");
-  if (message.voice) return att("Mensagem de voz", "audio/ogg");
-  if (message.audio) return att(message.audio.title ?? message.audio.file_name ?? "áudio", "audio/mpeg");
+  if (message.voice)
+    return att("Mensagem de voz", message.voice.mime_type ?? "audio/ogg", {
+      kind: "voice",
+      ...(message.voice.duration != null ? { durationMs: message.voice.duration * 1000 } : {}),
+    });
+  if (message.audio)
+    return att(message.audio.title ?? message.audio.file_name ?? "áudio", message.audio.mime_type ?? "audio/mpeg", {
+      kind: "audio",
+      ...(message.audio.duration != null ? { durationMs: message.audio.duration * 1000 } : {}),
+    });
   return undefined;
 }
 
@@ -103,7 +143,11 @@ function normalizeTelegramMessage(chatId, message, side, author) {
     platformName: "Telegram",
     edited: Boolean(message.edit_date),
     replyTo: message.reply_to_message
-      ? { author: authorName(message.reply_to_message.from), text: message.reply_to_message.text ?? message.reply_to_message.caption ?? "" }
+      ? {
+          id: `${chatId}:${message.reply_to_message.message_id}`,
+          author: authorName(message.reply_to_message.from),
+          text: message.reply_to_message.text ?? message.reply_to_message.caption ?? "",
+        }
       : undefined,
     attachments: attachment ? [attachment] : undefined,
   });
@@ -165,6 +209,12 @@ async function pollLoop() {
 
 function findReplyMessageId(chatId, replyTo) {
   if (!replyTo) return undefined;
+  // Bridge v1.2: id direto primeiro (sem ambiguidade de textos duplicados);
+  // fallback author/text para mensagens de bridges/clientes antigos.
+  if (replyTo.id) {
+    const byId = messageIndex.get(String(replyTo.id));
+    if (byId) return byId.telegramMessageId;
+  }
   const list = messagesByChat.get(chatId) ?? [];
   const found = [...list].reverse().find((m) => m.text === replyTo.text && m.authorName === replyTo.author);
   return found ? messageIndex.get(found.id)?.telegramMessageId : undefined;
@@ -207,14 +257,66 @@ const bridge = createBridgeServer({
     async send(body) {
       const chatId = String(body.conversationId ?? "");
       const text = String(body.text ?? "").trim();
-      if (!text) throw new BridgeError("Texto vazio.", 400);
+      const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+      if (!text && attachments.length === 0) throw new BridgeError("Texto vazio.", 400);
       const replyId = findReplyMessageId(chatId, body.replyTo);
-      const sent = await bot("sendMessage", {
-        chat_id: Number(chatId),
-        text,
-        ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
-      });
-      remember({ id: Number(chatId), type: "private" }, text, Date.now());
+      const replyParams = replyId ? JSON.stringify({ message_id: replyId }) : undefined;
+
+      let sent;
+      if (attachments.length > 0) {
+        // Bridge v1.2: envio de media via multipart. Cada anexo é uma
+        // mensagem própria na Bot API; a legenda (text) vai só no primeiro.
+        for (const [i, att] of attachments.entries()) {
+          if (!att.dataBase64) {
+            throw new BridgeError(
+              `Anexo "${att.name ?? "sem nome"}" sem bytes (dataBase64) — envio de media não suportado para este anexo.`,
+              501,
+            );
+          }
+          const buffer = Buffer.from(att.dataBase64, "base64");
+          const mime = String(att.mimeType ?? "");
+          const kind = String(att.kind ?? "");
+          const caption = i === 0 && text ? text : undefined;
+          const base = {
+            chat_id: Number(chatId),
+            ...(caption ? { caption } : {}),
+            ...(i === 0 && replyParams ? { reply_parameters: replyParams } : {}),
+          };
+          const file = {
+            buffer,
+            filename: String(att.name ?? "ficheiro"),
+            contentType: mime || undefined,
+          };
+          if (kind === "image" || mime.startsWith("image/")) {
+            sent = await botForm("sendPhoto", base, { ...file, field: "photo" });
+          } else if (kind === "voice") {
+            sent = await botForm(
+              "sendVoice",
+              { ...base, ...(att.durationMs ? { duration: Math.round(att.durationMs / 1000) } : {}) },
+              { ...file, field: "voice" },
+            );
+          } else if (kind === "audio" || mime.startsWith("audio/")) {
+            sent = await botForm(
+              "sendAudio",
+              { ...base, ...(att.durationMs ? { duration: Math.round(att.durationMs / 1000) } : {}) },
+              { ...file, field: "audio" },
+            );
+          } else if (mime.startsWith("video/")) {
+            sent = await botForm("sendVideo", base, { ...file, field: "video" });
+          } else {
+            sent = await botForm("sendDocument", base, { ...file, field: "document" });
+          }
+          const normalized = normalizeTelegramMessage(chatId, sent, "out", "Marina Silva");
+          pushMessage(chatId, normalized);
+        }
+      } else {
+        sent = await bot("sendMessage", {
+          chat_id: Number(chatId),
+          text,
+          ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
+        });
+      }
+      remember({ id: Number(chatId), type: "private" }, text || sent.caption || "[media]", Date.now());
       const normalized = normalizeTelegramMessage(chatId, sent, "out", "Marina Silva");
       pushMessage(chatId, normalized);
       // Mantém título real se remember() pisou com fallback.
@@ -229,6 +331,14 @@ const bridge = createBridgeServer({
         chat_id: Number(ref.chatId),
         message_id: ref.telegramMessageId,
         text: String(body.text ?? ""),
+      });
+    },
+    async delete(body) {
+      const ref = messageIndex.get(String(body.messageId));
+      if (!ref) throw new BridgeError("Mensagem desconhecida nesta sessão da bridge.", 404);
+      await bot("deleteMessage", {
+        chat_id: Number(ref.chatId),
+        message_id: ref.telegramMessageId,
       });
     },
     async react(body) {

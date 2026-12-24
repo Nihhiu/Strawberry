@@ -1,11 +1,13 @@
-// Strawberry — TEMPLATE de extensão (Bridge v1.1).
+// Strawberry — TEMPLATE de extensão (Bridge v1.2 aditivo sobre a v1.1).
 //
 // Copia esta pasta, troca o upstream de exemplo pelos teus dados reais e
 // publica. Não tem dependências: só Node ≥ 18 (http, fetch globais).
 //
 // Checklist da tua bridge:
 //  [ ] PORT por omissão só teu (não reutilizes 8791-8794 das oficiais)
-//  [ ] Bind só a 127.0.0.1 — NUNCA 0.0.0.0
+//  [ ] Bind só a 127.0.0.1 — NUNCA 0.0.0.0 (bridge remota = token + HTTPS/
+//      reverse-proxy ou rede privada; ver "Bridge remota com token" no
+//      docs/EXTENSIONS.md — nunca expor a porta nua)
 //  [ ] Segredos só em variáveis de ambiente / pasta de sessão local
 //  [ ] /capabilities declara SÓ o que funciona (a app esconde o resto)
 //  [ ] Funções puras de normalização separadas (ver ../normalize.example)
@@ -124,8 +126,12 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, message); return;
     }
 
-    if (path === "/messages/edit" || path === "/messages/react") {
+    if (path === "/messages/edit" || path === "/messages/react" || path === "/messages/delete") {
       // TODO: implementa ou responde 501 — nunca fakes sucesso.
+      // Bridge v1.2: delete remoto é DISTINTO de esconder localmente; só
+      // declara a capability "delete" se chamares mesmo o upstream (e avisa
+      // outras sessões com broadcast message.deleted). body.replyTo pode
+      // trazer `id` da mensagem citada — usa-o antes do fallback author/text.
       sendJson(res, 501, { error: "não suportado por esta extensão" }); return;
     }
 

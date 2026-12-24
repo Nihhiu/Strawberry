@@ -7,7 +7,7 @@
   "transport": "bridge",
   "endpoint": "http://127.0.0.1:8787",
   "localBridgeDir": "samples/echo-bridge",
-  "capabilities": ["sendText", "media", "reply", "typing"],
+  "capabilities": ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"],
   "auth": { "type": "none", "fields": [] },
   "permissions": ["network:127.0.0.1"]
 }

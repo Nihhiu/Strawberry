@@ -51,7 +51,24 @@ const out = normalizeBaileysMessage(
 );
 assert.equal(out.message.side, "out");
 assert.equal(out.message.text, "o mockup");
-assert.deepEqual(out.message.attachments, [{ name: "mockup.png", meta: "PNG · 200 KB" }]);
+assert.deepEqual(out.message.attachments, [
+  { name: "mockup.png", meta: "PNG · 200 KB", kind: "image", mimeType: "image/png", sizeBytes: 204800 },
+]);
+
+// 3b. Áudio push-to-talk (ptt) -> kind voice + durationMs (Bridge v1.2)
+const ptt = normalizeBaileysMessage(
+  {
+    key: { remoteJid: ANA, fromMe: false, id: "W4" },
+    messageTimestamp: ts + 180,
+    message: {
+      audioMessage: { mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: 7, fileLength: 12000, fileName: "voz.ogg" },
+    },
+  },
+  { myJid: ME },
+);
+assert.equal(ptt.message.attachments[0].kind, "voice");
+assert.equal(ptt.message.attachments[0].durationMs, 7000);
+assert.equal(ptt.message.attachments[0].mimeType, "audio/ogg; codecs=opus");
 
 // 4. Edição (protocolMessage) -> texto novo + editedOfId
 const editInner = extractContent({
@@ -110,6 +127,15 @@ try {
   assert.deepEqual(convs, []);
   const caps = await (await fetch(`${base}/capabilities`)).json();
   assert.ok(caps.capabilities.includes("sendText") && caps.capabilities.includes("edit"));
+  assert.ok(caps.capabilities.includes("delete"), "capabilities inclui delete (v1.2)");
+  // Delete remoto roteado até ao handler: offline deve falhar no handler (409
+  // "não está ligado"), não 404/501 de rota ausente.
+  const delRes = await fetch(`${base}/messages/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messageId: "com.strawberry.whatsapp:offline:1" }),
+  });
+  assert.equal(delRes.status, 409);
 } finally {
   child.kill();
 }

@@ -3,16 +3,13 @@ import { Check, Plug } from "lucide-react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { BridgeAdapter } from "../../lib/extensions/bridge";
+
 import type { InstalledExtension } from "../../lib/extensions/manifest";
 import { useI18n } from "../../lib/i18n";
-import { useAppStore } from "../../lib/store";
+import { adapterFor, useAppStore } from "../../lib/store";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
-
-const AURORA_DISC =
-  "linear-gradient(135deg, var(--aurora-1) 0%, var(--aurora-3) 42%, var(--aurora-8) 78%, var(--aurora-5) 100%)";
 
 /**
  * Login real de extensões (Bridge v1.1): orientado só pelo `auth.type` do
@@ -39,7 +36,9 @@ export function ExtensionLogin({ ext }: { ext: InstalledExtension }) {
     const tick = async () => {
       const status = await refreshExtensionAuth(ext.manifest.id);
       if (!alive || !isQr || status?.state === "logged_in") return;
-      const adapter = new BridgeAdapter(ext.manifest.id, ext.endpoint, ext.manifest.capabilities);
+      // adapterFor (M2/M3): stdio no desktop, HTTP+token no browser/remoto —
+      // um BridgeAdapter direto falhava sempre em desktop (sem porta).
+      const adapter = adapterFor(ext);
       const value = await adapter.getAuthQr();
       if (alive) setQr(value);
     };
@@ -157,7 +156,7 @@ export function ExtensionLogin({ ext }: { ext: InstalledExtension }) {
 }
 
 /** Cartão de ligação de contas para o passo 3 do onboarding: extensões reais
- *  (QR / cookies) + Simulador integrado, sem mocks nem atalhos falsos. */
+ *  (QR / cookies), sem mocks nem atalhos falsos. */
 export function AccountConnectCard() {
   const { t } = useI18n();
   const extensions = useAppStore((s) => s.extensions);
@@ -174,22 +173,6 @@ export function AccountConnectCard() {
 
   return (
     <div className="space-y-3">
-      {/* Simulador integrado: estado real local, sem login simulado */}
-      <div className="flex items-center gap-3 rounded-[16px] border border-line-soft bg-inset/60 p-3">
-        <span
-          aria-hidden
-          className="flex size-9 shrink-0 items-center justify-center rounded-[12px] font-mono text-[9.5px] font-bold text-ink-on-accent shadow-aura-sm"
-          style={{ backgroundImage: AURORA_DISC }}
-        >
-          SIM
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-[12.5px] font-semibold text-ink">{t("settings.simulatorName")}</p>
-          <p className="mt-0.5 text-[10.5px] text-ink-muted">{t("settings.simulatorDesc")}</p>
-        </div>
-        <Badge variant="success">{t("settings.active")}</Badge>
-      </div>
-
       {connectable.length === 0 ? (
         <p className="rounded-[14px] border border-line bg-panel p-4 text-[12px] text-ink-secondary">
           {t("onboarding.noAccount")}

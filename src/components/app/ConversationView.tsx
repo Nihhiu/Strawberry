@@ -33,8 +33,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { useI18n } from "../../lib/i18n";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
 import { PLATFORMS, type AttachmentRef, type Message } from "../../lib/providers/types";
+import { useProfileStore } from "../../lib/profile";
 import { useAppStore } from "../../lib/store";
 import { Avatar } from "../ui/Avatar";
 import { Button, IconButton } from "../ui/Button";
@@ -64,11 +65,15 @@ function messageMetaLabel(atLabel: string, platformName: string) {
   // Retry era renderizado à parte — não duplicar.
   const noRetry = label.endsWith(" · Retry") ? label.slice(0, -" · Retry".length) : label;
   // O estado (enviada/entregue/lida) lê-se pelo ícone com tooltip — sem palavra.
-  return noRetry.replace(/\s+·\s+(Delivered|Read|Sent|Received)$/i, "");
+  return noRetry.replace(/\s+·\s+(Delivered|Seen|Read|Sent|Received)$/i, "");
 }
 
 function isImageAttachment(a: AttachmentRef) {
   return a.kind === "image" || !!a.mimeType?.startsWith("image/");
+}
+
+function isAudioAttachment(a: AttachmentRef) {
+  return a.kind === "audio" || a.kind === "voice" || !!a.mimeType?.startsWith("audio/");
 }
 
 const RECEIVED_BUBBLE_SHADOW =
@@ -84,8 +89,9 @@ interface PendingAttachment {
   id: string;
   name: string;
   meta: string;
-  kind?: "image" | "file";
+  kind?: "image" | "audio" | "voice" | "file";
   mimeType?: string;
+  durationMs?: number;
   sizeBytes?: number;
   width?: number;
   height?: number;
@@ -111,29 +117,54 @@ function bufferToBase64(buffer: ArrayBuffer) {
   return btoa(binary);
 }
 
-async function pendingFromFile(file: File): Promise<PendingAttachment> {
+/** Duração de um ficheiro de áudio local (metadados do browser); undefined
+ *  se demorar/falhar — a duração é um extra, nunca bloqueia o anexo. */
+function audioDurationMs(url: string): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const el = document.createElement("audio");
+    const finish = (v: number | undefined) => resolve(v);
+    const timer = window.setTimeout(() => finish(undefined), 3000);
+    el.preload = "metadata";
+    el.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      finish(Number.isFinite(el.duration) ? Math.round(el.duration * 1000) : undefined);
+    };
+    el.onerror = () => {
+      window.clearTimeout(timer);
+      finish(undefined);
+    };
+    el.src = url;
+  });
+}
+
+async function pendingFromFile(file: File, tr: (key: TranslationKey) => string): Promise<PendingAttachment> {
+  const isImage = file.type.startsWith("image/");
+  const isAudio = file.type.startsWith("audio/");
   const base: PendingAttachment = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    name: file.name || "imagem colada",
+    name: file.name || tr("chat.pastedImage"),
     meta: formatFileMeta(file.type, file.size),
-    kind: file.type.startsWith("image/") ? "image" : "file",
+    kind: isImage ? "image" : isAudio ? "audio" : "file",
     mimeType: file.type || undefined,
     sizeBytes: file.size,
-    previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    // Preview local (imagem ou player de áudio otimista) na bolha antes da
+    // bridge devolver a sua URL; forWire() retira blob: antes do envio.
+    previewUrl: isImage || isAudio ? URL.createObjectURL(file) : undefined,
   };
   if (file.size > MAX_IMAGE_BYTES) {
-    return { ...base, error: "Imagem demasiado grande (máx. 10 MB)" };
+    return { ...base, error: tr("chat.imageTooLarge") };
   }
   try {
-    const [dataBase64, dims] = await Promise.all([
+    const [dataBase64, dims, durationMs] = await Promise.all([
       file.arrayBuffer().then(bufferToBase64),
       typeof createImageBitmap === "function"
         ? createImageBitmap(file).then((b) => ({ width: b.width, height: b.height })).catch(() => null)
         : Promise.resolve(null),
+      isAudio && base.previewUrl ? audioDurationMs(base.previewUrl) : Promise.resolve(undefined),
     ]);
-    return { ...base, dataBase64, width: dims?.width, height: dims?.height };
+    return { ...base, dataBase64, width: dims?.width, height: dims?.height, durationMs };
   } catch {
-    return { ...base, error: "Não foi possível ler este ficheiro" };
+    return { ...base, error: tr("chat.fileUnreadable") };
   }
 }
 
@@ -152,6 +183,7 @@ function BubbleImage({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const { t } = useI18n();
   const url = attachment.url ?? "";
   const aspectRatio =
     attachment.width && attachment.height ? `${attachment.width}/${attachment.height}` : "4/3";
@@ -167,7 +199,7 @@ function BubbleImage({
       className={`relative block ${boxWidth} overflow-hidden rounded-[12px] bg-inset`}
       style={{ aspectRatio }}
       role="img"
-      aria-label={`Imagem ${attachment.name}`}
+      aria-label={t("chat.imageAria", { name: attachment.name })}
     >
       <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center">
         <ImageIcon className="size-5 text-ink-muted" aria-hidden />
@@ -178,14 +210,14 @@ function BubbleImage({
           <button
             type="button"
             className="focus-aura text-[11px] font-semibold text-ink-secondary underline"
-            aria-label={`Tentar outra vez ${attachment.name}`}
+            aria-label={t("chat.retryImageAria", { name: attachment.name })}
             onClick={() => {
               setFailed(false);
               setLoaded(false);
               setRetryNonce((n) => n + 1);
             }}
           >
-            Tentar outra vez
+            {t("chat.tryAgain")}
           </button>
         )}
       </span>
@@ -198,7 +230,7 @@ function BubbleImage({
   return (
     <button
       type="button"
-      aria-label={`Abrir imagem ${attachment.name}`}
+      aria-label={t("chat.openImageAria", { name: attachment.name })}
       className={`focus-aura group relative block ${boxWidth} cursor-zoom-in overflow-hidden rounded-[12px] bg-inset outline-none`}
       style={{ aspectRatio }}
       onClick={() => onOpen({ url, name: attachment.name, meta: attachment.meta, caption })}
@@ -246,6 +278,16 @@ export function ConversationView({
       : undefined,
   );
   const messages = useAppStore((s) => (conversation ? (s.messages[conversation.id] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
+  // Só a ÚLTIMA mensagem enviada mostra o estado (sent/delivered/seen);
+  // as restantes mostram só a hora, como no Signal/WhatsApp.
+  const lastOutgoingId =
+    [...messages].reverse().find((m) => m.side === "out" && !m.deleted && m.text !== "[mensagem apagada]")?.id ?? null;
+  // Nome local para "eu": o nome definido em Settings > Profile (o mesmo da
+  // sidebar) ou, sem nome definido, o pronome localizado. Nas citações de
+  // mensagens minhas mostramos isto em vez do nome do perfil do provider.
+  const profileName = useProfileStore((s) => s.name);
+  const selfLabel =
+    profileName?.trim() && !["You", "Você", "Eu"].includes(profileName.trim()) ? profileName.trim() : t("chat.you");
   const draft = useAppStore((s) => (conversation ? (s.drafts[conversation.id] ?? "") : ""));
   const scheduled = useAppStore((s) => (conversation ? s.scheduledByConversation[conversation.id] : undefined));
   const typing = useAppStore((s) => (conversation ? !!s.typingByConversation[conversation.id] : false));
@@ -254,6 +296,7 @@ export function ConversationView({
   const editMessage = useAppStore((s) => s.editMessage);
   const reactToMessage = useAppStore((s) => s.reactToMessage);
   const deleteMessage = useAppStore((s) => s.deleteMessage);
+  const deleteMessageRemote = useAppStore((s) => s.deleteMessageRemote);
   const scheduleMessage = useAppStore((s) => s.scheduleMessage);
   const clearScheduled = useAppStore((s) => s.clearScheduled);
   const sendScheduledNow = useAppStore((s) => s.sendScheduledNow);
@@ -366,8 +409,8 @@ export function ConversationView({
     return (
       <main className="flex flex-1 items-center justify-center bg-canvas p-8 text-center">
         <div className="flex flex-col items-center">
-          <p className="font-display text-2xl">Escolhe uma conversa</p>
-          <p className="mt-2 text-sm text-ink-muted">A tua caixa de entrada está à esquerda.</p>
+          <p className="font-display text-2xl">{t("chat.emptyTitle")}</p>
+          <p className="mt-2 text-sm text-ink-muted">{t("chat.emptyHint")}</p>
           <Button
             variant="secondary"
             size="sm"
@@ -435,7 +478,7 @@ export function ConversationView({
     const text = draft.trim();
     await sendMessage(conversation!.id, {
       text,
-      replyTo: replyTarget ? { author: replyTarget.side === "in" ? replyTarget.authorName : "You", text: replyTarget.text } : undefined,
+      replyTo: replyTarget ? { id: replyTarget.id, author: replyTarget.side === "in" ? replyTarget.authorName : selfLabel, text: replyTarget.text } : undefined,
       attachments: attachments.length
         ? attachments.map(({ id: _pendingId, previewUrl, error: _err, ...rest }) => ({
             ...rest,
@@ -467,10 +510,10 @@ export function ConversationView({
   }
 
   function handleSchedule() {
-    const text = draft.trim() || "Already on it — you'll have everything before 5pm.";
-    scheduleMessage(conversation!.id, { atLabel: "Today, 17:30", text });
+    const text = draft.trim() || t("chat.scheduledFallback");
+    scheduleMessage(conversation!.id, { atLabel: t("chat.scheduledAtLabel"), text });
     if (!draft.trim()) setDraft(conversation!.id, text);
-    toast("Message scheduled", { description: `${conversation!.title} · Today, 17:30` });
+    toast(t("chat.messageScheduled"), { description: `${conversation!.title} · ${t("chat.scheduledAtLabel")}` });
   }
 
   function insertEmoji(emoji: string) {
@@ -493,8 +536,8 @@ export function ConversationView({
 
   function mediaGate(): boolean {
     if (caps.includes("media")) return true;
-    toast("Anexos", {
-      description: "Anexos entram quando um provider declarar essa capacidade (media).",
+    toast(t("chat.attachments"), {
+      description: t("chat.attachmentsGateDesc"),
     });
     return false;
   }
@@ -504,12 +547,14 @@ export function ConversationView({
   async function addFiles(input: Iterable<File>) {
     if (!mediaGate()) return;
     const files = [...input];
-    const images = files.filter((f) => f.type.startsWith("image/"));
-    if (images.length < files.length) {
-      toast("Anexos", { description: "Por agora só imagens são suportadas." });
+    // Imagens e áudio são suportados como anexos (Bridge v1.2: kind
+    // image/audio); outros tipos continuam fora.
+    const accepted = files.filter((f) => f.type.startsWith("image/") || f.type.startsWith("audio/"));
+    if (accepted.length < files.length) {
+      toast(t("chat.attachments"), { description: t("chat.imagesOnlyDesc") });
     }
-    if (!images.length) return;
-    const added = await Promise.all(images.map(pendingFromFile));
+    if (!accepted.length) return;
+    const added = await Promise.all(accepted.map((f) => pendingFromFile(f, t)));
     setAttachments((prev) => [...prev, ...added]);
   }
 
@@ -588,8 +633,8 @@ export function ConversationView({
             role="status"
           >
             <Paperclip className="size-7 text-berry" aria-hidden />
-            <p className="text-[15px] font-semibold text-ink">Soltar para anexar</p>
-            <p className="text-[12px] text-ink-muted">As imagens ficam como chips acima do input — nada é enviado até premires Send.</p>
+            <p className="text-[15px] font-semibold text-ink">{t("chat.dropTitle")}</p>
+            <p className="text-[12px] text-ink-muted">{t("chat.dropHint")}</p>
           </motion.div>
         )}
       </AnimatePresence>
@@ -601,8 +646,8 @@ export function ConversationView({
             <IconButton
               variant="panel"
               size="action"
-              aria-label="Open conversations"
-              tooltip="Open conversations"
+              aria-label={t("chat.openConversations")}
+              tooltip={t("chat.openConversations")}
               onClick={onOpenMobile}
               className="md:hidden"
             >
@@ -613,8 +658,8 @@ export function ConversationView({
             <IconButton
               variant="panel"
               size="action"
-              aria-label="Expand sidebar"
-              tooltip="Expand sidebar"
+              aria-label={t("chat.expandSidebar")}
+              tooltip={t("chat.expandSidebar")}
               data-sidebar-toggle="expand"
               onClick={onExpandSidebar}
               className="hidden md:inline-flex"
@@ -643,13 +688,13 @@ export function ConversationView({
               {conversation.online && (
                 <>
                   <span aria-hidden className="text-ink-muted">·</span>
-                  <span className="text-ink-muted">online</span>
+                  <span className="text-ink-muted">{t("chat.online")}</span>
                 </>
               )}
               {typing && (
                 <>
                   <span aria-hidden className="text-ink-muted">·</span>
-                  <span className="font-medium text-berry">typing…</span>
+                  <span className="font-medium text-berry">{t("chat.typing")}</span>
                 </>
               )}
             </div>
@@ -673,9 +718,9 @@ export function ConversationView({
               <IconButton
                 variant="panel"
                 size="action"
-                aria-label={`Call ${conversation.title}`}
-                tooltip="Call"
-                onClick={() => toast("Call", { description: "Chamadas ainda não suportadas por este provider." })}
+                aria-label={t("chat.callAria", { title: conversation.title })}
+                tooltip={t("chat.call")}
+                onClick={() => toast(t("chat.call"), { description: t("chat.callsUnsupported") })}
                 className="hidden sm:inline-flex"
               >
                 <Phone />
@@ -685,9 +730,9 @@ export function ConversationView({
               <IconButton
                 variant="panel"
                 size="action"
-                aria-label={`Video call ${conversation.title}`}
-                tooltip="Video call"
-                onClick={() => toast("Video call", { description: "Chamadas ainda não suportadas por este provider." })}
+                aria-label={t("chat.videoCallAria", { title: conversation.title })}
+                tooltip={t("chat.videoCall")}
+                onClick={() => toast(t("chat.videoCall"), { description: t("chat.callsUnsupported") })}
                 className="hidden sm:inline-flex"
               >
                 <Video />
@@ -696,9 +741,9 @@ export function ConversationView({
             <IconButton
               variant="panel"
               size="action"
-              aria-label="Search conversation"
-              tooltip="Search conversation"
-              onClick={() => toast("Search", { description: "Usa a pesquisa da sidebar para filtrar conversas." })}
+              aria-label={t("chat.searchConversation")}
+              tooltip={t("chat.searchConversation")}
+              onClick={() => toast(t("chat.search"), { description: t("chat.searchHintDesc") })}
               className="hidden sm:inline-flex"
             >
               <Search />
@@ -706,8 +751,8 @@ export function ConversationView({
             <IconButton
               variant="panel"
               size="action"
-              aria-label="Contact info"
-              tooltip="Contact info"
+              aria-label={t("chat.contactInfo")}
+              tooltip={t("chat.contactInfo")}
               aria-pressed={contactOpen}
               onClick={() => setContactOpen((v) => !v)}
               className={cn(contactOpen && "border-berry/30 bg-berry/[0.06] text-berry")}
@@ -757,13 +802,13 @@ export function ConversationView({
                 >
                   <Sparkles className="size-[15px]" strokeWidth={2} />
                 </span>
-                <span className="shrink-0 text-[12.3px] font-semibold text-catchup">Catch up</span>
+                <span className="shrink-0 text-[12.3px] font-semibold text-catchup">{t("chat.catchUp")}</span>
                 <p className="min-w-0 flex-1 text-[11.5px] leading-snug text-ink-secondary sm:text-[12.2px]">
                   {conversation.catchUp}
                 </p>
                 <button
                   type="button"
-                  aria-label="Dismiss catch up"
+                  aria-label={t("chat.dismissCatchUp")}
                   onClick={() => dismissCatchUp(conversation.id)}
                   className="focus-aura -mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-inset hover:text-ink"
                 >
@@ -787,8 +832,8 @@ export function ConversationView({
 
           {messages.length === 0 && (
             <div className="rounded-2xl border border-dashed border-line p-6 text-center">
-              <p className="text-sm font-medium">Sem mensagens ainda</p>
-              <p className="mt-1 text-[12px] text-ink-muted">Escreve a primeira mensagem abaixo.</p>
+              <p className="text-sm font-medium">{t("chat.noMessagesTitle")}</p>
+              <p className="mt-1 text-[12px] text-ink-muted">{t("chat.noMessagesHint")}</p>
             </div>
           )}
 
@@ -802,29 +847,29 @@ export function ConversationView({
               const isLastOfGroup = !next || next.side !== message.side || next.authorName !== message.authorName;
               const actions: ToolbarAction[] = [
                 ...(caps.includes("reactions")
-                  ? [{ id: "react", label: "Add reaction", icon: SmilePlus, onSelect: () => reactToMessage(conversation.id, message.id, "❤️") } satisfies ToolbarAction]
+                  ? [{ id: "react", label: t("chat.addReaction"), icon: SmilePlus, onSelect: () => reactToMessage(conversation.id, message.id, "❤️") } satisfies ToolbarAction]
                   : []),
                 ...(caps.includes("reply")
-                  ? [{ id: "reply", label: "Reply", icon: Reply, active: replyToId === message.id, onSelect: () => startReply(message.id) } satisfies ToolbarAction]
+                  ? [{ id: "reply", label: t("chat.reply"), icon: Reply, active: replyToId === message.id, onSelect: () => startReply(message.id) } satisfies ToolbarAction]
                   : []),
                 {
                   id: "copy",
-                  label: "Copy text",
+                  label: t("chat.copyText"),
                   icon: Copy,
                   onSelect: () => {
                     void (navigator.clipboard?.writeText(message.text) ?? Promise.reject())
-                      .then(() => toast("Copied to clipboard"))
-                      .catch(() => toast("Clipboard unavailable"));
+                      .then(() => toast(t("chat.copied")))
+                      .catch(() => toast(t("chat.clipboardUnavailable")));
                   },
                 },
-                { id: "forward", label: "Forward", icon: MoveRight, onSelect: () => toast("Forward", { description: "Escolhe outra conversa na sidebar para reencaminhar." }) },
+                { id: "forward", label: t("chat.forward"), icon: MoveRight, onSelect: () => toast(t("chat.forward"), { description: t("chat.forwardDesc") }) },
                 ...(message.side === "out" && caps.includes("edit")
-                  ? [{ id: "edit", label: "Edit message", icon: Pencil, disabled: message.status === "sending", onSelect: () => startEdit(message.id, message.text) } satisfies ToolbarAction]
+                  ? [{ id: "edit", label: t("chat.editMessage"), icon: Pencil, disabled: message.status === "sending", onSelect: () => startEdit(message.id, message.text) } satisfies ToolbarAction]
                   : []),
                 ...(message.status === "failed" || isDeleted
-                  ? [{ id: "remove-failed", label: "Remover mensagem", icon: Trash2, tone: "danger" as const, onSelect: () => deleteMessage(conversation.id, message.id) } satisfies ToolbarAction]
-                  : caps.includes("delete")
-                    ? [{ id: "delete", label: "Delete message", icon: Trash2, tone: "danger" as const, onSelect: () => deleteMessage(conversation.id, message.id) } satisfies ToolbarAction]
+                  ? [{ id: "remove-failed", label: t("chat.removeMessage"), icon: Trash2, tone: "danger" as const, onSelect: () => deleteMessage(conversation.id, message.id) } satisfies ToolbarAction]
+                  : message.side === "out" && caps.includes("delete")
+                    ? [{ id: "delete", label: t("chat.deleteMessage"), icon: Trash2, tone: "danger" as const, onSelect: () => void deleteMessageRemote(conversation.id, message.id) } satisfies ToolbarAction]
                     : []),
               ];
               return (
@@ -843,12 +888,12 @@ export function ConversationView({
                   {isDeleted ? (
                     <div className="self-center flex items-center gap-1.5 rounded-full border border-line bg-inset px-3 py-1.5 text-[12px] text-ink-muted">
                       <Trash2 className="size-3.5 shrink-0" aria-hidden />
-                      <span>Esta mensagem foi apagada</span>
+                      <span>{t("chat.deletedPill")}</span>
                       <button
                         type="button"
                         className="focus-aura -mr-1 inline-flex size-6 items-center justify-center rounded-full text-ink-muted transition-colors hover:text-error"
-                        title="Remover mensagem apagada da app"
-                        aria-label="Remover mensagem apagada"
+                        title={t("chat.removeDeletedTitle")}
+                        aria-label={t("chat.removeDeletedAria")}
                         onClick={() => deleteMessage(conversation.id, message.id)}
                       >
                         <X className="size-3.5" aria-hidden />
@@ -858,7 +903,7 @@ export function ConversationView({
                     <>
                   <MessageToolbar
                     actions={actions}
-                    label={`Actions for message from ${message.authorName}`}
+                    label={t("chat.actionsFor", { author: message.authorName })}
                     align={message.side === "in" ? "start" : "end"}
                     side="top"
                     sideOffset={8}
@@ -880,15 +925,37 @@ export function ConversationView({
                     >
                       {message.replyTo && (
                         <div
+                          title={message.replyTo.text}
                           className={cn(
-                            "mb-2 rounded-[10px] border-l-2 px-2.5 py-1.5 text-[11.5px] leading-snug",
-                            message.side === "in"
-                              ? "border-berry/40 bg-ink/[0.05]"
-                              : "border-white/25 bg-white/[0.08]",
+                            "mb-2 flex gap-2 rounded-[10px] px-2.5 py-2",
+                            message.side === "in" ? "bg-berry/[0.08]" : "bg-white/[0.12]",
                           )}
                         >
-                          <span className="block font-semibold opacity-80">{message.replyTo.author}</span>
-                          <span className="block truncate opacity-70">{message.replyTo.text}</span>
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "w-[3px] shrink-0 rounded-full",
+                              message.side === "in" ? "bg-berry" : "bg-white/70",
+                            )}
+                          />
+                          <span className="min-w-0">
+                            <span
+                              className={cn(
+                                "block truncate text-[12px] font-semibold leading-tight",
+                                message.side === "in" ? "text-berry" : "text-white",
+                              )}
+                            >
+                              {message.replyTo.authorIsYou ? selfLabel : message.replyTo.author}
+                            </span>
+                            <span
+                              className={cn(
+                                "mt-0.5 block text-[12.5px] leading-snug line-clamp-2",
+                                message.side === "in" ? "text-ink-secondary" : "text-white/85",
+                              )}
+                            >
+                              {message.replyTo.text}
+                            </span>
+                          </span>
                         </div>
                       )}
                       {(message.attachments ?? []).some(
@@ -919,21 +986,39 @@ export function ConversationView({
                       )}
                       {(message.attachments ?? [])
                         .filter((a) => !isImageAttachment(a))
-                        .map((a, attachIndex) => (
-                          <span
-                            key={`${a.name}-${attachIndex}`}
-                            className={cn(
-                              "mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
-                              message.side === "in"
-                                ? "bg-inset text-ink-secondary"
-                                : "bg-white/[0.12] text-inherit",
-                            )}
-                          >
-                            <Paperclip className="size-3.5 shrink-0" />
-                            <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
-                            <span className="shrink-0 opacity-70">{a.meta}</span>
-                          </span>
-                        ))}
+                        .map((a, attachIndex) =>
+                          isAudioAttachment(a) && a.url ? (
+                            // Áudio/voz recebido ou otimista: player nativo;
+                            // sem URL (bytes perdidos ao persistir) cai no chip.
+                            <span key={`${a.name}-${attachIndex}`} className="mt-2 block w-[min(320px,62vw)] max-w-full">
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={a.url}
+                                aria-label={a.name}
+                                className="w-full"
+                              />
+                              <span className="mt-1 block truncate text-[11px] opacity-70">
+                                {a.name}
+                                {a.durationMs != null ? ` · ${Math.round(a.durationMs / 1000)}s` : ""}
+                              </span>
+                            </span>
+                          ) : (
+                            <span
+                              key={`${a.name}-${attachIndex}`}
+                              className={cn(
+                                "mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
+                                message.side === "in"
+                                  ? "bg-inset text-ink-secondary"
+                                  : "bg-white/[0.12] text-inherit",
+                              )}
+                            >
+                              <Paperclip className="size-3.5 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
+                              <span className="shrink-0 opacity-70">{a.meta}</span>
+                            </span>
+                          ),
+                        )}
                     </div>
                   </MessageToolbar>
                   {(isLastOfGroup || (message.reactions?.length ?? 0) > 0) && (
@@ -943,9 +1028,9 @@ export function ConversationView({
                     >
                       {isLastOfGroup && (
                         <>
-                          {message.side === "out" && message.status === "read" && (
-                            <Tooltip content="Lida">
-                              <span className="inline-flex" aria-label="Lida">
+                          {message.side === "out" && message.id === lastOutgoingId && message.status === "read" && (
+                            <Tooltip content={t("chat.statusRead")}>
+                              <span className="inline-flex" aria-label={t("chat.statusRead")}>
                                 <svg width="0" height="0" className="absolute" aria-hidden="true">
                                   <defs>
                                     <linearGradient id="strawberry-read-checks" x1="0" y1="0" x2="1" y2="1">
@@ -958,24 +1043,24 @@ export function ConversationView({
                               </span>
                             </Tooltip>
                           )}
-                          {message.side === "out" && message.status === "delivered" && (
-                            <Tooltip content="Entregue">
-                              <span className="inline-flex" aria-label="Entregue">
+                          {message.side === "out" && message.id === lastOutgoingId && message.status === "delivered" && (
+                            <Tooltip content={t("chat.statusDelivered")}>
+                              <span className="inline-flex" aria-label={t("chat.statusDelivered")}>
                                 <CheckCheck className="size-3.5" aria-hidden />
                               </span>
                             </Tooltip>
                           )}
-                          {message.side === "out" && (message.status === "sent" || message.status === "received") && (
-                            <Tooltip content="Enviada">
-                              <span className="inline-flex" aria-label="Enviada">
+                          {message.side === "out" && message.id === lastOutgoingId && (message.status === "sent" || message.status === "received") && (
+                            <Tooltip content={t("chat.statusSent")}>
+                              <span className="inline-flex" aria-label={t("chat.statusSent")}>
                                 <Check className="size-3.5" aria-hidden />
                               </span>
                             </Tooltip>
                           )}
                           {message.status === "sending"
-                            ? "a enviar…"
+                            ? t("chat.sending")
                             : message.edited
-                              ? `Edited · ${messageMetaLabel(message.atLabel, conversation.platformName)}`
+                              ? t("chat.edited", { label: messageMetaLabel(message.atLabel, conversation.platformName) })
                               : messageMetaLabel(message.atLabel, conversation.platformName)}
                           {message.status === "failed" && !(message.attachments?.some((a) => !a.dataBase64)) && (
                             <button
@@ -988,30 +1073,31 @@ export function ConversationView({
                                 void sendMessage(conversation.id, {
                                   text: message.text,
                                   attachments: message.attachments,
+                                  replyTo: message.replyTo,
                                 });
                               }}
                             >
-                              Retry
+                              {t("chat.retry")}
                             </button>
                           )}
                           {message.status === "failed" && message.attachments?.some((a) => !a.dataBase64) && (
                             <span
                               className="font-medium text-error"
-                              title="Os bytes dos anexos não são guardados em disco (só em memória, para proteger o armazenamento local)."
+                              title={t("chat.bytesLostTitle")}
                             >
-                              · bytes perdidos ao reiniciar — anexa outra vez para reenviar
+                              {t("chat.bytesLost")}
                             </span>
                           )}
                           {message.status === "failed" && (
                             <button
                               type="button"
                               className="focus-aura inline-flex items-center gap-1 font-semibold text-error underline"
-                              title="Remover esta mensagem da app (local — não apaga nada no Signal)"
-                              aria-label="Remover mensagem falhada"
+                              title={t("chat.removeFailedTitle")}
+                              aria-label={t("chat.removeFailedAria")}
                               onClick={() => deleteMessage(conversation.id, message.id)}
                             >
                               <X className="size-3" aria-hidden />
-                              Remover
+                              {t("chat.remove")}
                             </button>
                           )}
                         </>
@@ -1045,7 +1131,7 @@ export function ConversationView({
                   className="flex items-center gap-1 rounded-[18px] rounded-bl-[6px] border border-line bg-panel px-4 py-3"
                   style={{ boxShadow: RECEIVED_BUBBLE_SHADOW }}
                   role="status"
-                  aria-label={`${conversation.title} is typing`}
+                  aria-label={t("chat.typingAria", { title: conversation.title })}
                 >
                   {[0, 1, 2].map((i) => (
                     <span
@@ -1078,8 +1164,8 @@ export function ConversationView({
               type="button"
               aria-label={
                 unreadBelow > 0
-                  ? `Jump to latest messages, ${unreadBelow} unread below`
-                  : "Jump to latest messages"
+                  ? t("chat.jumpUnread", { n: unreadBelow })
+                  : t("chat.jumpLatest")
               }
               onClick={jumpToBottom}
               initial={{ opacity: 0, y: 8, scale: 0.96 }}
@@ -1123,7 +1209,7 @@ export function ConversationView({
               >
                 <div className="mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[14px] border border-warning/20 bg-warning-bg px-3.5 py-2 text-[11px] text-warning">
                   <Clock className="size-3.5 shrink-0" />
-                  <span className="font-semibold">Scheduled · {scheduled.atLabel}</span>
+                  <span className="font-semibold">{t("chat.scheduledLabel", { label: scheduled.atLabel })}</span>
                   <span className="min-w-0 flex-1 truncate text-ink-secondary">{scheduled.text}</span>
                   <button
                     type="button"
@@ -1134,14 +1220,14 @@ export function ConversationView({
                       focusComposer();
                     }}
                   >
-                    Edit
+                    {t("chat.edit")}
                   </button>
                   <button
                     type="button"
                     className="focus-aura rounded-sm px-1 font-semibold text-berry hover:underline"
                     onClick={() => void sendScheduledNow(conversation.id)}
                   >
-                    Send now
+                    {t("chat.sendNow")}
                   </button>
                 </div>
               </motion.div>
@@ -1172,15 +1258,15 @@ export function ConversationView({
                     <ReplyHeader
                       label={
                         editingTarget
-                          ? "Editing message"
+                          ? t("chat.editing")
                           : replyTarget!.side === "in"
-                            ? `Replying to ${replyTarget!.authorName}`
-                            : "Replying to your message"
+                            ? t("chat.replyingTo", { author: replyTarget!.authorName })
+                            : t("chat.replyingToYou")
                       }
                       quote={editingTarget ? editingTarget.text : replyTarget!.text}
                       icon={editingTarget ? Pencil : Reply}
                       onDismiss={clearContext}
-                      dismissLabel={editingTarget ? "Cancel editing" : "Cancel reply"}
+                      dismissLabel={editingTarget ? t("chat.cancelEditing") : t("chat.cancelReply")}
                     />
                   </motion.div>
                 )}
@@ -1212,7 +1298,7 @@ export function ConversationView({
                         </span>
                         <button
                           type="button"
-                          aria-label={`Remover ${a.name}`}
+                          aria-label={t("chat.removeAttachmentAria", { name: a.name })}
                           className="focus-aura shrink-0 rounded-full p-1 hover:text-ink"
                           onClick={() => removePending(index)}
                         >
@@ -1239,16 +1325,16 @@ export function ConversationView({
                   rows={2}
                   placeholder={
                     editingTarget
-                      ? "Update your message…"
-                      : `Message ${conversation.title} on ${conversation.platformName}…`
+                      ? t("chat.updateMessagePlaceholder")
+                      : t("chat.messagePlaceholder", { title: conversation.title, platform: conversation.platformName })
                   }
-                  aria-label={`Message ${conversation.title}`}
+                  aria-label={t("chat.messageAria", { title: conversation.title })}
                   className="block w-full resize-none bg-transparent px-4 pb-1.5 pt-4 text-[14px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none sm:px-[18px] sm:pt-[18px] sm:text-[14.5px]"
                 />
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,audio/*"
                   multiple
                   className="hidden"
                   onChange={(e) => {
@@ -1265,9 +1351,9 @@ export function ConversationView({
                         setTrayOpen(open);
                       }}
                     >
-                      <Tooltip content="Attach file" side="top" align="center">
+                      <Tooltip content={t("chat.attachFile")} side="top" align="center">
                         <Popover.Trigger asChild>
-                          <IconButton variant="ghost" size="sm" aria-label="Anexar imagem" className="[&_svg]:size-[18px]">
+                          <IconButton variant="ghost" size="sm" aria-label={t("chat.attachImageAria")} className="[&_svg]:size-[18px]">
                             <Paperclip />
                           </IconButton>
                         </Popover.Trigger>
@@ -1278,14 +1364,14 @@ export function ConversationView({
                           align="start"
                           sideOffset={10}
                           collisionPadding={12}
-                          aria-label="Anexar à mensagem"
+                          aria-label={t("chat.addToMessageAria")}
                           className="overlay-popover z-[85] w-[264px] rounded-[18px] border border-line bg-panel p-3 shadow-float outline-none"
                         >
                           <p className="font-mono text-[9px] font-medium uppercase leading-none tracking-[0.14em] text-ink-muted">
-                            Adicionar à mensagem
+                            {t("chat.addToMessage")}
                           </p>
                           <p className="mt-1.5 text-[11.5px] leading-snug text-ink-muted">
-                            Arrastar &amp; largar em qualquer lado
+                            {t("chat.dragHint")}
                           </p>
                           <button
                             type="button"
@@ -1297,15 +1383,15 @@ export function ConversationView({
                           >
                             <ImageIcon className="size-[18px] shrink-0 text-berry" aria-hidden />
                             <span className="min-w-0">
-                              <span className="block text-[12.5px] font-semibold text-ink">Fotos &amp; ficheiros</span>
-                              <span className="block text-[11px] text-ink-muted">Imagens — nada envia até premires Send</span>
+                              <span className="block text-[12.5px] font-semibold text-ink">{t("chat.photosFiles")}</span>
+                              <span className="block text-[11px] text-ink-muted">{t("chat.photosHint")}</span>
                             </span>
                           </button>
                           <div className="mt-2 space-y-0.5" aria-hidden>
                             {[
-                              { icon: FileText, label: "Documento" },
-                              { icon: Mic, label: "Nota de voz" },
-                              { icon: User, label: "Cartão de contacto" },
+                              { icon: FileText, label: t("chat.document") },
+                              { icon: Mic, label: t("chat.voiceNoteTray") },
+                              { icon: User, label: t("chat.contactCard") },
                             ].map(({ icon: Icon, label }) => (
                               <div
                                 key={label}
@@ -1313,23 +1399,23 @@ export function ConversationView({
                               >
                                 <Icon className="size-4 shrink-0" />
                                 <span className="flex-1">{label}</span>
-                                <span className="text-[10px]">em breve</span>
+                                <span className="text-[10px]">{t("chat.comingSoon")}</span>
                               </div>
                             ))}
                           </div>
                           <p className="mt-2.5 border-t border-line-soft pt-2 text-[11px] leading-snug text-ink-muted">
-                            Colar (Ctrl+V) uma imagem também funciona.
+                            {t("chat.pasteHint")}
                           </p>
                         </Popover.Content>
                       </Popover.Portal>
                     </Popover.Root>
                     <Popover.Root open={emojiOpen} onOpenChange={setEmojiOpen}>
-                      <Tooltip content="Emoji" side="top" align="center">
+                      <Tooltip content={t("chat.emoji")} side="top" align="center">
                         <Popover.Trigger asChild>
                           <IconButton
                             variant="ghost"
                             size="sm"
-                            aria-label="Insert emoji"
+                            aria-label={t("chat.insertEmojiAria")}
                             className="[&_svg]:size-[18px]"
                           >
                             <Smile />
@@ -1342,7 +1428,7 @@ export function ConversationView({
                           align="start"
                           sideOffset={10}
                           collisionPadding={12}
-                          aria-label="Emoji picker"
+                          aria-label={t("chat.emojiPickerAria")}
                           className="overlay-popover z-[85] rounded-[16px] border border-line bg-panel p-2 shadow-float outline-none"
                         >
                           <div className="grid w-[252px] grid-cols-7 gap-0.5">
@@ -1350,7 +1436,7 @@ export function ConversationView({
                               <button
                                 key={emoji}
                                 type="button"
-                                aria-label={`Insert ${emoji}`}
+                                aria-label={t("chat.insertEmoji", { emoji })}
                                 onClick={() => insertEmoji(emoji)}
                                 className="focus-aura inline-flex size-8 items-center justify-center rounded-[9px] text-[17px] leading-none transition-colors hover:bg-inset active:scale-95"
                               >
@@ -1364,12 +1450,12 @@ export function ConversationView({
                     <IconButton
                       variant="ghost"
                       size="sm"
-                      aria-label="Record voice note"
-                      tooltip="Voice note (em breve)"
+                      aria-label={t("chat.voiceNoteAria")}
+                      tooltip={t("chat.voiceNoteSoon")}
                       className="[&_svg]:size-[18px]"
                       onClick={() =>
-                        toast("Voice note", {
-                          description: "Gravação de voz entra quando um provider declarar essa capability.",
+                        toast(t("chat.voiceNote"), {
+                          description: t("chat.voiceNoteDesc"),
                         })
                       }
                     >
@@ -1380,12 +1466,12 @@ export function ConversationView({
                     {caps.includes("schedule") && (
                       <button
                         type="button"
-                        title="Schedule for later"
+                        title={t("chat.scheduleForLater")}
                         onClick={handleSchedule}
                         className="focus-aura inline-flex h-[30px] items-center gap-1.5 rounded-[10px] border border-line bg-panel px-2.5 text-[12px] font-semibold text-ink-secondary shadow-[0_1px_0_var(--glass-highlight)] transition-colors hover:bg-inset hover:text-ink active:scale-[0.98]"
                       >
                         <Clock className="size-[15px]" aria-hidden />
-                        Schedule
+                        {t("chat.schedule")}
                       </button>
                     )}
                     <Button
@@ -1393,11 +1479,11 @@ export function ConversationView({
                       size="sm"
                       disabled={!canSend}
                       onClick={() => void handleSend()}
-                      tooltip={editingTarget ? "Save changes" : "Send message"}
+                      tooltip={editingTarget ? t("chat.saveChanges") : t("chat.sendMessage")}
                       className="h-[34px] w-[96px] gap-1.5 rounded-[12px] px-0 text-[13px]"
                     >
                       <Send className="size-[15px]" />
-                      {editingTarget ? "Save" : "Send"}
+                      {editingTarget ? t("chat.save") : t("chat.send")}
                     </Button>
                   </div>
                 </div>
@@ -1409,14 +1495,14 @@ export function ConversationView({
             <span className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-ink-muted">
               <Lock className="size-[13px] shrink-0" aria-hidden />
               <span className="truncate">
-                {conversation.encryptionNote ?? `Via ${conversation.platformName}`}
+                {conversation.encryptionNote ?? t("chat.via", { platform: conversation.platformName })}
               </span>
             </span>
             <span className="hidden items-center gap-1.5 whitespace-nowrap text-[10.5px] text-ink-muted lg:flex">
               <Keycap variant="soft" className="h-5 min-w-0 rounded-[6px] px-1.5 text-[9px] font-medium">
                 Enter
               </Keycap>
-              to send
+              {t("chat.toSend")}
               <span aria-hidden className="mx-1 h-3 w-px bg-line" />
               <Keycap variant="soft" className="h-5 min-w-0 rounded-[6px] px-1.5 text-[9px] font-medium">
                 Shift
@@ -1425,7 +1511,7 @@ export function ConversationView({
               <Keycap variant="soft" className="h-5 min-w-0 rounded-[6px] px-1.5 text-[9px] font-medium">
                 Enter
               </Keycap>
-              new line
+              {t("chat.newLine")}
             </span>
           </div>
         </div>
@@ -1437,7 +1523,7 @@ export function ConversationView({
           <>
             <motion.button
               type="button"
-              aria-label="Fechar contacto"
+              aria-label={t("chat.closeContactAria")}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -1461,7 +1547,7 @@ export function ConversationView({
                   platformColor={platformColor}
                   src={conversation.avatarUrl}
                 />
-                <IconButton variant="ghost" size="sm" aria-label="Fechar" onClick={() => setContactOpen(false)}>
+                <IconButton variant="ghost" size="sm" aria-label={t("chat.close")} onClick={() => setContactOpen(false)}>
                   <X />
                 </IconButton>
               </div>
@@ -1472,19 +1558,19 @@ export function ConversationView({
               <dl className="mt-4 grid grid-cols-3 gap-1.5">
                 <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
                   <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
-                    Messages
+                    {t("chat.statsMessages")}
                   </dt>
                   <dd className="mt-1.5 text-[14px] font-semibold leading-none text-ink">{messages.length}</dd>
                 </div>
                 <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
                   <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
-                    Files
+                    {t("chat.statsFiles")}
                   </dt>
                   <dd className="mt-1.5 text-[14px] font-semibold leading-none text-ink">{sharedFiles.length}</dd>
                 </div>
                 <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
                   <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
-                    Status
+                    {t("chat.statsStatus")}
                   </dt>
                   <dd
                     className={cn(
@@ -1492,14 +1578,14 @@ export function ConversationView({
                       conversation.online ? "text-success" : "text-ink-secondary",
                     )}
                   >
-                    {conversation.online ? "Online" : "Offline"}
+                    {conversation.online ? t("chat.onlineCap") : t("chat.offlineCap")}
                   </dd>
                 </div>
               </dl>
 
               <div className="mt-4 space-y-3 text-[13px]">
                 <div>
-                  <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">Shared files</h3>
+                  <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">{t("chat.sharedFiles")}</h3>
                   {sharedFiles.length ? (
                     <ul className="mt-2 space-y-1.5">
                       {sharedFiles.map((f) => (
@@ -1511,15 +1597,15 @@ export function ConversationView({
                       ))}
                     </ul>
                   ) : (
-                    <p className="mt-2 text-[12px] text-ink-muted">Nenhum anexo nesta conversa.</p>
+                    <p className="mt-2 text-[12px] text-ink-muted">{t("chat.noAttachments")}</p>
                   )}
                 </div>
                 <div className="flex items-center justify-between border-t border-line pt-3">
-                  <span>Mute notifications</span>
-                  <Switch checked={muted} onCheckedChange={setMuted} aria-label="Mute notifications" />
+                  <span>{t("chat.muteNotifications")}</span>
+                  <Switch checked={muted} onCheckedChange={setMuted} aria-label={t("chat.muteNotifications")} />
                 </div>
                 <div className="border-t border-line pt-3">
-                  <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">Linked platform</h3>
+                  <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">{t("chat.linkedPlatform")}</h3>
                   <p className="mt-1.5 flex items-center gap-2">
                     <span className="size-2.5 rounded-full" style={{ background: platformColor }} />
                     {conversation.platformName}
@@ -1531,23 +1617,23 @@ export function ConversationView({
                   variant="secondary"
                   className="w-full"
                   onClick={() =>
-                    toast("Open full profile", {
-                      description: "Perfil completo entra com os providers reais.",
+                    toast(t("chat.openFullProfile"), {
+                      description: t("chat.openFullProfileDesc"),
                     })
                   }
                 >
-                  Open full profile
+                  {t("chat.openFullProfile")}
                 </Button>
                 <Button
                   variant="destructive"
                   className="w-full"
                   onClick={() =>
-                    toast("Block or report", {
-                      description: "Ação disponível com providers reais; no simulador fica registada.",
+                    toast(t("chat.blockOrReport"), {
+                      description: t("chat.blockOrReportDesc"),
                     })
                   }
                 >
-                  Block or report
+                  {t("chat.blockOrReport")}
                 </Button>
               </div>
             </motion.aside>
@@ -1585,7 +1671,7 @@ export function ConversationView({
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
-                      aria-label={`Descarregar ${lightbox.name}`}
+                      aria-label={t("chat.downloadAria", { name: lightbox.name })}
                       className="focus-aura inline-flex size-8 items-center justify-center rounded-[10px] border border-line bg-panel text-ink-secondary transition-colors hover:text-ink"
                       onClick={async () => {
                         // `download` cross-origin é ignorado pelo browser:
@@ -1601,14 +1687,14 @@ export function ConversationView({
                           link.click();
                           window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
                         } catch {
-                          toast("Descarregar", { description: "Não foi possível descarregar a imagem." });
+                          toast(t("chat.download"), { description: t("chat.downloadErrorDesc") });
                         }
                       }}
                     >
                       <Download className="size-4" />
                     </button>
                     <Dialog.Close asChild>
-                      <IconButton variant="panel" size="sm" aria-label="Fechar imagem">
+                      <IconButton variant="panel" size="sm" aria-label={t("chat.closeImageAria")}>
                         <X className="size-4" />
                       </IconButton>
                     </Dialog.Close>

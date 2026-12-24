@@ -26,6 +26,11 @@ writeFileSync(
   join(dataDir, "avatars", "contact-+351910000001"),
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
 );
+// Bruno só tem avatar de PERFIL (profile-*), nunca contact-*.
+writeFileSync(
+  join(dataDir, "avatars", "profile-+351910000002"),
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 5, 6]),
+);
 
 const readState = () => { try { return JSON.parse(readFileSync(statePath, "utf8")); } catch { return { linked: true }; } };
 const writeState = (s) => writeFileSync(statePath, JSON.stringify(s));
@@ -62,7 +67,11 @@ process.stdin.on("data", (chunk) => {
         reply({ number: "+351910000099", aci: "fake-aci" });
       }, 1200);
     } else if (req.method === "listContacts") {
-      reply(readState().linked ? fixture.contacts : []);
+      if (!readState().linked) { reply([]); }
+      else if (req.params?.allRecipients) {
+        // Como o real: inclui a própria conta (só via allRecipients) com profile.*
+        reply([...fixture.contacts, { number: "+351910000099", uuid: "fake-aci", name: "", profile: { givenName: "Test", familyName: "User" } }]);
+      } else { reply(fixture.contacts); }
     } else if (req.method === "listGroups") {
       reply(readState().linked ? fixture.groups : []);
     } else if (req.method === "send") {
@@ -80,6 +89,12 @@ process.stdin.on("data", (chunk) => {
       reply(p.id === "att-img-1" && contextOk
         ? { data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=" }
         : null);
+    } else if (req.method === "getAvatar") {
+      appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ getAvatar: req.params }) + "\\n");
+      reply({ data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=" });
+    } else if (req.method === "remoteDelete") {
+      appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ remoteDelete: req.params }) + "\\n");
+      reply({ timestamp: (seq += 1000) });
     } else if (req.method === "sendSyncRequest") {
       reply(null);
     } else {
@@ -90,7 +105,10 @@ process.stdin.on("data", (chunk) => {
 `);
 
 writeFileSync(fixturePath, JSON.stringify({
-  contacts: [{ number: "+351910000001", name: "Ana Martins" }],
+  contacts: [
+    { number: "+351910000001", uuid: "uuid-ana", name: "Ana Martins" },
+    { number: "+351910000002", uuid: "uuid-bruno", name: "Bruno Profile" },
+  ],
   groups: [{ id: "grp1", name: "Equipa Signal", members: [] }],
   events: [
     {
@@ -131,11 +149,86 @@ writeFileSync(fixturePath, JSON.stringify({
       },
     },
     {
+      // Citação: author é identificador (número) — a bridge resolve o nome.
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000003500,
+      dataMessage: {
+        timestamp: 1790000003500, message: "a responder-te",
+        quote: { author: "+351910000001", text: "Olá Signal", timestamp: 1790000001000 },
+      },
+    },
+    {
+      // Citação a MIM (+351910000099 = a minha conta): author deve ser o nome do perfil ("Test User" via listContacts detalhado).
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000003600,
+      dataMessage: {
+        timestamp: 1790000003600, message: "concordo contigo",
+        quote: { author: "+351910000099", text: "mensagem do telemóvel", timestamp: 1790000003000 },
+      },
+    },
+    {
+      // Citação SEM texto (sync do telemóvel): o servidor preenche a partir
+      // da mensagem alvo (quote.id aponta ao "Olá Signal" já guardado).
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000004500,
+      dataMessage: {
+        timestamp: 1790000004500, message: "a citar sem texto",
+        quote: { id: 1790000001000, authorNumber: "+351910000001", authorUuid: "uuid-ana" },
+      },
+    },
+    {
+      // Citação só com authorUuid: resolve pelo alias uuid->número.
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000004600,
+      dataMessage: {
+        timestamp: 1790000004600, message: "a citar por uuid",
+        quote: { id: 1790000001000, authorUuid: "uuid-ana", text: "Olá Signal" },
+      },
+    },
+    {
+      // Recibos da mensagem do telemóvel: DELIVERY → READ; um DELIVERY tardio
+      // depois do READ nunca pode descer o estado.
+      source: "+351910000001", sourceNumber: "+351910000001", timestamp: 1790000003700,
+      receiptMessage: { when: 1790000003700, isDelivery: true, timestamps: [1790000003000] },
+    },
+    {
+      source: "+351910000001", sourceNumber: "+351910000001", timestamp: 1790000003800,
+      receiptMessage: { when: 1790000003800, isRead: true, timestamps: [1790000003000] },
+    },
+    {
+      source: "+351910000001", sourceNumber: "+351910000001", timestamp: 1790000003900,
+      receiptMessage: { when: 1790000003900, isDelivery: true, timestamps: [1790000003000] },
+    },
+    {
+      // Outra mensagem minha (telemóvel) SEM receiptMessage: o "seen" chega
+      // só por syncMessage.readMessages (JsonSyncReadMessage{ sender*, ts }).
+      timestamp: 1790000008000,
+      syncMessage: {
+        sentMessage: {
+          destination: "+351910000001", destinationNumber: "+351910000001",
+          timestamp: 1790000008000, message: "outra do telemóvel",
+        },
+      },
+    },
+    {
+      timestamp: 1790000008100,
+      syncMessage: {
+        readMessages: [{ sender: "+351910000001", senderNumber: "+351910000001", timestamp: 1790000008000 }],
+      },
+    },
+    {
       source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000002600,
       dataMessage: {
         timestamp: 1790000002600,
         groupInfo: { groupId: "grp1" },
         delete: { targetTimestamp: 1790000002000 },
+      },
+    },
+    {
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000006000,
+      dataMessage: { timestamp: 1790000006000, message: "para editar" },
+    },
+    {
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000007000,
+      dataMessage: {
+        timestamp: 1790000007000,
+        editMessage: { targetSentTimestamp: 1790000006000, message: "para editar (editado)" },
       },
     },
   ],
@@ -187,6 +280,30 @@ async function waitFor(fn, timeoutMs = 10000) {
 
 const getJson = async (path) => (await fetch(`${BASE}${path}`)).json();
 
+// Store pré-semeado: citações HISTÓRICAS guardadas pela bridge antiga com o
+// número cru como autor — ao servir, têm de aparecer resolvidas para nome.
+mkdirSync(sessionDir, { recursive: true });
+writeFileSync(join(sessionDir, "bridge-store.json"), JSON.stringify({
+  version: 1, contacts: {}, contactAliases: {}, groups: {}, chats: {},
+  messagesByConv: {
+    "+351910000001": [
+      {
+        id: "+351910000001:1790000009000", conversationId: "com.strawberry.signal:+351910000001",
+        side: "in", authorName: "Ana Martins", text: "responde à histórica", ts: 1790000009000,
+        atLabel: "21:00", status: "received",
+        replyTo: { author: "+351910000001", text: "Olá Signal" },
+      },
+      {
+        id: "+351910000001:1790000009100", conversationId: "com.strawberry.signal:+351910000001",
+        side: "in", authorName: "Ana Martins", text: "responde à minha histórica", ts: 1790000009100,
+        atLabel: "21:01", status: "received",
+        replyTo: { author: "+351910000099", text: "mensagem do telemóvel" },
+      },
+    ],
+  },
+  records: {}, hiddenByConv: {}, avatarUrls: {},
+}));
+
 try {
   // ---- Instância 1: conta já ligada no signal-cli ----
   writeState({ linked: true });
@@ -201,7 +318,9 @@ try {
   const caps = await getJson("/capabilities");
   assert.ok(caps.capabilities.includes("sendText"));
   assert.ok(caps.capabilities.includes("media"), "Signal declara media (envia/recebe imagens)");
-  assert.ok(!caps.capabilities.includes("edit"), "Signal não edita mensagens");
+  assert.ok(caps.capabilities.includes("edit"), "Signal declara edit (send com editTimestamp)");
+  assert.ok(caps.capabilities.includes("delete"), "Signal declara delete (remoteDelete)");
+  assert.ok(caps.capabilities.includes("readReceipts"), "Signal declara readReceipts (receiptMessage)");
   assert.ok(!caps.capabilities.includes("calls") && !caps.capabilities.includes("videoCalls"),
     "signal-cli não faz chamadas — botões não aparecem");
 
@@ -218,6 +337,8 @@ try {
   assert.ok(convs.some((c) => c.title === "Equipa Signal"), "grupo do signal-cli aparece");
   const anaConv = convs.find((c) => c.title === "Ana Martins");
   assert.match(anaConv?.avatarUrl ?? "", /^\/media\/avatar-/, "avatar do contacto servido via /media");
+  const brunoConv = convs.find((c) => c.title === "Bruno Profile");
+  assert.match(brunoConv?.avatarUrl ?? "", /^\/media\/avatar-/, "avatar só-profile (profile-*) também é servido");
 
   const msgs = await waitFor(async () => {
     const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
@@ -227,6 +348,47 @@ try {
   assert.ok(msgs.some((m) => m.text === "Olá Signal"), `mensagem recebida normalizada: ${JSON.stringify(msgs)}`);
   assert.ok(msgs.some((m) => m.text === "mensagem do telemóvel" && m.side === "out"),
     `syncMessage.sentMessage aparece como enviada: ${JSON.stringify(msgs)}`);
+
+  // Citações: author resolvido para nome (e "Eu" quando sou eu), id derivado.
+  const quoted = msgs.find((m) => m.text === "a responder-te");
+  assert.equal(quoted?.replyTo?.author, "Ana Martins", `quote.author (número) vira nome: ${JSON.stringify(quoted?.replyTo)}`);
+  assert.equal(quoted?.replyTo?.id, "+351910000001:1790000001000", "replyTo.id deriva de quote.timestamp");
+  assert.ok(!quoted?.replyTo?.authorIsYou, "quote da Ana não é marcada como minha");
+  const quotedMe = msgs.find((m) => m.text === "concordo contigo");
+  assert.equal(quotedMe?.replyTo?.author, "Test User", `quote minha usa o nome do perfil: ${JSON.stringify(quotedMe?.replyTo)}`);
+  assert.equal(quotedMe?.replyTo?.authorIsYou, true, "quote minha marcada authorIsYou (UI mostra You/Eu local)");
+  const quotedNoText = msgs.find((m) => m.text === "a citar sem texto");
+  assert.equal(quotedNoText?.replyTo?.text, "Olá Signal", `texto da citação preenchido pelo alvo: ${JSON.stringify(quotedNoText?.replyTo)}`);
+  assert.equal(quotedNoText?.replyTo?.author, "Ana Martins");
+  const quotedUuid = msgs.find((m) => m.text === "a citar por uuid");
+  assert.equal(quotedUuid?.replyTo?.author, "Ana Martins", `quote só-UUID resolve pelo alias: ${JSON.stringify(quotedUuid?.replyTo)}`);
+  // Históricas guardadas com número cru: resolvidas ao servir.
+  const hist = msgs.find((m) => m.text === "responde à histórica");
+  assert.equal(hist?.replyTo?.author, "Ana Martins", `autor histórico (número) vira nome: ${JSON.stringify(hist?.replyTo)}`);
+  assert.ok(!hist?.replyTo?.authorIsYou, "histórica da Ana não é marcada como minha");
+  const histMe = msgs.find((m) => m.text === "responde à minha histórica");
+  assert.equal(histMe?.replyTo?.author, "Test User", `autor histórico meu vira o nome do perfil: ${JSON.stringify(histMe?.replyTo)}`);
+  assert.equal(histMe?.replyTo?.authorIsYou, true, "histórica minha marcada authorIsYou ao servir");
+
+  // Recibos: DELIVERY→READ aplica upgrade-only (DELIVERY tardio não desce).
+  const phoneList = await waitFor(async () => {
+    const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
+    return list.find((m) => m.text === "mensagem do telemóvel")?.status === "read" ? list : null;
+  });
+  assert.equal(
+    phoneList.find((m) => m.text === "mensagem do telemóvel")?.status, "read",
+    "receiptMessage READ marca a mensagem como lida, sem downgrade tardio",
+  );
+
+  // Sync readMessages também marca "seen" (sem receiptMessage para esta).
+  const syncReadList = await waitFor(async () => {
+    const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
+    return list.find((m) => m.text === "outra do telemóvel")?.status === "read" ? list : null;
+  });
+  assert.equal(
+    syncReadList.find((m) => m.text === "outra do telemóvel")?.status, "read",
+    "syncMessage.readMessages marca a mensagem como vista",
+  );
 
   const groupMsgs = await waitFor(async () => {
     const list = await getJson(`/conversations/${encodeURIComponent("grp1")}/messages`);
@@ -245,11 +407,62 @@ try {
       body: JSON.stringify({ conversationId: "+351910000001", text: "olá de volta" }),
     })
   ).json();
-  assert.equal(sent.status, "delivered");
+  assert.equal(sent.status, "sent", "sem recibo ainda: nasce 'sent' (não 'delivered' inventado)");
   assert.equal(sent.text, "olá de volta");
   const log1 = readFileSync(logPath, "utf8");
   assert.ok(log1.includes("olá de volta"), "daemon falso recebeu o envio");
   assert.ok(log1.includes('"recipient":["+351910000001"]'), `send usa recipient em array: ${log1}`);
+
+  // ---- Reply: quoteTimestamp + quoteAuthor(identificador) + quoteMessage ----
+  const replyRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: "+351910000001", text: "a mentir",
+      replyTo: { id: "+351910000001:1790000001000", author: "Ana Martins", text: "Olá Signal" },
+    }),
+  });
+  assert.equal(replyRes.status, 200, `reply devolve 200: ${await replyRes.clone().text()}`);
+  const replySent = await replyRes.json();
+  assert.equal(replySent.status, "sent");
+  assert.equal(replySent.replyTo?.author, "Ana Martins", "reply devolvido traz o nome resolvido");
+  assert.equal(replySent.replyTo?.id, "+351910000001:1790000001000");
+  const logReply = readFileSync(logPath, "utf8");
+  assert.ok(
+    logReply.includes('"quoteTimestamp":1790000001000')
+      && logReply.includes('"quoteAuthor":"+351910000001"')
+      && logReply.includes('"quoteMessage":"Olá Signal"'),
+    `send inclui quoteTimestamp+quoteAuthor+quoteMessage: ${logReply.slice(-600)}`,
+  );
+
+  // Reply a mensagem MINHA (frontend manda author localizado "Eu", sem id):
+  // o fallback tem de casar pelo lado + texto, com quoteAuthor = meu número.
+  const replyOwnRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: "+351910000001", text: "sim, fui eu",
+      replyTo: { author: "Eu", text: "mensagem do telemóvel" },
+    }),
+  });
+  assert.equal(replyOwnRes.status, 200, `reply à própria mensagem devolve 200: ${await replyOwnRes.clone().text()}`);
+  const logReplyOwn = readFileSync(logPath, "utf8");
+  assert.ok(
+    logReplyOwn.includes('"quoteTimestamp":1790000003000') && logReplyOwn.includes('"quoteAuthor":"+351910000099"'),
+    `reply à própria mensagem cita o meu ts/número: ${logReplyOwn.slice(-600)}`,
+  );
+
+  // Reply irresolúvel: falha explícita, nunca envio silencioso sem citação.
+  const replyBadRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: "+351910000001", text: "isto não devia enviar",
+      replyTo: { author: "Ninguém", text: "mensagem inexistente xyz" },
+    }),
+  });
+  assert.equal(replyBadRes.status, 404, "reply irresolúvel devolve 404");
+  assert.match((await replyBadRes.json()).error ?? "", /citada/);
 
   const reactRes = await fetch(`${BASE}/messages/react`, {
     method: "POST",
@@ -259,12 +472,46 @@ try {
   assert.equal(reactRes.status, 200, "reagir devolve 200");
   assert.ok(readFileSync(logPath, "utf8").includes("sendReaction"), "reação usa sendReaction");
 
+  const sentTs = sent.id.split(":").pop();
   const editRes = await fetch(`${BASE}/messages/edit`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversationId: "+351910000001", messageId: sent.id, text: "x" }),
+    body: JSON.stringify({ conversationId: "+351910000001", messageId: sent.id, text: "texto editado" }),
   });
-  assert.equal(editRes.status, 501, "editar devolve 501 honesto");
+  assert.equal(editRes.status, 200, `editar devolve 200: ${await editRes.clone().text()}`);
+  const afterEdit = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
+  const editMsg = afterEdit.find((m) => m.id === sent.id);
+  assert.equal(editMsg?.text, "texto editado", "mensagem editada fica com o texto novo");
+  assert.equal(editMsg?.edited, true, "mensagem editada fica marcada edited");
+  const logEdit = readFileSync(logPath, "utf8");
+  assert.ok(
+    logEdit.includes(`"editTimestamp":${sentTs}`) && logEdit.includes('"message":"texto editado"'),
+    `edição usa send com editTimestamp=ts original: ${logEdit.slice(-400)}`,
+  );
+
+  const delRes = await fetch(`${BASE}/messages/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", messageId: sent.id }),
+  });
+  assert.equal(delRes.status, 200, "delete devolve 200");
+  const logDel = readFileSync(logPath, "utf8");
+  assert.ok(
+    logDel.includes('"remoteDelete"') && logDel.includes(`"targetTimestamp":${sentTs}`),
+    `delete usa remoteDelete com targetTimestamp: ${logDel.slice(-400)}`,
+  );
+  const afterDel = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
+  const delMsg = afterDel.find((m) => m.id === sent.id);
+  assert.equal(delMsg?.deleted, true, "mensagem apagada fica tombstone local");
+  assert.equal(delMsg?.text, "[mensagem apagada]");
+
+  // Apagar mensagem DE OUTRA PESSOA: a bridge recusa (só as minhas).
+  const delOtherRes = await fetch(`${BASE}/messages/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", messageId: "+351910000001:1790000001000" }),
+  });
+  assert.equal(delOtherRes.status, 400, "delete de mensagem alheia devolve 400");
 
   // ---- Imagens: receber (todos os anexos + url), /media/:id e enviar ----
   const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
@@ -355,6 +602,15 @@ try {
   assert.equal(hideRes.status, 200, "hide devolve 200");
   const afterHide = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
   assert.ok(!afterHide.some((m) => m.id === sent.id), "mensagem ocultada sai da lista da bridge");
+
+  // ---- Edição recebida (dataMessage.editMessage) aplica-se à mensagem alvo ----
+  const editedList = await waitFor(async () => {
+    const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
+    return list.some((m) => m.id.endsWith(":1790000006000") && m.text === "para editar (editado)") ? list : null;
+  });
+  const editedMsg = editedList.find((m) => m.id.endsWith(":1790000006000"));
+  assert.equal(editedMsg.edited, true, "mensagem editada recebida fica marcada edited");
+  assert.equal(editedList.filter((m) => m.id.endsWith(":1790000006000")).length, 1, "edição recebida não cria mensagem nova");
 
   await stopServer();
 

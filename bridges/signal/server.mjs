@@ -17,7 +17,11 @@ import {
   CAPABILITIES,
   contactIdOf,
   contactName,
+  displayNameOf,
+  isSelfId,
   normalizeEnvelope,
+  receiptOf,
+  syncReceiptsOf,
   syncContactsOf,
   syncGroupsOf,
   typingOf,
@@ -38,7 +42,9 @@ let linkGeneration = 0;
 let syncRequestedFor = "";
 let syncRequestedAt = 0;
 
-const contacts = new Map(); // number/uuid -> nome
+const contacts = new Map(); // canonical id (number??uuid??aci) -> nome
+const contactAliases = new Map(); // qualquer id do contacto -> id canónico (número<->uuid)
+const avatarTried = new Set(); // externalIds já tentados (evita RPC de avatar repetido)
 const groups = new Map(); // groupId -> nome (string)
 const chats = new Map(); // externalId -> {title,isGroup,unread,ts,preview}
 const messagesByConv = new Map(); // externalId -> Message[]
@@ -54,6 +60,7 @@ function loadStore() {
     if (!existsSync(STORE_PATH)) return;
     const store = JSON.parse(readFileSync(STORE_PATH, "utf8"));
     for (const [k, v] of Object.entries(store.contacts ?? {})) contacts.set(k, String(v));
+    for (const [k, v] of Object.entries(store.contactAliases ?? {})) contactAliases.set(k, String(v));
     for (const [k, v] of Object.entries(store.groups ?? {})) groups.set(k, typeof v === "string" ? v : (v?.name ?? "Grupo Signal"));
     for (const [k, v] of Object.entries(store.chats ?? {})) chats.set(k, v);
     for (const [k, v] of Object.entries(store.messagesByConv ?? {})) {
@@ -80,6 +87,7 @@ function saveStoreNow() {
     const store = {
       version: 1,
       contacts: Object.fromEntries(contacts),
+      contactAliases: Object.fromEntries(contactAliases),
       groups: Object.fromEntries(groups),
       chats: Object.fromEntries(chats),
       messagesByConv: Object.fromEntries(messagesByConv),
@@ -111,6 +119,119 @@ function rememberChat(externalId, title, isGroup, ts, preview, { incoming = fals
   });
 }
 
+const STATUS_RANK = { sending: 0, sent: 1, received: 1, delivered: 2, read: 3, failed: 0 };
+const STATUS_WORD = { sent: "Sent", delivered: "Delivered", read: "Seen" };
+
+function findOutgoingByTs(ts, sourceId) {
+  if (sourceId) {
+    const found = (messagesByConv.get(String(sourceId)) ?? []).find(
+      (m) => m.side === "out" && m.id.endsWith(`:${ts}`),
+    );
+    if (found) return found;
+  }
+  for (const list of messagesByConv.values()) {
+    const found = list.find((m) => m.side === "out" && m.id.endsWith(`:${ts}`));
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Aplica um recibo (receiptMessage ou sync readMessages) às minhas
+ * mensagens: upgrade-only por rank, atLabel coerente e broadcast
+ * message.updated. Loga sempre — é a única pista quando um "seen" real
+ * não chega (ver logs da bridge: [signal] receipt …).
+ */
+function applyStatusReceipt(receipt, origin) {
+  let matched = 0;
+  for (const ts of receipt.timestamps) {
+    const found = findOutgoingByTs(ts, receipt.sourceId);
+    if (!found) continue;
+    matched++;
+    // Upgrade-only: um DELIVERY atrasado nunca tira o "seen".
+    if ((STATUS_RANK[receipt.status] ?? 0) > (STATUS_RANK[found.status] ?? 0)) {
+      found.status = receipt.status;
+      if (found.atLabel) {
+        found.atLabel = found.atLabel.replace(/·\s*\S+\s*$/, `· ${STATUS_WORD[receipt.status] ?? ""}`.trimEnd());
+      }
+    }
+    broadcast("message.updated", { conversationId: found.conversationId, message: found });
+  }
+  console.error(
+    `[signal] receipt ${origin} status=${receipt.status} source=${receipt.sourceId ?? "?"} ` +
+      `ts=[${receipt.timestamps.join(",")}] matched=${matched}/${receipt.timestamps.length}`,
+  );
+  scheduleSave();
+}
+
+/** Regista nome + aliases (número/uuid/aci) sem criar chats duplicados:
+ *  `contacts` fica só com o id canónico; os aliases apontam para ele. */
+function rememberContact(c) {
+  const canonical = contactIdOf(c);
+  if (!canonical) return null;
+  contacts.set(canonical, contactName(c));
+  const ids = [c?.number, c?.uuid, c?.aci].filter(Boolean);
+  for (const id of ids) {
+    contactAliases.set(String(id), canonical);
+    for (const other of ids) contactAliases.set(String(other), canonical);
+  }
+  const chat = chats.get(canonical);
+  if (chat) chat.title = contacts.get(canonical);
+  return canonical;
+}
+
+function quoteNameOpts() {
+  return {
+    names: contacts,
+    aliases: contactAliases,
+    myNumber: cli.account,
+    myIds: [cli.accountInfo?.aci, cli.accountInfo?.uuid, cli.accountInfo?.number].filter(Boolean),
+    myName: ownDisplayName(),
+  };
+}
+
+/**
+ * Apresentação de uma mensagem guardada: resolve o autor da citação quando
+ * está guardado como identificador (histórico pré-correção: números crus) e
+ * preenche o texto da citação a partir da mensagem alvo quando veio vazio
+ * (sync do telemóvel nem sempre traz quote.text). Não muta o store.
+ */
+function presentMessage(message, externalId) {
+  if (!message) return message;
+  // authorName de mensagens próprias guardado pode trazer o fallback errado
+  // da bridge antiga — com o nome do perfil em cache, é esse que se serve.
+  const authorName =
+    message.side === "out" && ownProfileName ? ownProfileName : message.authorName;
+  let replyTo = message.replyTo;
+  if (replyTo) {
+    const opts = quoteNameOpts();
+    let author = displayNameOf(replyTo.author, opts);
+    let text = replyTo.text ?? "";
+    // Citação própria? A UI mostra o nome local do utilizador ("You"/"Eu" ou
+    // o nome da app), não o nome do perfil do Signal.
+    let authorIsYou =
+      replyTo.authorIsYou === true ||
+      isSelfId(replyTo.author, opts) ||
+      (ownProfileName != null && replyTo.author === ownProfileName);
+    if (replyTo.id) {
+      const target = (messagesByConv.get(externalId) ?? []).find((m) => m.id === replyTo.id);
+      if (target) {
+        if (!text.trim()) {
+          text = target.text?.trim() ? target.text : (target.attachments?.length ? `📎 ${target.attachments[0].name}` : text);
+        }
+        const targetAuthor = target.side === "out" ? (ownProfileName ?? null) : target.authorName;
+        if (targetAuthor) author = targetAuthor;
+        if (target.side === "out") authorIsYou = true;
+      }
+    }
+    if (author !== replyTo.author || text !== (replyTo.text ?? "") || (authorIsYou && !replyTo.authorIsYou)) {
+      replyTo = { ...replyTo, author, text, ...(authorIsYou ? { authorIsYou: true } : {}) };
+    }
+  }
+  if (replyTo === message.replyTo && authorName === message.authorName) return message;
+  return { ...message, authorName, replyTo };
+}
+
 function applyNormalized(norm, { broadcastIt = true } = {}) {
   if (hiddenByConv.get(norm.externalId)?.has(norm.message.id)) return norm.message;
   const sortTs = Number(norm.message.id.split(":").pop()) || Date.now();
@@ -119,8 +240,12 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
   let stored;
   if (existingIdx >= 0) {
     stored = { ...list[existingIdx], ...norm.message };
+    // Re-sync/eco nunca desce o estado (ex.: read -> sent ao religar).
+    if ((STATUS_RANK[list[existingIdx].status] ?? 0) > (STATUS_RANK[stored.status] ?? 0)) {
+      stored.status = list[existingIdx].status;
+    }
     list[existingIdx] = stored;
-    broadcast("message.updated", { conversationId: norm.message.conversationId, message: stored });
+    broadcast("message.updated", { conversationId: norm.message.conversationId, message: presentMessage(stored, norm.externalId) });
   } else {
     stored = norm.message;
     list.push(stored);
@@ -134,7 +259,7 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
       { incoming: norm.message.side === "in" },
     );
     if (broadcastIt) {
-      broadcast("message.created", { conversationId: norm.message.conversationId, message: stored });
+      broadcast("message.created", { conversationId: norm.message.conversationId, message: presentMessage(stored, norm.externalId) });
     }
   }
   records.set(stored.id, {
@@ -148,13 +273,59 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
   return stored;
 }
 
-function findRecord({ text, author } = {}) {
-  for (const [id, rec] of records) {
-    const msg = (messagesByConv.get(rec.externalId) ?? []).find((x) => x.id === id);
-    if (!msg) continue;
-    if (text != null && msg.text !== text) continue;
-    if (author != null && msg.authorName !== author && rec.authorNumber !== author && rec.authorId !== author) continue;
-    return { id, ...rec };
+/** Registo de uma mensagem PRÓPRIA (side out) por id normalizado. Editar e
+ * apagar remotamente só existem para mensagens que eu enviei — o protocolo
+ * não permite tocar nas dos outros (admin-delete em grupo é outra API). */
+function ownOutgoingRecord(body) {
+  const targetId = body?.messageId ?? body?.id ?? "";
+  const rec = targetId ? records.get(targetId) : null;
+  const msg = rec ? (messagesByConv.get(rec.externalId) ?? []).find((m) => m.id === targetId) : null;
+  if (!rec || !msg) throw new BridgeError("mensagem desconhecida nesta sessão", 404);
+  if (msg.side !== "out") throw new BridgeError("só podes editar ou apagar mensagens que enviaste", 400);
+  return { rec, msg };
+}
+
+const GENERIC_YOU = /^(you|eu|você|voce|vc)$/i;
+
+function findRecord({ text, author, id, externalId } = {}) {
+  const toRecord = (rid, rec) => {
+    const msg = (messagesByConv.get(rec.externalId) ?? []).find((x) => x.id === rid);
+    return msg ? { id: rid, ...rec, messageText: msg.text, side: msg.side } : null;
+  };
+  // 1) ID primeiro (contrato types.ts): replyTo.id é `${externalId}:${ts}`.
+  if (id) {
+    const candidates = [String(id)];
+    if (String(id).startsWith(`${PROVIDER_ID}:`)) candidates.push(String(id).slice(PROVIDER_ID.length + 1));
+    const suffix = String(id).split(":").pop();
+    if (externalId && suffix && records.has(`${externalId}:${suffix}`)) candidates.push(`${externalId}:${suffix}`);
+    for (const cand of candidates) {
+      const rec = records.get(cand);
+      if (!rec) continue;
+      const hit = toRecord(cand, rec);
+      if (hit) return hit;
+    }
+  }
+  // 2) Fallback nome/texto, na mesma conversa, mais recente primeiro.
+  const entries = [...records.entries()].reverse();
+  for (const [rid, rec] of entries) {
+    if (externalId && rec.externalId !== externalId) continue;
+    const hit = toRecord(rid, rec);
+    if (!hit) continue;
+    if (text != null && hit.messageText !== text) continue;
+    if (author != null) {
+      const canonicalAuthor = contactAliases.get(String(author)) ?? author;
+      const authorOk =
+        hit.side === "out" && GENERIC_YOU.test(String(author).trim())
+          ? true // "You"/"Eu" localizado da app nunca é o nome guardado
+          : author === rec.authorName ||
+            author === rec.authorNumber ||
+            author === rec.authorId ||
+            canonicalAuthor === (contactAliases.get(String(rec.authorNumber ?? rec.authorId ?? "")) ?? rec.authorNumber ?? rec.authorId) ||
+            String(author) === String(rec.authorNumber ?? "") ||
+            String(author) === String(rec.authorId ?? "");
+      if (!authorOk) continue;
+    }
+    return hit;
   }
   return null;
 }
@@ -163,8 +334,11 @@ const cli = createSignalCli({
   onNotify(params) {
     // Sincronização inicial do telemóvel (contactos/grupos) após um link novo.
     for (const c of syncContactsOf(params)) {
-      const id = contactIdOf(c);
-      if (id) contacts.set(id, contactName(c));
+      const id = rememberContact(c);
+      if (id) {
+        avatarTried.delete(id);
+        void cacheContactAvatar(id, c).catch(() => {});
+      }
     }
     for (const g of syncGroupsOf(params)) {
       const id = g?.id ?? g?.groupId;
@@ -178,11 +352,23 @@ const cli = createSignalCli({
       });
       return;
     }
+    const receipt = receiptOf(params);
+    if (receipt) {
+      applyStatusReceipt(receipt, "receiptMessage");
+      return;
+    }
+    // Leituras vindas por sync (readMessages): podem coexistir com um
+    // sentMessage no mesmo envelope — não retornar, só aplicar e seguir.
+    for (const syncReceipt of syncReceiptsOf(params)) {
+      applyStatusReceipt(syncReceipt, "syncMessage.readMessages");
+    }
     const norm = normalizeEnvelope(params, {
       names: contacts,
       groups,
       myNumber: cli.account,
       myName: ownDisplayName(),
+      aliases: contactAliases,
+      myIds: [cli.accountInfo?.aci, cli.accountInfo?.uuid, cli.accountInfo?.number].filter(Boolean),
     });
     if (!norm) return;
 
@@ -213,13 +399,49 @@ const cli = createSignalCli({
       }
       return;
     }
+    if (norm.edit) {
+      const list = messagesByConv.get(norm.externalId) ?? [];
+      const target = list.find((m) => m.id.endsWith(`:${norm.edit.targetTimestamp}`));
+      if (target) {
+        target.text = norm.edit.text;
+        target.edited = true;
+        broadcast("message.updated", { conversationId: target.conversationId, message: target });
+        scheduleSave();
+      }
+      return;
+    }
     applyNormalized(norm);
   },
 });
 
+// Nome do PERFIL Signal (o que a pessoa colocou no Signal), obtido via
+// listContacts detalhado e guardado em cache. NUNCA reutilizar o authorName das
+// mensagens guardadas: a bridge antiga tinha um fallback hardcoded errado
+// ("Marina Silva") que ficou persistido — reutilizá-lo perpetuava o erro.
+// Sem perfil acessível, "Eu" (genérico mas honesto, nunca inventado).
+let ownProfileName = null;
+let ownProfilePromise = null;
+
 function ownDisplayName() {
+  if (ownProfileName) return ownProfileName;
   const info = cli.accountInfo;
-  return info?.profileName ?? info?.name ?? info?.displayName ?? "Marina Silva";
+  return info?.profileName ?? info?.name ?? info?.displayName ?? "Eu";
+}
+
+async function ensureOwnProfileName() {
+  if (ownProfileName || !cli.account) return ownProfileName;
+  if (!ownProfilePromise) {
+    ownProfilePromise = (async () => {
+      try {
+        const name = await cli.getProfileNameFor(cli.accountInfo?.number ?? cli.account);
+        if (name) ownProfileName = name;
+      } catch (err) {
+        console.error("[signal] nome do perfil falhou:", err?.message ?? err);
+      }
+      return ownProfileName;
+    })();
+  }
+  return ownProfilePromise;
 }
 
 function setAuth(state, detail) {
@@ -263,23 +485,49 @@ function avatarMediaId(externalId) {
   return `avatar-${h.toString(36)}`;
 }
 
-function cacheContactAvatar(externalId, contact) {
+async function cacheContactAvatar(externalId, contact, { isGroup = false } = {}) {
+  if (avatarUrls.has(externalId) && !contact) return avatarUrls.get(externalId);
   try {
-    const candidates = [contact?.number, contact?.uuid, contact?.aci, externalId].filter(Boolean);
-    for (const cand of candidates) {
-      const fileName = `contact-${String(cand).replace(/[^A-Za-z0-9+._-]/g, "_")}`;
-      const path = join(signalDataDir(), "avatars", fileName);
-      if (!existsSync(path)) continue;
-      const buffer = readFileSync(path);
-      const mime = buffer.length ? sniffImageMime(buffer) : null;
-      if (!mime) continue;
-      const mediaId = avatarMediaId(externalId);
-      cacheMedia(mediaId, buffer, mime);
-      const url = `/media/${mediaId}`;
-      avatarUrls.set(externalId, url);
-      const chat = chats.get(externalId);
-      if (chat) chat.avatarUrl = url;
-      return url;
+    const candidates = [...new Set([contact?.number, contact?.uuid, contact?.aci, externalId].filter(Boolean).map(String))];
+    const sanitize = (s) => String(s).replace(/[^A-Za-z0-9+._-]/g, "_");
+    // profile-* (foto de perfil do Signal) ANTES de contact-* (lista de
+    // contactos); grupos vivem em group-<id>.
+    const prefixes = isGroup ? ["group-"] : ["profile-", "contact-"];
+    for (const prefix of prefixes) {
+      for (const cand of candidates) {
+        const path = join(signalDataDir(), "avatars", `${prefix}${sanitize(cand)}`);
+        if (!existsSync(path)) continue;
+        const buffer = readFileSync(path);
+        const mime = buffer.length ? sniffImageMime(buffer) : null;
+        if (!mime) continue;
+        const mediaId = avatarMediaId(externalId);
+        cacheMedia(mediaId, buffer, mime);
+        const url = `/media/${mediaId}`;
+        avatarUrls.set(externalId, url);
+        const chat = chats.get(externalId);
+        if (chat) chat.avatarUrl = url;
+        scheduleSave();
+        return url;
+      }
+    }
+    // Fallback canónico: RPC getAvatar (profile -> contact; grupo -> groupId).
+    if (cli.account && !avatarTried.has(externalId)) {
+      avatarTried.add(externalId);
+      try {
+        const result = await cli.getAvatar(externalId, { isGroup });
+        const buffer = result?.dataBase64 ? Buffer.from(result.dataBase64, "base64") : null;
+        const mime = buffer?.length ? (result.contentType ?? sniffImageMime(buffer)) : null;
+        if (buffer && mime) {
+          const mediaId = avatarMediaId(externalId);
+          cacheMedia(mediaId, buffer, mime);
+          const url = `/media/${mediaId}`;
+          avatarUrls.set(externalId, url);
+          const chat = chats.get(externalId);
+          if (chat) chat.avatarUrl = url;
+          scheduleSave();
+          return url;
+        }
+      } catch { /* sem avatar por RPC: fica as iniciais */ }
     }
   } catch (err) {
     console.error("[signal] avatar do contacto falhou:", err?.message ?? err);
@@ -290,19 +538,26 @@ function cacheContactAvatar(externalId, contact) {
 async function fetchListsOnce() {
   const list = (await cli.listContacts()) ?? [];
   const contactList = Array.isArray(list) ? list : (list.contacts ?? []);
-  for (const c of contactList) {
-    const id = contactIdOf(c);
-    if (id) {
-      contacts.set(id, contactName(c));
-      cacheContactAvatar(id, c);
-    }
-  }
+  await Promise.all(
+    contactList.map(async (c) => {
+      const id = rememberContact(c);
+      if (id) await cacheContactAvatar(id, c);
+    }),
+  );
   const grp = (await cli.listGroups()) ?? [];
   const groupList = Array.isArray(grp) ? grp : (grp.groups ?? []);
   for (const g of groupList) {
     const id = g?.id ?? g?.groupId;
     if (id) groups.set(id, g.name ?? g.title ?? "Grupo Signal");
   }
+  await Promise.all(
+    groupList.map(async (g) => {
+      const id = g?.id ?? g?.groupId;
+      if (id) await cacheContactAvatar(id, null, { isGroup: true });
+    }),
+  );
+  // Nome do perfil próprio (para citações minhas e authorName futuro).
+  await ensureOwnProfileName();
   scheduleSave();
 }
 
@@ -333,7 +588,12 @@ async function verifyAfterLink() {
 }
 
 async function ensureLoggedIn() {
-  if (auth.state === "logged_in") return auth;
+  if (auth.state === "logged_in") {
+    // Sessão restaurada do store: fetchListsOnce (que busca o nome do
+    // perfil) não corre neste arranque — dispara-o em segundo plano.
+    void ensureOwnProfileName();
+    return auth;
+  }
   // Durante o aprovisionamento por QR não sondamos o RPC: o estado é waiting_qr.
   if (finishLinkPromise || linkStarting) return auth;
   if (loginAttempt) return loginAttempt;
@@ -349,7 +609,7 @@ async function ensureLoggedIn() {
       broadcastLogin();
     } catch (err) {
       if (isMissingBinary(err)) {
-        setAuth("error", `signal-cli não encontrado. Instala o signal-cli >= 0.14 (ver README desta bridge): ${err.message}`);
+        setAuth("error", String(err?.message ?? err));
       } else {
         setAuth("error", String(err?.message ?? err));
       }
@@ -377,7 +637,7 @@ async function startQrLink() {
     } catch (err) {
       if (gen === linkGeneration) {
         if (isMissingBinary(err)) {
-          setAuth("error", `signal-cli não encontrado. Instala o signal-cli >= 0.14 (ver README desta bridge): ${err.message}`);
+          setAuth("error", String(err?.message ?? err));
         } else {
           setAuth("logged_out", `não foi possível gerar o QR: ${err?.message ?? err}`);
         }
@@ -520,7 +780,8 @@ const server = createBridgeServer({
         finishLinkPromise = null;
         cli.stop();
         setAuth("logged_out", "sessão terminada nesta bridge (a conta signal-cli nesta máquina mantém-se; para desligar de vez, remove o dispositivo no telemóvel)");
-        contacts.clear(); groups.clear(); chats.clear(); messagesByConv.clear(); records.clear(); hiddenByConv.clear(); avatarUrls.clear();
+        ownProfileName = null; ownProfilePromise = null;
+        contacts.clear(); contactAliases.clear(); avatarTried.clear(); groups.clear(); chats.clear(); messagesByConv.clear(); records.clear(); hiddenByConv.clear(); avatarUrls.clear();
         syncRequestedFor = "";
         saveStoreNow();
         return auth;
@@ -529,6 +790,13 @@ const server = createBridgeServer({
     async conversations() {
       await ensureLoggedIn();
       if (auth.state !== "logged_in") return [];
+      // Conversas novas (ex.: primeira mensagem de um DM) sem avatar: tenta
+      // uma vez em segundo plano; o URL aparece no próximo sync da app.
+      for (const [eid, c] of chats) {
+        if (!c.avatarUrl && !avatarUrls.has(eid) && !avatarTried.has(eid)) {
+          void cacheContactAvatar(eid, null, { isGroup: Boolean(c.isGroup) }).catch(() => {});
+        }
+      }
       let changed = false;
       for (const [id, name] of groups) {
         if (!chats.has(id)) { rememberChat(id, name, true, 0, ""); changed = true; }
@@ -568,8 +836,12 @@ const server = createBridgeServer({
     },
     async messages(externalId) {
       await ensureLoggedIn();
+      // Nome do perfil próprio para resolver citações minhas já históricas.
+      await ensureOwnProfileName();
       const hidden = hiddenByConv.get(externalId);
-      return (messagesByConv.get(externalId) ?? []).filter((m) => !hidden?.has(m.id));
+      return (messagesByConv.get(externalId) ?? [])
+        .filter((m) => !hidden?.has(m.id))
+        .map((m) => presentMessage(m, externalId));
     },
     async getMedia(id) {
       const cached = readCachedMedia(id);
@@ -600,7 +872,21 @@ const server = createBridgeServer({
         ? body.conversationId.slice(body.conversationId.indexOf(":") + 1)
         : body.conversationId;
       const isGroup = chats.get(externalId)?.isGroup ?? groups.has(externalId);
-      const record = body.replyTo ? findRecord(body.replyTo) : null;
+      let record = null;
+      if (body.replyTo) {
+        record = findRecord({
+          id: body.replyTo.id,
+          text: body.replyTo.text,
+          author: body.replyTo.author,
+          externalId,
+        });
+        if (!record) {
+          throw new BridgeError("mensagem citada não encontrada nesta sessão — não consigo fazer reply", 404);
+        }
+        if (record.externalId !== externalId) {
+          throw new BridgeError("a mensagem citada pertence a outra conversa", 400);
+        }
+      }
 
       // Anexos com bytes (base64): valida, guarda em cache local (para a
       // mensagem devolvida ter url servível) e envia ao signal-cli como
@@ -642,7 +928,16 @@ const server = createBridgeServer({
         ...(isGroup ? { groupId: externalId } : { recipient: [externalId] }),
         message: body.text ?? "",
         ...(dataUris.length ? { attachments: dataUris } : {}),
-        ...(record ? { quoteTimestamp: record.signalTs } : {}),
+        // signal-cli exige quoteAuthor (identificador, não nome) + quoteMessage
+        // sempre que quoteTimestamp está presente — sem eles rebenta com
+        // "Quote author parameter is missing".
+        ...(record
+          ? {
+              quoteTimestamp: record.signalTs,
+              quoteAuthor: record.authorNumber ?? record.authorId,
+              quoteMessage: record.messageText ?? body.replyTo?.text ?? "",
+            }
+          : {}),
       });
       const ts = Number(result?.timestamp ?? result?.result?.timestamp ?? Date.now());
       const message = buildMessage({
@@ -653,7 +948,15 @@ const server = createBridgeServer({
         text: body.text ?? "",
         ts,
         platformName: PLATFORM_NAME,
-        replyTo: body.replyTo,
+        status: "sent",
+        replyTo: record
+          ? {
+              id: record.id,
+              author: record.side === "out" ? ownDisplayName() : (record.authorName ?? body.replyTo.author),
+              ...(record.side === "out" ? { authorIsYou: true } : {}),
+              text: record.messageText ?? body.replyTo.text,
+            }
+          : body.replyTo,
         attachments: sentAttachments.length ? sentAttachments : undefined,
       });
       const stored = applyNormalized(
@@ -669,8 +972,45 @@ const server = createBridgeServer({
       );
       return stored;
     },
-    async edit() {
-      throw new BridgeError("o Signal não suporta editar mensagens enviadas", 501);
+    async edit(body) {
+      await ensureLoggedIn();
+      requireLoggedIn();
+      const text = body?.text ?? "";
+      if (!String(text).trim()) throw new BridgeError("texto vazio", 400);
+      const { rec, msg } = ownOutgoingRecord(body);
+      const isGroup = chats.get(rec.externalId)?.isGroup ?? groups.has(rec.externalId);
+      // signal-cli: editar = `send` com editTimestamp = ts da mensagem original.
+      await cli.editMessage({
+        ...(isGroup ? { groupId: rec.externalId } : { recipient: [rec.externalId] }),
+        message: text,
+        editTimestamp: rec.signalTs,
+      });
+      msg.text = text;
+      msg.edited = true;
+      broadcast("message.updated", { conversationId: msg.conversationId, message: msg });
+      scheduleSave();
+      return msg;
+    },
+    async delete(body) {
+      await ensureLoggedIn();
+      requireLoggedIn();
+      const { rec, msg } = ownOutgoingRecord(body);
+      const isGroup = chats.get(rec.externalId)?.isGroup ?? groups.has(rec.externalId);
+      // signal-cli: método `remoteDelete` (só mensagens próprias; em grupo,
+      // recipients vazio + groupIds com o grupo).
+      await cli.remoteDelete({
+        targetTimestamp: rec.signalTs,
+        recipients: isGroup ? [] : [rec.externalId],
+        groupIds: isGroup ? [rec.externalId] : [],
+        noteToSelf: false,
+      });
+      msg.text = "[mensagem apagada]";
+      msg.deleted = true;
+      msg.attachments = undefined;
+      msg.reactions = undefined;
+      broadcast("message.updated", { conversationId: msg.conversationId, message: msg });
+      scheduleSave();
+      return { ok: true };
     },
     async react(body) {
       await ensureLoggedIn();
@@ -727,4 +1067,4 @@ process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 
 server.listen();
-console.log(`[signal] bridge experimental em http://127.0.0.1:${PORT} (requer signal-cli >= 0.14; sessão em ${SESSION_DIR})`);
+console.log(`[signal] bridge experimental em http://127.0.0.1:${PORT} (requer signal-cli >= 0.14; sessão em ${SESSION_DIR}; pid=${process.pid} caps=${CAPABILITIES.join(",")})`);
