@@ -8,6 +8,17 @@ import { cn } from "../../lib/cn";
  * select-like controls. Paper-warm panel, hairline borders, inset highlight,
  * and the berry ink check as the only selected signal. Built entirely on
  * semantic tokens so it follows Light/Dark, every accent and every glass mode.
+ *
+ * Props pass straight through to `DropdownMenu.Root`: `open`/`onOpenChange`
+ * for controlled use and `modal` (Radix default `true`; pass `modal={false}`
+ * when outside controls must act in a single click while the menu is open,
+ * e.g. the composer attachment tray alongside the non-modal emoji popover).
+ *
+ * Disabled rows stay non-interactive (`pointer-events-none`, skipped by
+ * keyboard nav) without whole-item opacity: they mute through AA tokens
+ * (`text-ink-secondary` title/description, `text-ink-muted` icon). Item
+ * `description` also uses `text-ink-secondary` and steps up to `text-ink` on
+ * `data-highlighted`, so it stays >= 4.5:1 over `bg-inset` in both themes.
  */
 
 export function Dropdown(props: ComponentProps<typeof DropdownMenu.Root>) {
@@ -42,7 +53,7 @@ export function DropdownTrigger({
           {children}
           {showChevron ? (
             <ChevronDown
-              className="size-4 shrink-0 text-ink-muted transition-transform duration-200 group-data-[state=open]:rotate-180"
+              className="size-4 shrink-0 text-ink-muted transition-transform duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] group-data-[state=open]:rotate-180 group-data-[state=closed]:duration-150 group-data-[state=closed]:ease-[cubic-bezier(0.4,0,1,1)]"
               strokeWidth={2}
               aria-hidden
             />
@@ -76,7 +87,7 @@ export function DropdownContent({
         collisionPadding={collisionPadding}
         sticky={sticky}
         className={cn(
-          "overlay-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border border-line bg-panel p-1.5 shadow-float outline-none",
+          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border border-line bg-panel p-1.5 shadow-float outline-none",
           className,
         )}
         {...props}
@@ -93,7 +104,7 @@ type RowExtras = {
 };
 
 const ITEM_CLASSES =
-  "relative flex w-full cursor-pointer select-none items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] font-medium text-ink outline-none transition-colors duration-150 data-[highlighted]:bg-inset data-[highlighted]:text-ink data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
+  "group relative flex w-full cursor-pointer select-none items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] font-medium text-ink outline-none transition-colors duration-150 data-[highlighted]:bg-inset data-[highlighted]:text-ink data-[disabled]:pointer-events-none";
 
 const DANGER_CLASSES = "text-error data-[highlighted]:bg-error-bg data-[highlighted]:text-error";
 
@@ -114,17 +125,28 @@ function DropdownRow({
     <>
       {Icon ? (
         <Icon
-          className={cn("size-4 shrink-0", danger ? "text-error" : "text-ink-secondary")}
+          className={cn(
+            "size-4 shrink-0",
+            danger ? "text-error" : "text-ink-secondary group-data-[disabled]:text-ink-muted",
+          )}
           strokeWidth={1.9}
           aria-hidden
         />
       ) : null}
       <span className="min-w-0 flex-1">
-        <span className={cn("block truncate", danger ? "text-error" : "text-ink")}>
+        {/* Disabled rows mute via AA tokens (ink-secondary) instead of whole-item
+            opacity; on the inset highlight the description steps up to ink so it
+            stays >= 4.5:1 in both themes. */}
+        <span
+          className={cn(
+            "block truncate",
+            danger ? "text-error" : "text-ink group-data-[disabled]:text-ink-secondary",
+          )}
+        >
           {children}
         </span>
         {description ? (
-          <span className="mt-0.5 block truncate text-[11px] font-normal leading-snug text-ink-muted">
+          <span className="mt-0.5 block truncate text-[11px] leading-snug font-normal text-ink-secondary group-data-[highlighted]:text-ink">
             {description}
           </span>
         ) : null}

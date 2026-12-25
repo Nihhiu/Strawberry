@@ -22,7 +22,7 @@ export function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsP
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        "focus-aura inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-[12.5px] font-medium text-ink-secondary outline-none transition-all duration-150 hover:text-ink data-[state=active]:bg-panel data-[state=active]:text-ink data-[state=active]:shadow-[0_1px_3px_#4a1f2a14]",
+        "focus-aura inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-[12.5px] font-medium text-ink-secondary outline-none transition-all duration-150 hover:text-ink disabled:pointer-events-none disabled:text-[color-mix(in_oklab,var(--text-primary)_28%,var(--text-secondary))] data-[state=active]:bg-panel data-[state=active]:text-ink data-[state=active]:shadow-[0_1px_3px_#4a1f2a14]",
         className,
       )}
       {...props}

@@ -56,7 +56,7 @@ function statusLabelKey(status: MessageStatus): TranslationKey | null {
 
 /**
  * Glifo persistente de estado da última mensagem enviada.
- * - sending: arco/relógio que se desenha;
+ * - sending: arco a rodar como spinner até chegar o recibo;
  * - sent: um check desenha-se;
  * - delivered: o segundo check desenha-se;
  * - read: crossfade para o gradiente Aurora + uma soft bloom (controlador único).
@@ -190,27 +190,29 @@ export function ReceiptGlyph({
           aria-hidden="true"
           className="relative size-3.5 overflow-visible"
         >
-          <motion.circle
-            cx="8"
-            cy="8"
-            r="5.2"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            transform="rotate(-90 8 8)"
-            initial={liveSendMountRef.current ? { pathLength: 0.08 } : false}
-            animate={{ pathLength: 0.72, opacity: isSending ? 1 : 0 }}
-            transition={
-              reduceMotion
-                ? { opacity: reducedTransition(), pathLength: { duration: 0 } }
-                : {
-                    pathLength: liveSendMountRef.current
-                      ? { duration: MOTION.receipt, ease: "easeOut" }
-                      : { duration: 0 },
-                    opacity: { duration: 0.16, ease: "easeOut" },
-                  }
-            }
-          />
+          <g className={cn(isSending && !reduceMotion && "receipt-spinner")}>
+            <motion.circle
+              cx="8"
+              cy="8"
+              r="5.2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              transform="rotate(-90 8 8)"
+              initial={liveSendMountRef.current ? { pathLength: 0.08 } : false}
+              animate={{ pathLength: 0.72, opacity: isSending ? 1 : 0 }}
+              transition={
+                reduceMotion
+                  ? { opacity: reducedTransition(), pathLength: { duration: 0 } }
+                  : {
+                      pathLength: liveSendMountRef.current
+                        ? { duration: MOTION.receipt, ease: "easeOut" }
+                        : { duration: 0 },
+                      opacity: { duration: 0.16, ease: "easeOut" },
+                    }
+              }
+            />
+          </g>
           <motion.g
             initial={false}
             animate={{ opacity: isRead ? 0 : 1 }}

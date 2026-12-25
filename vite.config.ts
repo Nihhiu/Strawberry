@@ -10,6 +10,12 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
 
+  // hunspell-wasm loads its glue + `.wasm` asset at runtime via `locateFile`;
+  // keep the package out of esbuild pre-bundling so those URLs stay intact.
+  optimizeDeps: {
+    exclude: ["hunspell-wasm"],
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

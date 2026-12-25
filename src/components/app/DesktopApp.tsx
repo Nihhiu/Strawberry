@@ -6,6 +6,8 @@ import { ConversationView } from "./ConversationView";
 import { SettingsDialog } from "./ExtensionsPanel";
 import { Sidebar } from "./Sidebar";
 import { initOsNotificationClicks } from "../../lib/notifications";
+import { useScheduledSender } from "../../lib/useScheduledSender";
+import { usePendingSender } from "../../lib/usePendingSender";
 
 /**
  * App real (Kitchen Sink): sidebar escura 288px + conversa.
@@ -14,9 +16,14 @@ import { initOsNotificationClicks } from "../../lib/notifications";
  * O showcase de design continua acessível em `#/design`.
  */
 export function DesktopApp() {
-  const selectedId = useAppStore((s) => s.selectedId);
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
   const syncConnectedExtensions = useAppStore((s) => s.syncConnectedExtensions);
+
+  // Entrega local dos agendados enquanto a app está aberta (e recupera os
+  // que ficaram dentro da janela de tolerância durante o fecho).
+  useScheduledSender();
+  // Contagem e entrega dos envios pendentes (anular envio / juntar envio).
+  usePendingSender();
 
   // Voltar à app (foco ou visibilidade) = ressincronizar as bridges ligadas:
   // cobre o tempo em que a janela esteve minimizada/atrás, com eventos que
@@ -109,7 +116,6 @@ export function DesktopApp() {
         )}
 
         <ConversationView
-          key={selectedId}
           onOpenMobile={() => setMobileOpen(true)}
           showExpandSidebar={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}

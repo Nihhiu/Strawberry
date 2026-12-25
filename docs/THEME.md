@@ -157,6 +157,9 @@ o CTA do Penpot em três níveis: contentor de padrão `.aurora-pattern` (base v
 4 véus posicionados em `%` com blur `cqh`) → `.aurora-glass` por cima (blur 10 px,
 saturação 145%, specular sheen + rims suavizados) → `.aurora-content` (texto, ícones, keycap).
 O cursor de escrita (`input`, `textarea`, `[contenteditable]`) usa `caret-color: var(--brand)`.
+Por cima, `useThickCaret` desenha uma barra de 3 px na posição exata da seleção e, enquanto
+o campo está focado, segue a sua geometria por frame para acompanhar animações de layout
+(popovers e alturas animadas) sem ficar deslocada.
 O foco de `Input` e do composer usa `.focus-gradient`: um anel de 2 px em
 gradiente Aurora (`::after` mascarado, `inset: -1px`). Ao entrar em `:focus-within`
 o anel aparece com `focus-ring-in` (240 ms, opacidade + escala 0.992 → 1). Enquanto o
@@ -325,6 +328,46 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
 - Popover do `MessageToolbar`: `Popover.Content` anima com `.overlay-popover`
   (`popover-in` 180 ms / `popover-out` 130 ms, opacity + scale + translate por `data-side`) para
   o Radix Presence esperar a saída; em reduced motion a duração global fica em 0.01 ms.
+- Tray de anexos (clipe do composer): `Dropdown` da plataforma **não-modal** (`modal={false}`,
+  como o popover de emojis: um clique fora — Emoji, microfone, Enviar, mensagem — fecha o menu e
+  executa a ação na mesma interação) — `DropdownTrigger asChild` no `IconButton` do clipe,
+  `DropdownContent` (`.overlay-popover` + `.attach-tray`, `side="top"`, `sideOffset={10}`,
+  `collisionPadding={12}`, 340 px, `max-w-[calc(100vw-24px)]`, raio 20, `p-1.5`) e 6
+  `DropdownItem` reais (ícone 16 px `text-ink-secondary`, título 13 px medium, `description`
+  11 px `text-ink-secondary`: `chat.photosMeta` no ativo e `chat.comingSoon` nos desativados)
+  numa grelha 2×3 `grid-cols-2 gap-1.5` — sem cabeçalho nem rodapé, sem cartões bespoke, sem
+  tile, sem vidro/glaze, sem tingimento berry nem hover glow; o realce é o do sistema
+  (`data-[highlighted]:bg-inset`). Os itens “em breve” usam `disabled` do `DropdownItem`:
+  `pointer-events-none` (sem realce nem hover, saltados no teclado) e **cores AA em vez de
+  opacidade no item** — título e descrição `text-ink-secondary` (5.13:1 claro / 9.39:1 escuro)
+  e ícone `text-ink-muted` (3.86:1 claro / 4.72:1 escuro, decorativo); o `onSelect` de
+  *Fotos & ficheiros* fecha o menu e abre o `input[type=file]` escondido (clique ou Enter).
+  Itens: Fotos & ficheiros, Câmara, Documento, Localização, Sondagem e Cartão de contacto;
+  nota de voz fica fora (o composer já tem o botão dedicado de microfone). Só os itens do tray
+  recebem `gap-2 px-2` para o rótulo PT mais longo caber em 340 px. Cada item vive num wrapper
+  `.attach-option` com `--i` e entra em cascata row-major (`attach-option-in` 280 ms
+  `cubic-bezier(0.16, 1, 0.3, 1)`, stagger 32 ms + 20 ms de arranque → cascata completa em
+  ~460 ms, opacity + blur 4 px + `translate` 6 px + `scale` 0.97, fill both); na saída os itens
+  desvanecem em 100 ms sem atrasar o unmount. `prefers-reduced-motion` no bloco do tray remove
+  animação, blur, translate e scale (tudo visível de imediato). `mediaGate()` continua no
+  `onOpenChange` (sem capability `media`, só toast). O tooltip do clipe (`ui/Tooltip`, portaled
+  em `z-[100]`) fica acima do menu aberto (`DropdownContent` em `z-[95]`), como qualquer
+  tooltip sobre popovers/menus.
+- Dropdown partilhado (`ui/Dropdown`): o item (`DropdownItem`/`RadioItem`/`CheckboxItem`, com
+  `group`) deixou de usar `data-[disabled]:opacity-45` — desativado fica `pointer-events-none`
+  e muda por tokens: título/descrição `text-ink-secondary` e ícone `text-ink-muted`. A
+  `description` passa a `text-ink-secondary` por omissão (5.13:1 claro / 9.39:1 escuro) e sobe a
+  `text-ink` em `data-highlighted` (15.22:1 / 17.19:1 sobre `bg-inset`) para passar AA também
+  na linha realçada; o lockup mantém 13 px/500 + ícone 16 px + descrição 11 px e os menus sem
+  descrição (ex.: som das Notificações) ficam iguais.
+- Popover de emojis do composer: `Tabs` da plataforma (252 px) por cima da grelha — `TabsList`
+  (`bg-inset`, `rounded-xl`, `p-0.5`), `TabsTrigger` ativo *Emoji*
+  (`data-[state=active]:bg-panel`, `aria-selected`) dentro do `TabsContent` com a grelha 7×3
+  inalterada, e *GIF*/*Stickers* como triggers `disabled` **sem opacidade**: o `TabsTrigger`
+  partilhado usa `disabled:pointer-events-none` + texto
+  `color-mix(in oklab, var(--text-primary) 28%, var(--text-secondary))` (6.49:1 claro / 11.89:1
+  escuro sobre o track; o *Emoji* ativo fica 17.95:1 / 15.78:1 no chip `bg-panel`), sem hover e
+  sem `title` nativo, com “em breve” no `aria-label` (“GIF (em breve)”).
 - Nunca usar dados da referência (“Alex Ferreira”, 4 accounts connected, etc.).
 
 Mais detalhes de comportamento e inventário em [`COMPONENTS.md`](./COMPONENTS.md) e

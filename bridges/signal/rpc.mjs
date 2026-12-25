@@ -332,6 +332,14 @@ export function createSignalCli({ onNotify, onExit } = {}) {
     sendMessage: (params) => accountRequest("send", params),
     sendReaction: (params) => accountRequest("sendReaction", params),
     /**
+     * Indicador "a escrever…" (método `sendTyping`). Contrato verificado no
+     * jar 0.14.11 (SendTypingCommand, dests argparse `recipient`/`group-id`/
+     * `stop` — mesma convenção do `send`): DM {recipient:[id]}, grupo
+     * {groupId:id}, e `stop:true` para STOP_TYPING. Sem stop, o indicador
+     * expira ao fim de 15s no destinatário.
+     */
+    sendTyping: (params) => accountRequest("sendTyping", params),
+    /**
      * Editar uma mensagem própria: é o método `send` com `editTimestamp`
      * (ts da mensagem original) — assinatura verificada na fonte do
      * signal-cli (client/src/jsonrpc.rs, master): send tem o parâmetro

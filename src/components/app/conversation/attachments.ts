@@ -1,6 +1,25 @@
+import type { AttachmentRef } from "../../../lib/providers/types";
 import type { TranslationKey } from "../../../lib/i18n";
+import {
+  DEFAULT_IMAGE_LIMIT_BYTES,
+  MAX_IMAGE_SOURCE_BYTES,
+  effectiveImageLimitBytes,
+  formatBytes,
+  isCompressibleImage,
+  nextOutputName,
+  shouldCompressOnAttach,
+  type ImageCompressionMode,
+  type ImageCompressionPreset,
+} from "../../../lib/media/imagePolicy";
+import { compressImage, isAbortError } from "../../../lib/media/compressImage";
 
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** Compatível com o `t` do `useI18n` (aceita chaves com placeholders). */
+export type CompressTranslator = (
+  key: TranslationKey,
+  vars?: Record<string, string | number>,
+) => string;
+
+export type ImageCompressionState = "idle" | "running" | "done" | "failed" | "skipped";
 
 export interface PendingAttachment {
   id: string;
@@ -12,14 +31,38 @@ export interface PendingAttachment {
   sizeBytes?: number;
   width?: number;
   height?: number;
-  dataBase64?: string;
   previewUrl?: string;
   error?: string;
+
+  /** Origem local — NUNCA sai para a bridge (ver `toAttachmentRef`). */
+  sourceFile?: File;
+  /** Bytes comprimidos quando a compressão ganhou; ausente = usar `sourceFile`. */
+  effectiveBlob?: Blob;
+  compress?: boolean;
+  compression?: ImageCompressionState;
+  compressedBytes?: number;
+  compressionError?: string;
+
+  /** Snapshot do original para voltar atrás (toggle off / falha / sem ganho). */
+  originalName?: string;
+  originalMimeType?: string;
+  originalSizeBytes?: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  originalMeta?: string;
+  originalPreviewUrl?: string;
+  /** Anexo já convertido (ex.: restaurado de um envio anulado) para reenviar sem File. */
+  sourceRef?: AttachmentRef;
 }
 
-function formatFileMeta(mimeType: string, sizeBytes: number) {
+export interface PendingFromFileOptions {
+  imageLimitBytes?: number;
+  imageMode?: ImageCompressionMode;
+}
+
+export function formatFileMeta(mimeType: string, sizeBytes: number) {
   const kind = mimeType.split("/").pop()?.toUpperCase() || "FILE";
-  return `${kind} · ${sizeBytes >= 1024 * 1024 ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`}`;
+  return `${kind} · ${formatBytes(sizeBytes)}`;
 }
 
 function bufferToBase64(buffer: ArrayBuffer) {
@@ -52,12 +95,54 @@ function audioDurationMs(url: string): Promise<number | undefined> {
   });
 }
 
+async function readHeader(file: File, length = 1024): Promise<Uint8Array | undefined> {
+  try {
+    return new Uint8Array(await file.slice(0, length).arrayBuffer());
+  } catch {
+    return undefined;
+  }
+}
+
+async function imageDimensions(
+  file: File,
+  fallbackUrl?: string,
+): Promise<{ width: number; height: number } | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const dims = { width: bitmap.width, height: bitmap.height };
+      try {
+        bitmap.close();
+      } catch {
+        /* já fechado */
+      }
+      return dims;
+    } catch {
+      /* cai para <img> */
+    }
+  }
+  if (!fallbackUrl) return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () =>
+      resolve(
+        img.naturalWidth > 0 && img.naturalHeight > 0
+          ? { width: img.naturalWidth, height: img.naturalHeight }
+          : null,
+      );
+    img.onerror = () => resolve(null);
+    img.src = fallbackUrl;
+  });
+}
+
 export async function pendingFromFile(
   file: File,
-  tr: (key: TranslationKey) => string,
+  tr: CompressTranslator,
+  options: PendingFromFileOptions = {},
 ): Promise<PendingAttachment> {
   const isImage = file.type.startsWith("image/");
   const isAudio = file.type.startsWith("audio/");
+  const imageLimitBytes = effectiveImageLimitBytes(options.imageLimitBytes);
   const base: PendingAttachment = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: file.name || tr("chat.pastedImage"),
@@ -68,20 +153,203 @@ export async function pendingFromFile(
     // Preview local (imagem ou player de áudio otimista) na bolha antes da
     // bridge devolver a sua URL; forWire() retira blob: antes do envio.
     previewUrl: isImage || isAudio ? URL.createObjectURL(file) : undefined,
+    sourceFile: file,
   };
-  if (file.size > MAX_IMAGE_BYTES) {
-    return { ...base, error: tr("chat.imageTooLarge") };
+  if (isImage && file.size > MAX_IMAGE_SOURCE_BYTES) {
+    return {
+      ...base,
+      error: tr("chat.fileTooLarge", { limit: formatBytes(MAX_IMAGE_SOURCE_BYTES) }),
+    };
+  }
+  // Áudio/outros mantêm o teto histórico; imagens passam a ser decididas contra
+  // o limite da extensão (e comprimidas quando necessário).
+  if (!isImage && file.size > DEFAULT_IMAGE_LIMIT_BYTES) {
+    return {
+      ...base,
+      error: tr("chat.fileTooLarge", { limit: formatBytes(DEFAULT_IMAGE_LIMIT_BYTES) }),
+    };
   }
   try {
-    const [dataBase64, dims, durationMs] = await Promise.all([
-      file.arrayBuffer().then(bufferToBase64),
-      typeof createImageBitmap === "function"
-        ? createImageBitmap(file).then((b) => ({ width: b.width, height: b.height })).catch(() => null)
-        : Promise.resolve(null),
-      isAudio && base.previewUrl ? audioDurationMs(base.previewUrl) : Promise.resolve(undefined),
-    ]);
-    return { ...base, dataBase64, width: dims?.width, height: dims?.height, durationMs };
+    if (isImage) {
+      const [header, dims] = await Promise.all([
+        readHeader(file),
+        imageDimensions(file, base.previewUrl),
+      ]);
+      const compressible = isCompressibleImage(file.type, header);
+      const compress =
+        compressible &&
+        shouldCompressOnAttach(options.imageMode ?? "limit", file.size, imageLimitBytes);
+      return {
+        ...base,
+        width: dims?.width,
+        height: dims?.height,
+        originalName: base.name,
+        originalMimeType: base.mimeType,
+        originalSizeBytes: file.size,
+        originalWidth: dims?.width,
+        originalHeight: dims?.height,
+        originalMeta: base.meta,
+        originalPreviewUrl: base.previewUrl,
+        compress,
+        compression: compressible ? "idle" : "skipped",
+      };
+    }
+    const durationMs =
+      isAudio && base.previewUrl ? await audioDurationMs(base.previewUrl) : undefined;
+    return { ...base, durationMs };
   } catch {
     return { ...base, error: tr("chat.fileUnreadable") };
+  }
+}
+
+/**
+ * Mapeamento explícito para o contrato de envio (`AttachmentRef`). Só campos
+ * de wire: estados de compressão, File/Blob originais e snapshots ficam locais.
+ */
+export async function toAttachmentRef(pending: PendingAttachment): Promise<AttachmentRef> {
+  const blob = pending.effectiveBlob ?? pending.sourceFile;
+  let dataBase64: string | undefined;
+  if (blob) {
+    dataBase64 = bufferToBase64(await blob.arrayBuffer());
+  } else if (pending.sourceRef?.dataBase64) {
+    dataBase64 = pending.sourceRef.dataBase64;
+  }
+  return {
+    name: pending.name,
+    meta: pending.meta,
+    ...(pending.kind ? { kind: pending.kind } : {}),
+    ...(pending.mimeType ? { mimeType: pending.mimeType } : {}),
+    ...(pending.durationMs !== undefined ? { durationMs: pending.durationMs } : {}),
+    ...(pending.sizeBytes !== undefined ? { sizeBytes: pending.sizeBytes } : {}),
+    ...(pending.width !== undefined ? { width: pending.width } : {}),
+    ...(pending.height !== undefined ? { height: pending.height } : {}),
+    ...(dataBase64 !== undefined ? { dataBase64 } : {}),
+    ...(pending.previewUrl ? { url: pending.previewUrl } : {}),
+  };
+}
+
+/**
+ * Reconstrói um anexo local a partir de um `AttachmentRef` guardado num envio
+ * pendente (para repor no composer quando o envio é anulado).
+ */
+export function pendingFromAttachmentRef(ref: AttachmentRef): PendingAttachment {
+  const previewUrl =
+    ref.url && (ref.url.startsWith("blob:") || ref.url.startsWith("data:")) ? ref.url : undefined;
+  return {
+    id: `restored-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: ref.name,
+    meta: ref.meta,
+    ...(ref.kind ? { kind: ref.kind } : {}),
+    ...(ref.mimeType ? { mimeType: ref.mimeType } : {}),
+    ...(ref.durationMs !== undefined ? { durationMs: ref.durationMs } : {}),
+    ...(ref.sizeBytes !== undefined ? { sizeBytes: ref.sizeBytes } : {}),
+    ...(ref.width !== undefined ? { width: ref.width } : {}),
+    ...(ref.height !== undefined ? { height: ref.height } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
+    sourceRef: ref,
+  };
+}
+
+/** Volta aos metadados/original (mantém `compress` como estava). Não revoga
+ *  URLs — o chamador revoga o preview comprimido substituído. */
+export function restorePendingOriginal(pending: PendingAttachment): PendingAttachment {
+  if (pending.originalSizeBytes === undefined) return pending;
+  return {
+    ...pending,
+    name: pending.originalName ?? pending.name,
+    meta: pending.originalMeta ?? pending.meta,
+    mimeType: pending.originalMimeType,
+    sizeBytes: pending.originalSizeBytes,
+    width: pending.originalWidth,
+    height: pending.originalHeight,
+    previewUrl: pending.originalPreviewUrl,
+    effectiveBlob: undefined,
+    compressedBytes: undefined,
+    compressionError: undefined,
+    compression: "idle",
+  };
+}
+
+export interface CompressPendingOptions {
+  limitBytes: number;
+  preset: ImageCompressionPreset;
+  signal?: AbortSignal;
+  translate: CompressTranslator;
+}
+
+export interface CompressPendingOutcome {
+  attachment: PendingAttachment;
+  /** Preview novo criado para o resultado; revogar se for descartado. */
+  createdPreviewUrl?: string;
+}
+
+/**
+ * Comprime um pending (imagem estática) e devolve o próximo estado. Falhas de
+ * compressão viram `compression: "failed"` (o original mantém-se); abort lança
+ * AbortError para o composer ignorar silenciosamente.
+ */
+export async function compressPendingAttachment(
+  pending: PendingAttachment,
+  options: CompressPendingOptions,
+): Promise<CompressPendingOutcome> {
+  const file = pending.sourceFile;
+  if (!file) {
+    return {
+      attachment: {
+        ...restorePendingOriginal(pending),
+        compress: true,
+        compression: "failed",
+        compressionError: options.translate("chat.compressFailed"),
+      },
+    };
+  }
+  try {
+    const result = await compressImage(file, {
+      limitBytes: options.limitBytes,
+      preset: options.preset,
+      mustFit: file.size > options.limitBytes,
+      signal: options.signal,
+    });
+    if (result.keptOriginal) {
+      return {
+        attachment: {
+          ...restorePendingOriginal(pending),
+          compress: true,
+          compression: "done",
+          compressionError: undefined,
+          compressedBytes: undefined,
+        },
+      };
+    }
+    const previewUrl = URL.createObjectURL(result.blob);
+    const name = file.name ? result.name : nextOutputName(pending.name, result.mimeType);
+    return {
+      createdPreviewUrl: previewUrl,
+      attachment: {
+        ...pending,
+        name,
+        meta: formatFileMeta(result.mimeType, result.blob.size),
+        mimeType: result.mimeType,
+        sizeBytes: result.blob.size,
+        width: result.width,
+        height: result.height,
+        effectiveBlob: result.blob,
+        previewUrl,
+        compressedBytes: result.blob.size,
+        compress: true,
+        compression: "done",
+        compressionError: undefined,
+      },
+    };
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    return {
+      attachment: {
+        ...restorePendingOriginal(pending),
+        compress: true,
+        compression: "failed",
+        compressionError: options.translate("chat.compressFailed"),
+      },
+    };
   }
 }

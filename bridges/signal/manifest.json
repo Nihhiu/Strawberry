@@ -12,5 +12,6 @@
   "capabilities": ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
   "auth": { "type": "qr", "fields": [] },
   "permissions": ["network:127.0.0.1"],
-  "sessionDirHint": "pasta de dados do signal-cli (~/.local/share/signal-cli)"
+  "sessionDirHint": "pasta de dados do signal-cli (~/.local/share/signal-cli)",
+  "limits": { "imageBytes": 10485760 }
 }

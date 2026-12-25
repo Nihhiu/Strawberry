@@ -7,6 +7,7 @@ import { defaultName, useProfileStore } from "./profile";
 import { BUILTIN_MANIFESTS } from "./extensions/manifest";
 import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
 import type {
+  AttachmentRef,
   AuthStatus,
   Conversation,
   Message,
@@ -18,6 +19,21 @@ import {
   type LiveMotionKind,
   type MessageLiveEvent,
 } from "./messageMotion";
+import { isWithinScheduleGrace } from "./scheduleTime";
+import {
+  deleteScheduledAttachments,
+  loadScheduledAttachments,
+  saveScheduledAttachments,
+} from "./scheduledAttachments";
+import {
+  isPendingDue,
+  isPendingHeld,
+  isPendingPaused,
+  joinPendingText,
+  pendingRemainingMs,
+  type PendingSend,
+  type QueuePendingSendInput,
+} from "./pendingSend";
 
 export type InboxView = "inbox" | "people" | "scheduled" | "archive";
 
@@ -40,9 +56,23 @@ export function normalizeView(value: unknown): InboxView {
     : "inbox";
 }
 
-export interface ScheduledDraft {
-  atLabel: string;
+/** Mensagem agendada localmente (texto + citação + anexos, entregues pelo runner). */
+export interface ScheduledMessage {
+  id: string;
+  conversationId: string;
+  /** Epoch ms (UTC) do envio. A etiqueta visível é sempre calculada a partir daqui. */
+  sendAt: number;
   text: string;
+  createdAt: number;
+  replyTo?: SendInput["replyTo"];
+  attachments?: AttachmentRef[];
+}
+
+export interface ScheduleMessageInput {
+  text: string;
+  sendAt: number;
+  replyTo?: SendInput["replyTo"];
+  attachments?: AttachmentRef[];
 }
 
 /** Resultado de uma pesquisa na conversa: origem honesta dos resultados. */
@@ -62,8 +92,17 @@ interface AppState {
   view: InboxView;
   query: string;
   drafts: Record<string, string>;
+  /** Hora escolhida no composer para o draft, por conversa; só é commitada pelo Send. */
+  draftSendAt: Record<string, number>;
   typingByConversation: Record<string, boolean>;
-  scheduledByConversation: Record<string, ScheduledDraft>;
+  /** Agendados persistidos (vários por conversa, ordenados na UI por sendAt). */
+  scheduledMessages: ScheduledMessage[];
+  /** Agendados em entrega nesta sessão (efémero; nunca persiste). */
+  scheduledInFlight: Record<string, true>;
+  /** Envio pendente por conversa (anular envio / juntar envio). Efémero. */
+  pendingSends: Record<string, PendingSend>;
+  /** Envios pendentes em entrega nesta sessão (efémero; nunca persiste). */
+  pendingSendInFlight: Record<string, true>;
   extensions: InstalledExtension[];
   extensionsOpen: boolean;
   /** Estado de login (Bridge v1.1) por id de extensão; efémero, não persiste. */
@@ -79,6 +118,9 @@ interface AppState {
    *  contador de não-lidas, nunca limpo pela app) não ressuscite o badge
    *  de uma conversa já aberta aqui. */
   readMessageIds: Record<string, string[]>;
+  /** Ids de mensagens fixadas pelo utilizador, por conversa (ordem de fixação;
+   *  a UI ordena pela ordem cronológica das mensagens). Persiste. */
+  pinnedMessageIds: Record<string, string[]>;
   /** Conversas silenciadas pelo utilizador (sem toast nem som de mensagem nova). */
   mutedConversationIds: string[];
   /** Sequência e últimos eventos de motion live (efémeros; nunca persistem). */
@@ -91,12 +133,22 @@ interface AppState {
   setView: (view: InboxView) => void;
   setQuery: (q: string) => void;
   setDraft: (conversationId: string, text: string) => void;
+  setDraftSendAt: (conversationId: string, sendAt: number | null) => void;
+  stopLocalTyping: (conversationId: string) => void;
   setConversationMuted: (id: string, muted: boolean) => void;
   setExtensionsOpen: (open: boolean) => void;
 
-  sendMessage: (conversationId: string, input: SendInput) => Promise<void>;
+  /** `true` quando a mensagem foi aceite pelo provider (sucesso); falhas ficam na bolha. */
+  sendMessage: (
+    conversationId: string,
+    input: SendInput,
+    options?: { preserveDraft?: boolean },
+  ) => Promise<boolean>;
   editMessage: (conversationId: string, messageId: string, text: string) => Promise<EditMessageResult>;
   reactToMessage: (conversationId: string, messageId: string, reaction: string) => void;
+  /** Fixa/desafixa uma mensagem da conversa (ignora mensagens inexistentes/apagadas). */
+  togglePinMessage: (conversationId: string, messageId: string) => void;
+  unpinMessage: (conversationId: string, messageId: string) => void;
   deleteMessage: (conversationId: string, messageId: string) => void;
   /** Delete remoto no provider (capability `delete`): sucesso → tombstone
    *  `deleted`; falha/501 → fallback honesto para remoção local (deleteMessage). */
@@ -104,9 +156,30 @@ interface AppState {
   /** Pesquisa na conversa: usa a bridge quando declara `search`, com fallback
    *  honesto para pesquisa local sobre as mensagens carregadas. */
   searchConversation: (conversationId: string, query: string) => Promise<ConversationSearchOutcome>;
-  scheduleMessage: (conversationId: string, draft: ScheduledDraft) => void;
-  clearScheduled: (conversationId: string) => void;
-  sendScheduledNow: (conversationId: string) => Promise<void>;
+  scheduleMessage: (conversationId: string, input: ScheduleMessageInput) => ScheduledMessage | null;
+  rescheduleMessage: (id: string, sendAt: number) => void;
+  cancelScheduled: (id: string) => void;
+  sendScheduledNow: (id: string) => Promise<boolean>;
+  /** Envia os agendados dentro da janela de tolerância; devolve os entregues com sucesso. */
+  dispatchDueScheduled: (now?: number) => Promise<ScheduledMessage[]>;
+  /** Reassocia os bytes de anexos agendados guardados no IndexedDB após reabrir a app. */
+  hydrateScheduledAttachments: () => Promise<void>;
+  /** Enfileira um envio com contagem decrescente (não limpa o rascunho). */
+  queuePendingSend: (conversationId: string, input: QueuePendingSendInput) => PendingSend | null;
+  /** Anula o pendente e devolve-o (ou null se já está a sair). */
+  cancelPendingSend: (conversationId: string) => PendingSend | null;
+  /** Entrega já o pendente da conversa (mesmo pausado). */
+  sendPendingNow: (conversationId: string) => Promise<boolean>;
+  /** Entrega os pendentes cujo tempo acabou; devolve os enviados. */
+  dispatchDuePendingSends: (now?: number) => Promise<PendingSend[]>;
+  pausePendingSend: (conversationId: string, now?: number) => void;
+  resumePendingSend: (conversationId: string, now?: number) => void;
+  /** Junta mais uma linha (parágrafo) a um pendente "Juntar envio". */
+  appendJoinPending: (conversationId: string, text: string, now?: number) => PendingSend | null;
+  /** Congela/retoma o pendente "Juntar envio" conforme há texto por confirmar. */
+  syncJoinPendingHold: (conversationId: string, hasDraft: boolean, now?: number) => void;
+  /** Devolve os buffers "Juntar envio" ao rascunho (fecho/reload: não se perde texto). */
+  flushJoinPendingsToDrafts: () => void;
   dismissCatchUp: (conversationId: string) => void;
 
   installExtension: (ext: InstalledExtension) => void;
@@ -169,6 +242,18 @@ function stripForPersistence(message: Message): Message {
   if (withoutData.clientId === undefined) return withoutData;
   const { clientId: _clientId, ...rest } = withoutData;
   return rest;
+}
+
+/** Anexos de agendados no localStorage: só metadados; os bytes vivem no IndexedDB. */
+function stripScheduledForPersistence(entry: ScheduledMessage): ScheduledMessage {
+  if (!entry.attachments?.length) return entry;
+  return {
+    ...entry,
+    attachments: entry.attachments.map(({ dataBase64: _bytes, url, ...rest }) => ({
+      ...rest,
+      ...(url && !url.startsWith("blob:") && !url.startsWith("data:") ? { url } : {}),
+    })),
+  };
 }
 
 /** localStorage pode encher (mensagens grandes): persistir é best-effort e
@@ -277,6 +362,47 @@ function unionIds(existing: string[], incoming: string[]): string[] {
   return [...existing, ...incoming.filter((id) => !seen.has(id))];
 }
 
+/** Mensagens apagadas nunca contam como fixadas (nem sobrevivem a um sync). */
+function isPinnedMessageDeleted(message: Pick<Message, "deleted" | "text">): boolean {
+  return Boolean(message.deleted || message.text === "[mensagem apagada]");
+}
+
+/** Substitui a lista de pins de uma conversa, apagando a chave quando fica vazia. */
+function setConversationPins(
+  rec: Record<string, string[]> | undefined,
+  conversationId: string,
+  ids: string[],
+): Record<string, string[]> {
+  const next = { ...(rec ?? {}) };
+  if (ids.length === 0) delete next[conversationId];
+  else next[conversationId] = ids;
+  return next;
+}
+
+/** Remove um pin; devolve a referência original quando nada muda. */
+function withoutPinnedMessageId(
+  rec: Record<string, string[]> | undefined,
+  conversationId: string,
+  messageId: string,
+): Record<string, string[]> | undefined {
+  const ids = rec?.[conversationId];
+  if (!rec || !ids?.includes(messageId)) return rec;
+  return setConversationPins(rec, conversationId, ids.filter((id) => id !== messageId));
+}
+
+/** Migra o pin quando uma mensagem otimista adota o id definitivo do provider. */
+function renamePinnedMessageId(
+  rec: Record<string, string[]> | undefined,
+  conversationId: string,
+  fromId: string,
+  toId: string,
+): Record<string, string[]> | undefined {
+  const ids = rec?.[conversationId];
+  if (!rec || !ids?.includes(fromId) || fromId === toId) return rec;
+  const renamed = Array.from(new Set(ids.map((id) => (id === fromId ? toId : id))));
+  return setConversationPins(rec, conversationId, renamed);
+}
+
 function dedupeMessages(map: Record<string, Message[]>): Record<string, Message[]> {
   const out: Record<string, Message[]> = {};
   for (const [conversationId, list] of Object.entries(map ?? {})) {
@@ -345,6 +471,82 @@ const bridgeSyncTimers = new Map<string, ReturnType<typeof setInterval>>();
 const bridgeSyncDebounce = new Map<string, ReturnType<typeof setTimeout>>();
 const bridgeSyncInFlight = new Map<string, Promise<void>>();
 const bridgeSyncQueued = new Set<string>();
+
+/**
+ * Typing nos dois sentidos. ENTRADA: quem escreve no provider avisa
+ * (START_TYPING) e o indicador dele expira ao fim de ~15s, por isso cada
+ * START arma uma expiração — um STOP perdido não deixa a UI presa em
+ * "a escrever…" para sempre. SAÍDA: ao escrever aqui, avisamos o provider
+ * (capability `typing` + `setTyping` do adapter), com refresh antes dos 15s
+ * e STOP ao apagar/enviar/parar de escrever — sempre fire-and-forget.
+ */
+export const TYPING_INDICATOR_EXPIRY_MS = 15_000;
+const OUTBOUND_TYPING_REFRESH_MS = 8_000;
+const OUTBOUND_TYPING_IDLE_STOP_MS = 12_000;
+const inboundTypingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const outboundTypingState = new Map<
+  string,
+  { lastSentAt: number; idleTimer: ReturnType<typeof setTimeout> | null }
+>();
+
+function applyInboundTyping(
+  state: AppState,
+  set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
+  conversationId: string,
+  typing: boolean,
+) {
+  const existing = inboundTypingTimers.get(conversationId);
+  if (existing) clearTimeout(existing);
+  inboundTypingTimers.delete(conversationId);
+  set({ typingByConversation: { ...state.typingByConversation, [conversationId]: typing } });
+  if (typing) {
+    const timer = setTimeout(() => {
+      inboundTypingTimers.delete(conversationId);
+      set((s) =>
+        s.typingByConversation[conversationId]
+          ? { typingByConversation: { ...s.typingByConversation, [conversationId]: false } }
+          : {},
+      );
+    }, TYPING_INDICATOR_EXPIRY_MS);
+    inboundTypingTimers.set(conversationId, timer);
+  }
+}
+
+function sendOutboundTyping(get: () => AppState, conversationId: string, typing: boolean) {
+  const conversation = get().conversations.find((c) => c.id === conversationId);
+  if (!conversation?.capabilities.includes("typing")) return;
+  if (conversation.providerId === SIMULATOR_PROVIDER_ID) return;
+  const adapter = bridgeAdapters.get(conversation.providerId);
+  if (!adapter?.setTyping) return;
+  void adapter.setTyping(conversationId, typing).catch(() => {});
+}
+
+function stopOutboundTyping(get: () => AppState, conversationId: string) {
+  const entry = outboundTypingState.get(conversationId);
+  if (!entry) return;
+  outboundTypingState.delete(conversationId);
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  sendOutboundTyping(get, conversationId, false);
+}
+
+function noteOutboundTyping(get: () => AppState, conversationId: string, hasText: boolean) {
+  if (!hasText) {
+    stopOutboundTyping(get, conversationId);
+    return;
+  }
+  const now = Date.now();
+  let entry = outboundTypingState.get(conversationId);
+  if (!entry) {
+    entry = { lastSentAt: now, idleTimer: null };
+    outboundTypingState.set(conversationId, entry);
+    sendOutboundTyping(get, conversationId, true);
+  } else if (now - entry.lastSentAt >= OUTBOUND_TYPING_REFRESH_MS) {
+    entry.lastSentAt = now;
+    sendOutboundTyping(get, conversationId, true);
+  }
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => stopOutboundTyping(get, conversationId), OUTBOUND_TYPING_IDLE_STOP_MS);
+}
 /** Ligações em curso: um segundo pedido para a mesma extensão (ex.: boot +
  *  envio de mensagem, ou duplo efeito do StrictMode) aguarda a primeira
  *  promessa em vez de voltar antes de o adapter estar registado. */
@@ -385,6 +587,18 @@ function unwireBridge(id: string) {
   bridgeUnsubs.get(id)?.();
   bridgeUnsubs.delete(id);
   bridgeAdapters.delete(id);
+  for (const [cid, entry] of outboundTypingState) {
+    if (cid.startsWith(`${id}:`)) {
+      outboundTypingState.delete(cid);
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    }
+  }
+  for (const [cid, timer] of inboundTypingTimers) {
+    if (cid.startsWith(`${id}:`)) {
+      inboundTypingTimers.delete(cid);
+      clearTimeout(timer);
+    }
+  }
   const timer = bridgeSyncTimers.get(id);
   if (timer !== undefined) clearInterval(timer);
   bridgeSyncTimers.delete(id);
@@ -530,7 +744,7 @@ function wireSimulator(
     } else if (event.type === "message.created") {
       receiveMessage(state, set, event.conversationId, event.message);
     } else if (event.type === "typing") {
-      set({ typingByConversation: { ...state.typingByConversation, [event.conversationId]: event.typing } });
+      applyInboundTyping(state, set, event.conversationId, event.typing);
     }
   });
 }
@@ -585,12 +799,27 @@ function applyUpdatedMessage(
   const preview = isDeleted
     ? previewFromMessages(next, state.hiddenMessageIds?.[conversationId])
     : undefined;
+  let pinnedMessageIds: Record<string, string[]> | undefined = state.pinnedMessageIds;
+  if (previous.id !== merged.id) {
+    pinnedMessageIds = renamePinnedMessageId(
+      pinnedMessageIds,
+      conversationId,
+      previous.id,
+      merged.id,
+    );
+  }
+  if (isDeleted) {
+    pinnedMessageIds = withoutPinnedMessageId(pinnedMessageIds, conversationId, merged.id);
+  }
   set({
     ...live,
     messages: {
       ...state.messages,
       [conversationId]: next,
     },
+    ...(pinnedMessageIds !== state.pinnedMessageIds
+      ? { pinnedMessageIds: pinnedMessageIds ?? {} }
+      : {}),
     ...(preview !== undefined
       ? {
           conversations: state.conversations.map((c) =>
@@ -619,6 +848,7 @@ function applyDeletedMessage(
   set({
     ...markLive(state, conversationId, messageMotionKey(previous), "remote-delete"),
     messages: { ...state.messages, [conversationId]: next },
+    pinnedMessageIds: withoutPinnedMessageId(state.pinnedMessageIds, conversationId, messageId) ?? {},
     conversations: state.conversations.map((c) =>
       c.id === conversationId
         ? { ...c, lastPreview: previewFromMessages(next, state.hiddenMessageIds?.[conversationId]) ?? "" }
@@ -721,7 +951,7 @@ function wireBridge(
     if (event.type === "conversation.updated") scheduleExtensionSync(ext.manifest.id, get, set);
     if (event.type === "message.updated") applyUpdatedMessage(state, set, cid, { ...event.message, conversationId: cid });
     if (event.type === "message.deleted") applyDeletedMessage(state, set, cid, event.messageId);
-    if (event.type === "typing") set({ typingByConversation: { ...state.typingByConversation, [cid]: event.typing } });
+    if (event.type === "typing") applyInboundTyping(state, set, cid, event.typing);
     if (event.type === "login.updated") {
       set({
         authByExtension: {
@@ -788,9 +1018,25 @@ async function runSyncExtensionConversations(
     const before = get();
     const syncedIds = new Set(conversations.map((c) => c.id));
     const nextReadMessageIds: Record<string, string[]> = { ...(before.readMessageIds ?? {}) };
+    const nextPinnedMessageIds: Record<string, string[]> = { ...(before.pinnedMessageIds ?? {}) };
     // Conversas deste provider que já não vêm no sync: descarta o registo.
     for (const old of before.conversations) {
-      if (old.providerId === id && !syncedIds.has(old.id)) delete nextReadMessageIds[old.id];
+      if (old.providerId === id && !syncedIds.has(old.id)) {
+        delete nextReadMessageIds[old.id];
+        delete nextPinnedMessageIds[old.id];
+      }
+    }
+    // Pins só sobrevivem a mensagens ainda presentes e visíveis na conversa.
+    for (const c of conversations) {
+      const ids = nextPinnedMessageIds[c.id];
+      if (!ids) continue;
+      const byId = new Map((messages[c.id] ?? []).map((m) => [m.id, m] as const));
+      const kept = Array.from(new Set(ids)).filter((mid) => {
+        const message = byId.get(mid);
+        return Boolean(message && !isPinnedMessageDeleted(message));
+      });
+      if (kept.length === 0) delete nextPinnedMessageIds[c.id];
+      else nextPinnedMessageIds[c.id] = kept;
     }
     // O preview vem da última mensagem VÍVEL da bridge — o preview que a
     // bridge declara pode referir uma mensagem apagada/escondida depois.
@@ -822,6 +1068,7 @@ async function runSyncExtensionConversations(
       ),
       messages,
       readMessageIds: nextReadMessageIds,
+      pinnedMessageIds: nextPinnedMessageIds,
       extensions: s.extensions.map((e) => (e.manifest.id === id ? { ...e, enabled: true, connected: true } : e)),
     }));
   } catch {
@@ -875,6 +1122,94 @@ export const useAppStore = create<AppState>()(
   persist(
     (set, get) => {
       wireSimulator(get, set);
+
+      /**
+       * Entrega um agendado pelo caminho normal de envio. Marca `inFlight`
+       * de forma síncrona (evita entrega dupla entre tick/foco/clique), remove
+       * a entrada no fim e devolve se o provider aceitou a mensagem.
+       */
+      const deliverScheduled = async (entry: ScheduledMessage): Promise<boolean> => {
+        if (get().scheduledInFlight[entry.id]) return false;
+        set((s) => ({
+          scheduledInFlight: { ...s.scheduledInFlight, [entry.id]: true },
+        }));
+        let sent = false;
+        try {
+          sent = await get().sendMessage(entry.conversationId, {
+            text: entry.text,
+            ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+            ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+          });
+        } catch {
+          sent = false;
+        } finally {
+          deleteScheduledAttachments(entry.id);
+          set((s) => {
+            const scheduledInFlight = { ...s.scheduledInFlight };
+            delete scheduledInFlight[entry.id];
+            return {
+              scheduledInFlight,
+              scheduledMessages: s.scheduledMessages.filter((m) => m.id !== entry.id),
+            };
+          });
+        }
+        return sent;
+      };
+
+      /**
+       * Entrega um envio pendente (anular envio / juntar envio) pelo caminho
+       * normal de envio. `inFlight` é marcado de forma síncrona para que o
+       * tick, o botão "Enviar já" e o Esc nunca disparem duas vezes.
+       */
+      const deliverPending = async (
+        entry: PendingSend,
+        opts: { force?: boolean } = {},
+      ): Promise<boolean> => {
+        if (get().pendingSendInFlight[entry.id]) return false;
+        const current = get().pendingSends[entry.conversationId];
+        if (!current || current.id !== entry.id) return false;
+        if (!opts.force && (isPendingPaused(current) || isPendingHeld(current))) return false;
+        // "Juntar envio": se entretanto começou a ser escrita a próxima linha,
+        // não envia o combinado a meio (nem com o buffer desatualizado).
+        if (
+          !opts.force &&
+          current.source === "join" &&
+          (get().drafts[current.conversationId] ?? "").trim()
+        ) {
+          return false;
+        }
+        set((s) => ({
+          pendingSendInFlight: { ...s.pendingSendInFlight, [entry.id]: true },
+        }));
+        let sent = false;
+        try {
+          sent = await get().sendMessage(
+            current.conversationId,
+            {
+              text: current.text,
+              ...(current.replyTo ? { replyTo: current.replyTo } : {}),
+              ...(current.attachments?.length ? { attachments: current.attachments } : {}),
+            },
+            // "Juntar envio" envia só as linhas confirmadas: o texto que ainda
+            // está no composer (por confirmar) nunca sai nem é apagado.
+            { preserveDraft: current.source === "join" },
+          );
+        } catch {
+          sent = false;
+        } finally {
+          set((s) => {
+            const pendingSendInFlight = { ...s.pendingSendInFlight };
+            delete pendingSendInFlight[entry.id];
+            const pendingSends = { ...s.pendingSends };
+            if (pendingSends[entry.conversationId]?.id === entry.id) {
+              delete pendingSends[entry.conversationId];
+            }
+            return { pendingSendInFlight, pendingSends };
+          });
+        }
+        return sent;
+      };
+
       return {
         conversations: [],
         messages: {},
@@ -883,19 +1218,26 @@ export const useAppStore = create<AppState>()(
         view: "inbox",
         query: "",
         drafts: {},
+        draftSendAt: {},
         typingByConversation: {},
-        scheduledByConversation: {},
+        scheduledMessages: [],
+        scheduledInFlight: {},
+        pendingSends: {},
+        pendingSendInFlight: {},
         extensions: [],
         extensionsOpen: false,
         authByExtension: {},
         connectingByExtension: {},
         hiddenMessageIds: {},
         readMessageIds: {},
+        pinnedMessageIds: {},
         mutedConversationIds: [],
         liveSeq: 0,
         liveEvents: {},
 
-        selectConversation: (id) =>
+        selectConversation: (id) => {
+          const prev = get().selectedId;
+          if (prev && prev !== id) stopOutboundTyping(get, prev);
           set((s) => ({
             selectedId: id,
             conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
@@ -908,13 +1250,29 @@ export const useAppStore = create<AppState>()(
                 incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
               ),
             },
-          })),
-        closeConversation: () => set({ selectedId: "" }),
+          }));
+        },
+        closeConversation: () => {
+          const prev = get().selectedId;
+          if (prev) stopOutboundTyping(get, prev);
+          set({ selectedId: "" });
+        },
         setPlatformFilter: (platformFilter) => set({ platformFilter }),
         setView: (view) => set({ view: normalizeView(view) }),
         setQuery: (query) => set({ query }),
-        setDraft: (conversationId, text) =>
-          set((s) => ({ drafts: { ...s.drafts, [conversationId]: text } })),
+        setDraft: (conversationId, text) => {
+          set((s) => ({ drafts: { ...s.drafts, [conversationId]: text } }));
+          noteOutboundTyping(get, conversationId, text.trim().length > 0);
+        },
+        setDraftSendAt: (conversationId, sendAt) => {
+          set((s) => {
+            const draftSendAt = { ...s.draftSendAt };
+            if (sendAt == null) delete draftSendAt[conversationId];
+            else draftSendAt[conversationId] = sendAt;
+            return { draftSendAt };
+          });
+        },
+        stopLocalTyping: (conversationId) => stopOutboundTyping(get, conversationId),
         setConversationMuted: (id, muted) =>
           set((s) => ({
             mutedConversationIds: muted
@@ -923,10 +1281,10 @@ export const useAppStore = create<AppState>()(
           })),
         setExtensionsOpen: (extensionsOpen) => set({ extensionsOpen }),
 
-        sendMessage: async (conversationId, input) => {
+        sendMessage: async (conversationId, input, options) => {
           const state = get();
           const conversation = state.conversations.find((c) => c.id === conversationId);
-          if (!conversation || (!input.text.trim() && !input.attachments?.length)) return;
+          if (!conversation || (!input.text.trim() && !input.attachments?.length)) return false;
           // Auto-Ligar ao enviar: após um reload a extensão fica desligada
           // (nada corre entre sessões) e sem adapter o envio falhava com
           // "Extensão não ligada". Se houver manifesto para este provider,
@@ -943,9 +1301,10 @@ export const useAppStore = create<AppState>()(
               } catch {
                 // connectExtension já regista o erro; segue para o throw abaixo.
               }
-              if (!get().conversations.some((c) => c.id === conversationId)) return;
+              if (!get().conversations.some((c) => c.id === conversationId)) return false;
             }
           }
+          stopOutboundTyping(get, conversationId);
           const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           const clientId = `client-${conversationId}-${unique}`;
           const optimistic: Message = {
@@ -973,7 +1332,16 @@ export const useAppStore = create<AppState>()(
                   }
                 : c,
             ),
-            drafts: { ...s.drafts, [conversationId]: "" },
+            ...(options?.preserveDraft
+              ? {}
+              : {
+                  drafts: { ...s.drafts, [conversationId]: "" },
+                  draftSendAt: (() => {
+                    const next = { ...s.draftSendAt };
+                    delete next[conversationId];
+                    return next;
+                  })(),
+                }),
           }));
 
           // Reconciliação otimista → id do provider, preservando o clientId
@@ -1047,6 +1415,13 @@ export const useAppStore = create<AppState>()(
                     )
                   : {}),
                 messages: { ...s.messages, [conversationId]: nextList },
+                pinnedMessageIds:
+                  renamePinnedMessageId(
+                    s.pinnedMessageIds,
+                    conversationId,
+                    optimistic.id,
+                    bridgeId,
+                  ) ?? {},
               };
             });
           };
@@ -1084,7 +1459,9 @@ export const useAppStore = create<AppState>()(
                 messages: { ...s.messages, [conversationId]: failedList },
               };
             });
+            return false;
           }
+          return true;
         },
 
         editMessage: async (conversationId, messageId, text) => {
@@ -1191,6 +1568,42 @@ export const useAppStore = create<AppState>()(
           });
         },
 
+        togglePinMessage: (conversationId, messageId) => {
+          set((s) => {
+            const current = s.pinnedMessageIds?.[conversationId] ?? [];
+            if (current.includes(messageId)) {
+              return {
+                pinnedMessageIds: setConversationPins(
+                  s.pinnedMessageIds,
+                  conversationId,
+                  current.filter((id) => id !== messageId),
+                ),
+              };
+            }
+            const target = (s.messages[conversationId] ?? []).find((m) => m.id === messageId);
+            if (!target || isPinnedMessageDeleted(target)) return {};
+            return {
+              pinnedMessageIds: setConversationPins(s.pinnedMessageIds, conversationId, [
+                ...current,
+                messageId,
+              ]),
+            };
+          });
+        },
+        unpinMessage: (conversationId, messageId) => {
+          set((s) => {
+            const current = s.pinnedMessageIds?.[conversationId];
+            if (!current?.includes(messageId)) return {};
+            return {
+              pinnedMessageIds: setConversationPins(
+                s.pinnedMessageIds,
+                conversationId,
+                current.filter((id) => id !== messageId),
+              ),
+            };
+          });
+        },
+
         deleteMessage: (conversationId, messageId) => {
           set((s) => {
             const list = (s.messages[conversationId] ?? []).filter((m) => m.id !== messageId);
@@ -1207,6 +1620,8 @@ export const useAppStore = create<AppState>()(
                 ...s.hiddenMessageIds,
                 [conversationId]: hiddenList,
               },
+              pinnedMessageIds:
+                withoutPinnedMessageId(s.pinnedMessageIds, conversationId, messageId) ?? {},
               // Preview volta a ser a última mensagem visível que resta.
               conversations: s.conversations.map((c) =>
                 c.id === conversationId
@@ -1256,6 +1671,8 @@ export const useAppStore = create<AppState>()(
           // Otimista: tombstone imediato; se a bridge recusar, repõe — e só
           // degrada para remoção local+hide quando não sabe apagar (501).
           const key = messageMotionKey(before);
+          const wasPinned = get().pinnedMessageIds?.[conversationId]?.includes(messageId) ?? false;
+          const wasDeleted = Boolean(before.deleted || before.text === "[mensagem apagada]");
           set((s) => ({
             ...markLive(s, conversationId, key, "remote-delete"),
             messages: {
@@ -1264,6 +1681,7 @@ export const useAppStore = create<AppState>()(
                 m.id === messageId ? { ...m, deleted: true } : m,
               ),
             },
+            pinnedMessageIds: withoutPinnedMessageId(s.pinnedMessageIds, conversationId, messageId) ?? {},
           }));
           try {
             await adapter.deleteMessage(conversationId, messageId);
@@ -1276,21 +1694,34 @@ export const useAppStore = create<AppState>()(
               get().deleteMessage(conversationId, messageId);
               return;
             }
-            set((s) => ({
-              ...markLive(s, conversationId, key, "restore"),
-              messages: {
-                ...s.messages,
-                [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
-                  m.id === messageId
-                    ? {
-                        ...m,
-                        deleted: before.deleted,
-                        clientId: m.clientId ?? before.clientId,
-                      }
-                    : m,
-                ),
-              },
-            }));
+            set((s) => {
+              const currentPins = s.pinnedMessageIds?.[conversationId] ?? [];
+              const restorePin =
+                wasPinned && !wasDeleted && !currentPins.includes(messageId);
+              return {
+                ...markLive(s, conversationId, key, "restore"),
+                messages: {
+                  ...s.messages,
+                  [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          deleted: before.deleted,
+                          clientId: m.clientId ?? before.clientId,
+                        }
+                      : m,
+                  ),
+                },
+                ...(restorePin
+                  ? {
+                      pinnedMessageIds: setConversationPins(s.pinnedMessageIds, conversationId, [
+                        ...currentPins,
+                        messageId,
+                      ]),
+                    }
+                  : {}),
+              };
+            });
           }
         },
 
@@ -1337,19 +1768,260 @@ export const useAppStore = create<AppState>()(
           }
         },
 
-        scheduleMessage: (conversationId, draft) =>
-          set((s) => ({ scheduledByConversation: { ...s.scheduledByConversation, [conversationId]: draft } })),
-        clearScheduled: (conversationId) =>
+        scheduleMessage: (conversationId, input) => {
+          const text = input.text.trim();
+          if ((!text && !input.attachments?.length) || !Number.isFinite(input.sendAt)) return null;
+          if (!get().conversations.some((c) => c.id === conversationId)) return null;
+          const entry: ScheduledMessage = {
+            id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            conversationId,
+            sendAt: input.sendAt,
+            text,
+            createdAt: Date.now(),
+            ...(input.replyTo ? { replyTo: { ...input.replyTo } } : {}),
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          };
+          if (entry.attachments?.length) {
+            saveScheduledAttachments(entry.id, entry.attachments);
+          }
+          set((s) => ({
+            scheduledMessages: [...s.scheduledMessages, entry],
+            draftSendAt: (() => {
+              const next = { ...s.draftSendAt };
+              delete next[conversationId];
+              return next;
+            })(),
+          }));
+          return entry;
+        },
+        rescheduleMessage: (id, sendAt) => {
+          if (!Number.isFinite(sendAt)) return;
+          set((s) => ({
+            scheduledMessages: s.scheduledMessages.map((m) =>
+              m.id === id ? { ...m, sendAt } : m,
+            ),
+          }));
+        },
+        cancelScheduled: (id) =>
           set((s) => {
-            const next = { ...s.scheduledByConversation };
-            delete next[conversationId];
-            return { scheduledByConversation: next };
+            // Um agendado em entrega já não pode ser cancelado com segurança.
+            if (s.scheduledInFlight[id]) return s;
+            deleteScheduledAttachments(id);
+            return { scheduledMessages: s.scheduledMessages.filter((m) => m.id !== id) };
           }),
-        sendScheduledNow: async (conversationId) => {
-          const draft = get().scheduledByConversation[conversationId];
-          if (!draft) return;
-          get().clearScheduled(conversationId);
-          await get().sendMessage(conversationId, { text: draft.text });
+        sendScheduledNow: async (id) => {
+          const entry = get().scheduledMessages.find((m) => m.id === id);
+          if (!entry) return false;
+          return deliverScheduled(entry);
+        },
+        dispatchDueScheduled: async (now = Date.now()) => {
+          const due = get()
+            .scheduledMessages.filter(
+              (m) => isWithinScheduleGrace(m.sendAt, now) && !get().scheduledInFlight[m.id],
+            )
+            .sort((a, b) => a.sendAt - b.sendAt);
+          const delivered: ScheduledMessage[] = [];
+          for (const entry of due) {
+            const ok = await deliverScheduled(entry);
+            if (ok) delivered.push(entry);
+          }
+          return delivered;
+        },
+        queuePendingSend: (conversationId, input) => {
+          const text = input.text.trim();
+          if ((!text && !input.attachments?.length) || !Number.isFinite(input.delayMs) || input.delayMs <= 0) {
+            return null;
+          }
+          if (!get().conversations.some((c) => c.id === conversationId)) return null;
+          if (get().pendingSends[conversationId]) return null;
+          const now = input.now ?? Date.now();
+          const entry: PendingSend = {
+            id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            conversationId,
+            text,
+            createdAt: now,
+            sendAt: now + input.delayMs,
+            delayMs: input.delayMs,
+            source: input.source,
+            ...(input.replyTo ? { replyTo: { ...input.replyTo } } : {}),
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          };
+          set((s) => ({
+            pendingSends: { ...s.pendingSends, [conversationId]: entry },
+          }));
+          stopOutboundTyping(get, conversationId);
+          return entry;
+        },
+        cancelPendingSend: (conversationId) => {
+          const entry = get().pendingSends[conversationId];
+          if (!entry || get().pendingSendInFlight[entry.id]) return null;
+          set((s) => {
+            const pendingSends = { ...s.pendingSends };
+            delete pendingSends[conversationId];
+            return { pendingSends };
+          });
+          return entry;
+        },
+        sendPendingNow: async (conversationId) => {
+          const entry = get().pendingSends[conversationId];
+          if (!entry) return false;
+          return deliverPending(entry, { force: true });
+        },
+        dispatchDuePendingSends: async (now = Date.now()) => {
+          const state = get();
+          const due = Object.values(state.pendingSends)
+            .filter((entry) => {
+              if (!isPendingDue(entry, now) || state.pendingSendInFlight[entry.id]) return false;
+              // "Juntar envio" nunca leva texto por confirmar agarrado por engano.
+              if (entry.source === "join" && (state.drafts[entry.conversationId] ?? "").trim()) {
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => a.sendAt - b.sendAt);
+          const delivered: PendingSend[] = [];
+          for (const entry of due) {
+            const ok = await deliverPending(entry);
+            if (ok) delivered.push(entry);
+          }
+          return delivered;
+        },
+        pausePendingSend: (conversationId, now = Date.now()) => {
+          const entry = get().pendingSends[conversationId];
+          if (!entry || get().pendingSendInFlight[entry.id] || isPendingPaused(entry)) return;
+          set((s) => {
+            if (s.pendingSends[conversationId]?.id !== entry.id) return s;
+            return {
+              pendingSends: {
+                ...s.pendingSends,
+                [conversationId]: {
+                  ...entry,
+                  pausedAt: now,
+                  pausedRemainingMs: pendingRemainingMs(entry, now),
+                },
+              },
+            };
+          });
+        },
+        resumePendingSend: (conversationId, now = Date.now()) => {
+          const entry = get().pendingSends[conversationId];
+          if (!entry || get().pendingSendInFlight[entry.id] || !isPendingPaused(entry)) return;
+          const remaining = Math.max(0, entry.pausedRemainingMs ?? 0);
+          set((s) => {
+            if (s.pendingSends[conversationId]?.id !== entry.id) return s;
+            const resumed: PendingSend = {
+              ...entry,
+              sendAt: now + remaining,
+              createdAt: now + remaining - entry.delayMs,
+            };
+            delete resumed.pausedAt;
+            delete resumed.pausedRemainingMs;
+            return { pendingSends: { ...s.pendingSends, [conversationId]: resumed } };
+          });
+        },
+        appendJoinPending: (conversationId, text, now = Date.now()) => {
+          const addition = text.trim();
+          const entry = get().pendingSends[conversationId];
+          if (
+            !addition ||
+            !entry ||
+            entry.source !== "join" ||
+            get().pendingSendInFlight[entry.id]
+          ) {
+            return null;
+          }
+          const updated: PendingSend = {
+            ...entry,
+            text: joinPendingText(entry.text, addition),
+            createdAt: now,
+            sendAt: now + entry.delayMs,
+          };
+          // A linha foi confirmada: deixa de estar à espera do draft. Se a
+          // contagem estava pausada, o congelamento mantém-se.
+          delete updated.heldByDraft;
+          set((s) => {
+            if (s.pendingSends[conversationId]?.id !== entry.id) return s;
+            return { pendingSends: { ...s.pendingSends, [conversationId]: updated } };
+          });
+          return updated;
+        },
+        syncJoinPendingHold: (conversationId, hasDraft, now = Date.now()) => {
+          const entry = get().pendingSends[conversationId];
+          if (
+            !entry ||
+            entry.source !== "join" ||
+            get().pendingSendInFlight[entry.id] ||
+            isPendingHeld(entry) === hasDraft
+          ) {
+            return;
+          }
+          set((s) => {
+            const current = s.pendingSends[conversationId];
+            if (
+              !current ||
+              current.id !== entry.id ||
+              current.source !== "join" ||
+              s.pendingSendInFlight[current.id] ||
+              isPendingHeld(current) === hasDraft
+            ) {
+              return s;
+            }
+            const next: PendingSend = { ...current };
+            if (hasDraft) {
+              // Há uma linha a ser escrita: espera por Enter (ou por o draft
+              // esvaziar) em vez de disparar a meio.
+              next.heldByDraft = true;
+              next.sendAt = now + next.delayMs;
+            } else {
+              delete next.heldByDraft;
+              if (!isPendingPaused(next)) {
+                next.createdAt = now;
+                next.sendAt = now + next.delayMs;
+              }
+            }
+            return { pendingSends: { ...s.pendingSends, [conversationId]: next } };
+          });
+        },
+        flushJoinPendingsToDrafts: () => {
+          const state = get();
+          const flushable = Object.entries(state.pendingSends).filter(
+            ([, entry]) => entry.source === "join" && !state.pendingSendInFlight[entry.id],
+          );
+          if (!flushable.length) return;
+          let drafts = state.drafts;
+          const pendingSends = { ...state.pendingSends };
+          for (const [conversationId, entry] of flushable) {
+            drafts = {
+              ...drafts,
+              [conversationId]: joinPendingText(entry.text, drafts[conversationId] ?? ""),
+            };
+            delete pendingSends[conversationId];
+          }
+          set({ drafts, pendingSends });
+        },
+        hydrateScheduledAttachments: async () => {
+          const stored = await loadScheduledAttachments();
+          const ids = Object.keys(stored);
+          if (!ids.length) return;
+          const present = new Set(get().scheduledMessages.map((m) => m.id));
+          for (const id of ids) {
+            if (!present.has(id)) deleteScheduledAttachments(id);
+          }
+          set((s) => ({
+            scheduledMessages: s.scheduledMessages.map((entry) => {
+              const bytes = stored[entry.id];
+              if (!bytes?.length || !entry.attachments?.length) return entry;
+              const byName = new Map(bytes.map((a) => [a.name, a]));
+              return {
+                ...entry,
+                attachments: entry.attachments.map((a) => {
+                  const extra = byName.get(a.name);
+                  if (!extra) return a;
+                  return { ...a, ...(extra.dataBase64 ? { dataBase64: extra.dataBase64 } : {}), ...(extra.url ? { url: extra.url } : {}) };
+                }),
+              };
+            }),
+          }));
         },
         dismissCatchUp: (conversationId) =>
           set((s) => ({
@@ -1375,15 +2047,29 @@ export const useAppStore = create<AppState>()(
               Object.fromEntries(Object.entries(rec).filter(([k]) => !removedIds.has(k)));
             const authByExtension = { ...s.authByExtension };
             delete authByExtension[id];
+            const droppedPendingIds = new Set(
+              Object.values(s.pendingSends)
+                .filter((entry) => removedIds.has(entry.conversationId))
+                .map((entry) => entry.id),
+            );
+            const pendingSendInFlight = Object.fromEntries(
+              Object.entries(s.pendingSendInFlight).filter(([entryId]) => !droppedPendingIds.has(entryId)),
+            );
             return {
               extensions: s.extensions.filter((e) => e.manifest.id !== id),
               conversations: remaining,
               messages: drop(s.messages),
               drafts: drop(s.drafts),
+              draftSendAt: drop(s.draftSendAt),
+              pendingSends: drop(s.pendingSends),
+              pendingSendInFlight,
               readMessageIds: drop(s.readMessageIds ?? {}),
               hiddenMessageIds: drop(s.hiddenMessageIds ?? {}),
+              pinnedMessageIds: drop(s.pinnedMessageIds ?? {}),
             mutedConversationIds: (s.mutedConversationIds ?? []).filter((cid) => !removedIds.has(cid)),
-              scheduledByConversation: drop(s.scheduledByConversation),
+              scheduledMessages: s.scheduledMessages.filter(
+                (m) => !removedIds.has(m.conversationId),
+              ),
               typingByConversation: drop(s.typingByConversation),
               selectedId: removedIds.has(s.selectedId) ? "" : s.selectedId,
               authByExtension,
@@ -1584,15 +2270,29 @@ export const useAppStore = create<AppState>()(
             const remaining = s.conversations.filter((c) => c.providerId !== id);
             const drop = <T,>(rec: Record<string, T>) =>
               Object.fromEntries(Object.entries(rec).filter(([k]) => !removedIds.has(k)));
+            const droppedPendingIds = new Set(
+              Object.values(s.pendingSends)
+                .filter((entry) => removedIds.has(entry.conversationId))
+                .map((entry) => entry.id),
+            );
+            const pendingSendInFlight = Object.fromEntries(
+              Object.entries(s.pendingSendInFlight).filter(([entryId]) => !droppedPendingIds.has(entryId)),
+            );
             return {
               authByExtension: { ...s.authByExtension, [id]: { state: "logged_out" as const } },
               conversations: remaining,
               messages: drop(s.messages),
               drafts: drop(s.drafts),
+              draftSendAt: drop(s.draftSendAt),
+              pendingSends: drop(s.pendingSends),
+              pendingSendInFlight,
               readMessageIds: drop(s.readMessageIds ?? {}),
               hiddenMessageIds: drop(s.hiddenMessageIds ?? {}),
+              pinnedMessageIds: drop(s.pinnedMessageIds ?? {}),
             mutedConversationIds: (s.mutedConversationIds ?? []).filter((cid) => !removedIds.has(cid)),
-              scheduledByConversation: drop(s.scheduledByConversation),
+              scheduledMessages: s.scheduledMessages.filter(
+                (m) => !removedIds.has(m.conversationId),
+              ),
               selectedId: removedIds.has(s.selectedId) ? "" : s.selectedId,
               extensions: s.extensions.map((e) =>
                 e.manifest.id === id ? { ...e, enabled: false, connected: false } : e,
@@ -1616,9 +2316,11 @@ export const useAppStore = create<AppState>()(
         // `selectedId` não persiste: a app abre sempre sem conversa aberta.
         hiddenMessageIds: s.hiddenMessageIds,
         readMessageIds: s.readMessageIds,
+        pinnedMessageIds: s.pinnedMessageIds ?? {},
         mutedConversationIds: s.mutedConversationIds ?? [],
         drafts: s.drafts,
-        scheduledByConversation: s.scheduledByConversation,
+        draftSendAt: s.draftSendAt,
+        scheduledMessages: s.scheduledMessages.map(stripScheduledForPersistence),
         // `enabled` é a intenção do utilizador e persiste entre sessões (é o
         // switch que ele deixou ligado); `connected` não — nenhuma bridge
         // está viva ao reabrir, até o arranque a religar.
@@ -1675,6 +2377,21 @@ export const useAppStore = create<AppState>()(
             },
           ),
         );
+        // Pins persistidos: só conversas existentes, ids ainda presentes e
+        // visíveis (nada de apagadas), sem duplicados; listas vazias somem.
+        const pinnedMessageIds: Record<string, string[]> = {};
+        for (const [cid, ids] of Object.entries(
+          onlyForConversations(saved.pinnedMessageIds ?? current.pinnedMessageIds ?? {}),
+        )) {
+          if (!Array.isArray(ids)) continue;
+          const byId = new Map((messages[cid] ?? []).map((m) => [m.id, m] as const));
+          const clean: string[] = [];
+          for (const mid of ids) {
+            const message = typeof mid === "string" ? byId.get(mid) : undefined;
+            if (message && !isPinnedMessageDeleted(message) && !clean.includes(mid)) clean.push(mid);
+          }
+          if (clean.length > 0) pinnedMessageIds[cid] = clean;
+        }
         const savedExtensions = (saved.extensions ?? current.extensions).map((e) => {
           const builtin = BUILTIN_MANIFESTS.find((m) => m.id === e.manifest.id);
           return {
@@ -1690,6 +2407,7 @@ export const useAppStore = create<AppState>()(
                   capabilities: builtin.capabilities,
                   protocol: builtin.protocol ?? e.manifest.protocol,
                   localBridgeDir: builtin.localBridgeDir ?? e.manifest.localBridgeDir,
+                  limits: builtin.limits,
                 }
               : e.manifest,
             // Ao reabrir a app nenhuma bridge corre ainda: `connected` arranca
@@ -1713,6 +2431,48 @@ export const useAppStore = create<AppState>()(
             ? { ...c, ...(caps ? { capabilities: caps } : {}), ...(derived !== undefined ? { lastPreview: derived } : {}) }
             : c;
         });
+        // Agendados persistidos: só conversas existentes, entradas válidas e
+        // sem duplicados. O antigo `scheduledByConversation` (etiqueta falsa
+        // "Hoje, 17:30") é descartado de propósito.
+        const rawScheduled = Array.isArray(saved.scheduledMessages) ? saved.scheduledMessages : [];
+        const seenScheduled = new Set<string>();
+        const scheduledMessages: ScheduledMessage[] = [];
+        for (const entry of rawScheduled) {
+          if (
+            entry &&
+            typeof entry.id === "string" &&
+            typeof entry.conversationId === "string" &&
+            conversationIds.has(entry.conversationId) &&
+            typeof entry.sendAt === "number" &&
+            Number.isFinite(entry.sendAt) &&
+            typeof entry.text === "string" &&
+            (entry.text.trim().length > 0 ||
+              (Array.isArray(entry.attachments) && entry.attachments.length > 0)) &&
+            !seenScheduled.has(entry.id)
+          ) {
+            seenScheduled.add(entry.id);
+            scheduledMessages.push({
+              id: entry.id,
+              conversationId: entry.conversationId,
+              sendAt: entry.sendAt,
+              text: entry.text,
+              createdAt: typeof entry.createdAt === "number" ? entry.createdAt : entry.sendAt,
+              ...(entry.replyTo && typeof entry.replyTo.text === "string"
+                ? { replyTo: entry.replyTo }
+                : {}),
+              ...(Array.isArray(entry.attachments) && entry.attachments.length > 0
+                ? {
+                    attachments: entry.attachments
+                      .filter((a) => a && typeof a.name === "string" && typeof a.meta === "string")
+                      .map(({ dataBase64: _bytes, url, ...rest }) => ({
+                        ...rest,
+                        ...(url && !url.startsWith("blob:") && !url.startsWith("data:") ? { url } : {}),
+                      })),
+                  }
+                : {}),
+            });
+          }
+        }
         return {
           ...current,
           ...saved,
@@ -1720,12 +2480,21 @@ export const useAppStore = create<AppState>()(
           messages,
           hiddenMessageIds,
           readMessageIds,
+          pinnedMessageIds,
           mutedConversationIds: (Array.isArray(saved.mutedConversationIds)
             ? saved.mutedConversationIds
             : current.mutedConversationIds ?? []
           ).filter((id) => conversationIds.has(id)),
           drafts: onlyForConversations(saved.drafts),
-          scheduledByConversation: onlyForConversations(saved.scheduledByConversation),
+          draftSendAt: Object.fromEntries(
+            Object.entries(onlyForConversations(saved.draftSendAt)).filter(
+              ([, at]) => typeof at === "number" && Number.isFinite(at),
+            ),
+          ),
+          scheduledMessages,
+          scheduledInFlight: {},
+          pendingSends: {},
+          pendingSendInFlight: {},
           selectedId: "",
           platformFilter: "all",
           view: normalizeView(saved.view),

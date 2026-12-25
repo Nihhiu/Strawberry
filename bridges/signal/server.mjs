@@ -366,7 +366,7 @@ const cli = createSignalCli({
         if (isNewGroup) broadcast("conversation.updated", { conversationId: `${PROVIDER_ID}:${id}` });
       }
     }
-    const typing = typingOf(params);
+    const typing = typingOf(params, contactAliases);
     if (typing) {
       broadcast("typing", {
         conversationId: `${PROVIDER_ID}:${typing.externalId}`,
@@ -422,13 +422,25 @@ const cli = createSignalCli({
       return;
     }
     if (norm.edit) {
-      const list = messagesByConv.get(norm.externalId) ?? [];
-      const target = list.find((m) => m.id.endsWith(`:${norm.edit.targetTimestamp}`));
+      const suffix = `:${norm.edit.targetTimestamp}`;
+      let target = (messagesByConv.get(norm.externalId) ?? []).find((m) => m.id.endsWith(suffix));
+      if (!target) {
+        // externalId pode divergir (uuid vs número): procurar nas outras conversas.
+        for (const list of messagesByConv.values()) {
+          target = list.find((m) => m.id.endsWith(suffix));
+          if (target) break;
+        }
+      }
       if (target) {
         target.text = norm.edit.text;
         target.edited = true;
+        if (norm.edit.attachments?.length) target.attachments = norm.edit.attachments;
         broadcast("message.updated", { conversationId: target.conversationId, message: target });
         scheduleSave();
+      } else {
+        console.error(
+          `[signal] edição sem mensagem alvo conhecida (conversa=${norm.externalId} alvo=${norm.edit.targetTimestamp})`,
+        );
       }
       return;
     }
@@ -1118,6 +1130,36 @@ const server = createBridgeServer({
       });
       const msg = (messagesByConv.get(rec.externalId) ?? []).find((m) => m.id === targetId);
       if (msg) beginReaction(msg, emoji);
+      return { ok: true };
+    },
+    /**
+     * Typing de SAÍDA: a app avisa quando eu estou a escrever aqui, para o
+     * contacto ver o indicador no Signal. Fire-and-forget por contrato: a app
+     * engole falhas, e aqui um erro do signal-cli só é registado (nunca
+     * transforma escrever numa ação que falha). START sem `stop` expira ao
+     * fim de 15s no destinatário; a app refresca/parar explicitamente.
+     */
+    async typing(body) {
+      const raw = String(body?.conversationId ?? body?.externalId ?? "");
+      const stripped = raw.startsWith(`${PROVIDER_ID}:`)
+        ? raw.slice(PROVIDER_ID.length + 1)
+        : raw.includes(":")
+          ? raw.slice(raw.indexOf(":") + 1)
+          : raw;
+      const externalId = contactAliases.get(stripped) ?? stripped;
+      if (!externalId) throw new BridgeError("conversationId é obrigatório", 400);
+      await ensureLoggedIn();
+      if (auth.state !== "logged_in") return { ok: true };
+      const isGroup = chats.get(externalId)?.isGroup ?? groups.has(externalId);
+      const stop = body?.typing === false;
+      try {
+        await cli.sendTyping({
+          ...(isGroup ? { groupId: externalId } : { recipient: [externalId] }),
+          ...(stop ? { stop: true } : {}),
+        });
+      } catch (err) {
+        console.error("[signal] sendTyping falhou:", err?.message ?? err);
+      }
       return { ok: true };
     },
     async hide(body) {

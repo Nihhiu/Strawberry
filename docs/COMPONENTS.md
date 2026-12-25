@@ -21,7 +21,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | Prioridade | Componentes | Porquê |
 | --- | --- | --- |
 | **P0 — MVP do inbox** | Button, IconButton, Input/SearchField, Composer, Switch, Tabs/FilterTab, Badge/CountPill, Avatar, Keycap, MessageBubble, MessageMeta, MessageGroup, DateDivider, CatchUpStrip, ReplyHeader, ScheduledStrip, FileChip, Sidebar, AccountCard, ConversationHeader, ConversationRow, Dropdown/Menu, Tooltip, Toast, Drawer/Sheet, EmptyState, Spinner/Skeleton | Aparecem em quase todos os boards; sem eles não há inbox navegável nem estados de envio/IA. |
-| **P1 — aplicação completa** | Select, Popover, Dialog/Modal, CommandPalette (⌘K), AttachmentTray, ContactInfoDrawer, MessageToolbar, Calendar/DatePicker, Checkbox, Radio, Slider, Progress, VoiceRecorder, EmojiPicker, Credential/PlatformIcon, Banner/Alert, AvatarGroup, SegmentedControl | Necessários para pesquisa, agendamento, definições, anexos e gestão de contas. Alguns são sugeridos pelo mockup (⌘K, “Next send”, “Preferences”, “Edit time”), outros são lacunas claras. |
+| **P1 — aplicação completa** | Select, Popover, Dialog/Modal, CommandPalette (⌘K), AttachmentTray, ContactInfoDrawer, MessageToolbar, Checkbox, Radio, Slider, Progress, VoiceRecorder, EmojiPicker, Credential/PlatformIcon, Banner/Alert, AvatarGroup, SegmentedControl | Necessários para pesquisa, agendamento, definições, anexos e gestão de contas. Alguns são sugeridos pelo mockup (⌘K, “Next send”, “Preferences”, “Edit time”), outros são lacunas claras. Calendar e o agendamento real já existem (`ui/Calendar`, `SchedulePopover`). |
 | **P2 — polimento** | VirtualizedList, RichTextComposer, LinkPreview, CodeBlock/TokenTable, DataTable, FilePreview/AttachmentViewer, ShortcutsSheet, ThemePicker (já existe como Theme Studio), ContextMenu, Tooltip avançado, DragAndDropOverlay | Escala, acessibilidade e power-user; podem esperar. |
 
 > **Onboarding de primeiro arranque:** ✅ implementado em `src/components/onboarding/Onboarding.tsx`
@@ -53,10 +53,10 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Input / SearchField** | 248 px com ícone de lupa + keycap `⌘K`/`⌘ K`; placeholder “Search people…” / “Search people or messages”; foco com anel gradiente Aurora animado (`focus-ring-in`) + glow exterior ao escrever (`useTypingGlow`); versão sobre sidebar escura | `Search / Field`, `Search bar`, `Search / Keycap`, `Search icon` (9×) | ✅ `Input` (com `leading`, `trailing`, `inputSize`, `.focus-gradient`) |
 | **Textarea / Composer** | Raio 22, borda `border/soft`, foco com anel gradiente animado + glow ao escrever, placeholder “Message Ana on WhatsApp…”, draft real, cursor, toolbar (anexo / voz / Schedule / Send), estado Reply e Edit com `ReplyHeader` no mesmo sheet/outline | `Composer` (18×), `Typing / Composer`, `Reply / Composer`, `Input hit area`, `Draft text`, `Cursor` (5×) | 🧩 composição no `InboxPreview` (textarea controlada + `.focus-gradient` + sheet partilhado com `ReplyHeader` + envio/reply/edit) — extrair para `Composer` |
 | **Switch / Toggle** | Ligado/desligado; knob; “Focus mode”, “Mute notifications”; `Toggle` no drawer | `Toggle`, `Knob` (fundo de `Contact info drawer example`); `Account Card`/sidebars (estado IA) | ✅ `Switch` (Radix; `tooltip`, `tooltipSide`, `tooltipAlign`, `tooltipDelayDuration` opcionais) |
-| **Tabs / FilterTab** | Conjunto nativo `Tab`: State (Active/Default) × Size (Sm 68 / Md 84); filtros All · 6 / Unread · 3 / Scheduled · 2; variantes de sidebar | `Tab` (4 variantes), `Tab / All · 6`, `Tab / Unread · 3`, `Tab / Scheduled · 2`, `Tab / Scheduled · 2`; `Tabs` na sidebar Traditional | ✅ `Tabs` (Radix, pill); filtro de inbox 🧩 |
+| **Tabs / FilterTab** | Conjunto nativo `Tab`: State (Active/Default) × Size (Sm 68 / Md 84); filtros All · 6 / Unread · 3 / Scheduled · 2; variantes de sidebar | `Tab` (4 variantes), `Tab / All · 6`, `Tab / Unread · 3`, `Tab / Scheduled · 2`, `Tab / Scheduled · 2`; `Tabs` na sidebar Traditional | ✅ `Tabs` (Radix, pill); `TabsTrigger` disabled com `pointer-events-none` e texto AA por `color-mix` de tokens (sem opacidade); filtro de inbox 🧩 |
 | **Search field (inbox list)** | Campo da coluna Inbox list / filtros `Filter / Priority`, `Filter / Unread`, `Filter / Scheduled`, `Filter / All` | Boards `Inbox - Light (Email)` / `(Traditional)` | ⬜ variante `FilterChip` |
-| **Select / Dropdown** | Não existe como controlo nativo; o menu de anexos é um painel de opções; “tabs”/menus implícitos em filtros | `Panel / Attachment tray`, `Option / Photos & files`, `Option / Document`, `Option / Voice note`, `Option / Contact card` | ✅ `Dropdown` (Radix `DropdownMenu`; trigger, items, radio/checkbox, label, separador) |
-| **Calendar / DatePicker / TimePicker** | Não desenhado; há `Icon / calendar`, `Next send card` (“Today, 20:00 · Ana Martins”), `Scheduled strip` (“Today, 17:30”, Edit), `Edit time` | `Sidebar` kitchen sink (`Card / Next send`), `Schedule & attachments example`, `Contact info drawer example` | ⬜ P1 — usar `react-day-picker` (ou Radix Popover + calendário) |
+| **Select / Dropdown** | Não existe como controlo nativo; o menu de anexos é um painel de opções; “tabs”/menus implícitos em filtros | `Panel / Attachment tray`, `Option / Photos & files`, `Option / Document`, `Option / Voice note`, `Option / Contact card` | ✅ `Dropdown` (Radix `DropdownMenu`; trigger, items, radio/checkbox, label, separador; item desativado sem opacidade: título/descrição `text-ink-secondary`, ícone `text-ink-muted`; `description` `text-ink-secondary` e `text-ink` em `data-highlighted`; `modal` passthrough, por omissão modal) |
+| **Calendar / DatePicker / TimePicker** | Não desenhado no Penpot; havia `Icon / calendar`, `Next send card` (“Today, 20:00 · Ana Martins”), `Scheduled strip` (“Today, 17:30”, Edit) e `Edit time` | `Sidebar` kitchen sink (`Card / Next send`), `Schedule & attachments example`, `Contact info drawer example` | ✅ `ui/Calendar` (grelha mensal compacta, semana a começar na segunda, navegação por teclado, seleção em tokens `berry` do tema, dias passados desativados por tokens) + `SchedulePopover` (só inputs e botões: campo livre PT/EN cuja zona de opções são botões — presets quando vazio, sugestão interpretada clicável quando se escreve — e abas `Sugestões`/`Calendário` com calendário + hora `HH:MM`). Sem dependência externa. |
 | **Checkbox / Radio** | Não aparecem no mockup; necessários para preferências, privacidade, seleção de contas | Lacuna | ⬜ P1 (Radix Checkbox/RadioGroup) |
 | **Slider** | Não aparece; útil para volume, brilho de glass, etc. | Lacuna | ⬜ P2 (Radix Slider) |
 | **SegmentedControl** | Usado neste tema (Light/Dark/System), não no Penpot | — | ✅ composição no Theme Studio; extrair ⬜ |
@@ -93,8 +93,9 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **CatchUpStrip** | Faixa IA `Catch up` + resumo + X; borda/tinge berry; light/dark | `Catch-up strip` (13×), `States & Content Contract` | 🧩 no `InboxPreview` + demo |
 | **ReplyHeader / Quote** | “Replying to Ana Martins”, citação, X, ícone ↩; mesmo fundo em camadas do Primary Button (padrão Aurora 9 stops + 4 véus + rims + vidro suavizado); quote é uma superfície `.glass` que segue o material escolhido (`data-glass`: blur/saturação/refração Liquid) e o respetivo ink; 100 px com raio 22 no topo e cantos inferiores direitos, revelado num slot de 80 px; partilha sheet e `.focus-gradient` com o composer; entrada/saída animadas (`AnimatePresence`: altura 0↔80 px + y/opacity, só fade em reduced motion). Modo Edit reutiliza o header: Pencil + “Editing message” + quote original | `Reply header`, `Reply badge`, `Reply icon`, `Dismiss reply`, `Quote card`, `Reply / Header/Quote glass`, CTA `Meet Strawberry` (receita Aurora em camadas) | ✅ `ReplyHeader` (`label`, `quote`, `icon`, `onDismiss`, `dismissLabel`); usado no composer em reply/edit |
 | **AIBadge / AIDraftChip** | "AI draft" (texto + sparkles), chip "AI draft ready [Tab]", ghost suggestion | `AI badge`, `AI draft` (18×), `AI ghost suggestion` | ⬜ removido por agora (sem AI draft) |
-| **ScheduledStrip** | “Scheduled · Today, 17:30”, preview do draft, Edit, Send now; aparece acima do composer | `Scheduled strip`, `Panel / Schedule above composer`, `Schedule & attachments example` | 🧩 no `InboxPreview` + demo |
-| **AttachmentTray** | Painel “ADD TO MESSAGE”: Photos & files, Document, Voice note, Contact card; Recent; drag & drop; fecha ao escolher | `Attachment tray`, `Panel / Attachment tray`, `Option / *`, `Recent / Berry_tokens.fig`, `File / *` | 🧩 demo estática (chips); tray interativa ⬜ |
+| **ScheduledStrip** | “Agendada · Hoje, 17:30”, preview do draft, `Editar hora`, `Editar`, `Enviar já`, cancelar (X); várias empilhadas por conversa; estados `Atrasada` (> 60 min de atraso) e `A enviar…` | `Scheduled strip`, `Panel / Schedule above composer`, `Schedule & attachments example` | 🧩 funcional dentro do `ConversationComposer` (tokens warning, `AnimatePresence`, reduced motion) + demo no `InboxPreview`; extrair como componente próprio ⬜ |
+| **AttachmentTray** | Referência “ADD TO MESSAGE”: Photos & files, Document, Voice note, Contact card. No app: grelha 2×3 com Fotos & ficheiros, Câmara, Documento, Localização, Sondagem e Cartão de contacto; drag & drop; fecha ao escolher | `Attachment tray`, `Panel / Attachment tray`, `Option / *`, `Recent / Berry_tokens.fig`, `File / *` | ✅ menu do clipe no `ConversationComposer` com o `Dropdown` da plataforma **não-modal** (`modal={false}`: um clique fora — Emoji, microfone, Enviar, mensagem — fecha o tray e executa a ação na mesma interação): `DropdownTrigger asChild` no `IconButton`, `DropdownContent` (340 px, `max-w-[calc(100vw-24px)]`, raio 20, `attach-tray` para a cascata, `aria-label`) e 6 `DropdownItem` reais (ícone 16 px `text-ink-secondary`, título 13 px medium, `description` 11 px `text-ink-secondary` = `chat.photosMeta` no ativo / `chat.comingSoon` nos outros; em `data-highlighted` a descrição sobe a `text-ink`) em `grid grid-cols-2 gap-1.5` com `gap-2 px-2` nos itens; sem cabeçalho nem rodapé, sem cartões bespoke nem glaze; *Fotos & ficheiros* ativa (`onSelect` fecha o menu e abre o `input[type=file]` escondido `image/*,audio/*`) e as outras 5 `disabled` (`pointer-events-none`, sem realce; título/descrição `text-ink-secondary` e ícone `text-ink-muted` — sem `opacity-45`; 5.13:1 claro / 9.39:1 escuro); highlight `data-[highlighted]:bg-inset`; cascata `.attach-option` 280 ms expo-out, stagger 32 ms + 20 ms (fade + blur + subida + scale, `--i`; ~460 ms no total), saída 100 ms e `.overlay-popover` no contentor; reduced motion sem animação; PT-PT + EN. Nota de voz fora do tray (botão de microfone próprio); GIF/Stickers no popover de emojis; Recent/lista de ficheiros ⬜ |
+| **EmojiPicker** | Grelha 7×3 de emojis; tipos de conteúdo no topo: *Emoji* ativo, *GIF* e *Stickers* “em breve” | — (só no app) | ✅ popover do sorriso no `ConversationComposer` com `Tabs` da plataforma (252 px): `TabsList` `bg-inset` + `rounded-xl`; *Emoji* ativo (`TabsTrigger` `data-[state=active]:bg-panel`, 17.95:1 claro / 15.78:1 escuro) dentro do `TabsContent` com a grelha 7×3 inalterada; *GIF* e *Stickers* `TabsTrigger disabled` (“em breve” no `aria-label`, sem `title` nativo), texto `color-mix(in oklab, var(--text-primary) 28%, var(--text-secondary))` (6.49:1 / 11.89:1, sem opacidade, sem hover); `TabsTrigger` partilhado com `disabled:pointer-events-none` + esse token |
 | **FileChip / FileRow** | Nome + meta (PDF · 8.4 MB) + X; ficheiros partilhados; recentes | `File / Brand_handoff_v4.pdf`, `File / Berry_tokens.fig`, `Recent / *`, `Shared files` | 🧩 demo |
 | **MessageToolbar** | Ações em hover/contexto: react, reply, edit (próprias), forward, more; hover abre após 260 ms e fecha 160 ms depois de sair de mensagem+toolbar; botão direito/teclado fixam até ação, Escape ou clique fora; popover anima entrada/saída (`.overlay-popover`: 180 ms in / 130 ms out, opacity + scale + translate side-aware) | `Message toolbar`, `Action / reply`, `Action / edit`, `Action / forward`, `Action / more`, `Tooltip / Reply` | ✅ `MessageToolbar` (Radix Popover + Portal, ações genéricas, Tooltip por ação) no `InboxPreview` |
 | **ContactInfoDrawer** | Drawer à direita: header, avatar, “Brand Lead · Lisbon”, ações Call/Video/Mute, Shared files, Notes, Linked platforms, Privacy & notifications com Toggle, Open full profile, Block or report | `Contact info drawer example`, `Contact info drawer`, `Drawer shadow line`, `Open full profile`, `Linked / *`, `Mute row` | 🧩 visual no board (não implementado no app demo); extrair `Drawer`/`Sheet` + conteúdo ⬜ |
@@ -110,10 +111,10 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | Componente | Variantes / estados | Evidência | Estado |
 | --- | --- | --- | --- |
 | **DropdownMenu / Menu** | Lista de opções, secções, itens com ícone e descrição; usado no menu de anexos e (previsto) em “more” | `Option / *`, `Action / more`, `Panel / Attachment tray` | ✅ `Dropdown` (`radix-ui` `DropdownMenu`; aplicado no seletor de som em Settings → Notificações) |
-| **Popover** | Painel flutuante não-modal; previsto para agendar, preview de contacto, pickers | `Panel / Schedule above composer` (mais um painel ancorado), `Tooltip / Reply` | ✅ primitivo Radix usado pelo `MessageToolbar`; pickers/agendamento ⬜ |
+| **Popover** | Painel flutuante não-modal; agendar, preview de contacto, pickers | `Panel / Schedule above composer` (mais um painel ancorado), `Tooltip / Reply` | ✅ primitivo Radix usado pelo `MessageToolbar`, emojis, tray de anexos e `SchedulePopover` (agendamento: `.overlay-popover`, `z-[85]`, raio 16, `shadow-float`, sem `transform` no content) |
 | **Dialog / Modal** | Não há nenhum modal explícito; necessário para “Preferences”, partilhar contacto, confirmar “Delete”/“Block”, preview de anexo | `Button / Preferences`; `Option / Contact card`; ações destrutivas | ⬜ P1 (`radix-ui` `Dialog`/`AlertDialog`) |
 | **Drawer / Sheet** | Painel lateral do contacto; overlays em mobile | `Contact info drawer` | ⬜ P0/P1 (Radix Dialog estilizado como sheet; `vaul` é opção mobile) |
-| **Tooltip** | Balão de ajuda sobre ações (ex.: “Reply”); cream `#FBF7F4`, ink `#1C1518`, Geist 600 10.5 px, raio 7, 24 px de altura, sem seta | `Tooltip / Reply` | ✅ `Tooltip` (`radix-ui` `Tooltip`, `TooltipProvider` no `App`)
+| **Tooltip** | Balão de ajuda sobre ações (ex.: “Reply”); cream `#FBF7F4`, ink `#1C1518`, Geist 600 10.5 px, raio 7, 24 px de altura, sem seta | `Tooltip / Reply` | ✅ `Tooltip` (`radix-ui` `Tooltip`, `TooltipProvider` no `App`); portaled em `z-[100]`, acima de popovers (85), lightbox (90/91) e dropdowns/menus (95) — o tooltip do clipe fica visível sobre o tray aberto |
 | **Toast / Notification** | Confirmações de envio/agendamento, erros, sync | Não desenhado no mockup | ✅ `sonner` integrado (`Toaster` com tokens do tema); falta um `useToast` semântico ⬜ |
 | **Loading / Spinner / Skeleton** | Estados de envio/“Sending…”, IA a gerar, sync, upload, carregamento da lista | `Typing / *` (pontos); `Sending` em `MessageMeta`; sem spinner/skeleton explícito | ⬜ P0 (spinner/skeleton) |
 | **Progress** | Upload de ficheiros, gravação de voz, sincronização | `Voice note · Record up to 5:00`; sem barra desenhada | ⬜ P1 (Radix Progress) |
@@ -148,7 +149,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Focus ring** | `:focus-visible` global (2 px outline rose, offset 2) + `.focus-aura` (box-shadow glow) em botões/ícones + `.focus-gradient` em `Input` e composer: anel gradiente Aurora com entrada animada `focus-ring-in` (240 ms, opacity + scale) e glow exterior enquanto se escreve (`data-typing` via `useTypingGlow`, 650 ms após a última tecla) |
 | **Bloom/Backdrop decorativo** | Círculos desfocados com `--accent-*` e `blur-[90–130px]`; classes `.animate-float`, `.animate-float-slow`, `.animate-breathe` |
 | **Grain** | `.grain::after` (ruído SVG subtil) para superfícies de marca |
-| **Motion** | `Reveal` (scroll reveal), `AnimatePresence` (catch-up, scheduled, mensagens, typing, ReplyHeader reply/edit), `motion` springs (swatch), popover `.overlay-popover` (entrada/saída CSS), focus ring `focus-ring-in` (240 ms) + transição do glow de escrita; `tw-animate-css` disponível para `animate-in`, `fade-in`, `slide-in-from-*` (evitar `transform` em `Popover.Content`/`Tooltip.Content` Radix) |
+| **Motion** | `Reveal` (scroll reveal), `AnimatePresence` (catch-up, scheduled, mensagens, typing, ReplyHeader reply/edit), `motion` springs (swatch), popover `.overlay-popover` (entrada/saída CSS), cascata do tray de anexos `.attach-option` (fade + blur + subida, stagger 32 ms, ~460 ms no total), focus ring `focus-ring-in` (240 ms) + transição do glow de escrita; `tw-animate-css` disponível para `animate-in`, `fade-in`, `slide-in-from-*` (evitar `transform` em `Popover.Content`/`Tooltip.Content` Radix) |
 
 ---
 
@@ -170,10 +171,54 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
    abrangendo o sheet inteiro quando reply/edit está aberto).
 5. **IA:** AI draft não existe por agora (botão/chips removidos); mantém-se apenas
    “Strawberry Intelligence · On · suggestions only” como estado informativo.
-6. **Agendamento:** `Scheduled strip` vive imediatamente acima do composer até ser enviado
-   ou editado; mostra hora, preview e ações `Edit` / `Send now`.
+6. **Agendamento:** o botão `Agendar` fica ao lado do `Send`, na mesma linha de ações do input, e aparece
+   em qualquer conversa com `sendText`, fora de edição, independentemente do draft ter
+   texto (reply é permitido e viaja como
+   citação). Escolher hora **não envia nem agenda**: apenas guarda `draftSendAt` por
+   conversa (persistido com os drafts) e mostra uma pill compacta com a hora e limpar.
+   O `Send` é o único commit: sem hora envia já; com hora agenda para então (com texto,
+   citação e anexos). `Enter` mantém-se sempre `Enter to send` (envia já, ignora a hora). O agendamento é local; a capability
+   `schedule` fica reservada a providers
+   nativos. Abre um `SchedulePopover` ancorado (não-modal, `.overlay-popover`, 328 px,
+   `max-w-[calc(100vw-24px)]`, `overflow-x-hidden overflow-y-auto`) **só com inputs e
+   botões** — sem título, ícone, preview nem rodapé informativo; o foco inicial é o campo
+   de texto e o vapor do `Input` fica clipado no wrapper para não criar scroll horizontal.
+   O campo aceita data/hora em linguagem natural PT/EN (`amanhã às 9h`, `sexta 18:30`,
+   `em 2 horas`, `25/12 09:00`, `next monday 9am`…). Por baixo ficam duas abas ARIA
+   (`Sugestões` / `Calendário`). Em `Sugestões`, com o campo vazio, aparecem como botões
+   os presets contextuais (`Em 1 hora`, `Hoje, 20:00` se ainda for futuro, `Amanhã, 09:00`,
+   `Segunda, 09:00`) e, ao reagendar, a seleção atual; ao escrever, o parser mostra **um**
+   botão de sugestão clicável (etiqueta absoluta + tempo relativo) e nada é selecionado
+   automaticamente — o botão `Guardar hora` só ativa depois de escolher preset/sugestão. Clicar seleciona; `Enter` na query confirma a sugestão numa só ação e o segundo clique numa opção já ativa (preset/sugestão) também confirma. Com seleção por guardar, clique-fora não fecha o popover (só `Fechar`/`Esc`/guardar). Quando já existe hora, o rodapé tem `Limpar` (a pill e a strip mantêm os seus X com tooltip do DS, nunca `title` nativo; idem o trigger `Agendar`, que fica em tokens `berry` quando há `draftSendAt`). Datas sem hora
+   → `09:00`; hora sem data → hoje se ainda der, senão amanhã; texto inválido ou passado →
+   erro inline, nunca correção silenciosa. Em `Calendário`, o mês compacto + hora `HH:MM`
+   substituem as sugestões (escolher dia ou mudar para hora válida ativa `Guardar hora`; dia cuja hora composta já passou rola para amanhã à mesma hora; hora
+   inválida → erro). Mudar para `Calendário` limpa a query e escrever volta a `Sugestões`.
+   A troca de abas anima com fade + blur + `scaleY` no painel e o contentor estica/encolhe
+   entre as alturas medidas (`AnimatePresence mode="popLayout"`, ~0,28 s; com reduced motion
+   não há tween de altura nem blur).
+   `Guardar hora` é secundário (o `Send` continua o único primary Aurora); seleção em tokens
+   `berry` do tema (`border-berry/45`, `bg-berry/[0.06]`, `text-berry` — a mesma convenção dos cartões selecionados). O `Send` agenda **várias** mensagens por conversa,
+   com texto + citação (`replyTo`) + anexos (bytes em IndexedDB, metadados no localStorage).
+   A strip fica imediatamente acima do composer até ser entregue/cancelada e mostra hora
+   calculada de `sendAt` (epoch ms), preview e ações `Editar hora` (reabre o picker com a
+   hora atual como seleção), `Editar` (move para o draft e cancela), `Enviar já` e cancelar
+   (X). O envio é feito por um runner local (tick 15 s + foco/visibilidade + arranque) pelo
+   mesmo caminho de `sendMessage`; tolerância de 60 min para atrasos (ex.: app fechada),
+   acima disso fica `Atrasada` à espera de decisão; falhas deixam a bolha `failed`/`Retry`
+   existente. A sidebar conta mensagens agendadas e a vista `Scheduled` mostra a próxima
+   hora por conversa.
 7. **Anexos:** escolher ou arrastar um ficheiro cria um chip removível acima do input;
-   nada é enviado até `Send`.
+   nada é enviado até `Send`. O tray do clipe só abre com a capability `media` (sem ela,
+   só toast) e é um `Dropdown` **não-modal** (`modal={false}`) da plataforma com
+   `DropdownItem`s numa grelha 2×3 sem cabeçalho nem rodapé (Fotos & ficheiros, Câmara,
+   Documento, Localização, Sondagem, Cartão de contacto) onde só *Fotos & ficheiros* está
+   disponível — escolhê-la (clique ou Enter) fecha o menu e abre o `input[type=file]`
+   (`image/*,audio/*`); as restantes ficam `disabled` com a descrição “em breve” (sem realce,
+   cores AA por tokens). Com o tray aberto, um clique noutro controlo do composer (Emoji,
+   microfone, Enviar, …) fecha o tray e executa a ação nesse mesmo clique, como no popover de
+   emojis. Nota de voz não entra no tray (o composer já tem o botão dedicado de microfone); GIF
+   e Stickers vivem no popover de emojis como `Tabs` “em breve”.
 8. **Reply / Edit:** header encaixa 20 px atrás do composer; X descarta; citação da última
    mensagem; texto e ícones sobre Aurora são `#2B0F18`; raio 22. Edit usa o mesmo header
    (Pencil, “Editing message”, quote original) e edita a textarea; Save atualiza a bolha
@@ -213,6 +258,10 @@ src/components/ui/
   Switch.tsx       ✅ Switch (Radix; tooltip opcional)
   Tabs.tsx         ✅ Tabs (Radix: Root/List/Trigger/Content)
   Tooltip.tsx      ✅ Tooltip (`Tooltip / Reply`; Radix + Provider)
+  Calendar.tsx     ✅ Calendar (grelha mensal, teclado, seleção berry; usado no SchedulePopover)
+src/components/app/conversation/
+  ConversationComposer.tsx ✅ composer real (envio, reply/edit, anexos, emojis, agendamento)
+  SchedulePopover.tsx      ✅ popover de agendamento (só inputs/botões: texto → sugestão clicável; presets quando vazio; abas Sugestões/Calendário)
 src/components/showcase/
   ThemeCustomizer.tsx   Theme Studio (aparência, acento, custom colour, glass)
   Foundations.tsx       Tokens, tipografia, raios, Glass Lab
@@ -231,10 +280,13 @@ src/lib/
   profile.ts            Zustand persist strawberry-profile-v1
   i18n.ts               Dicionário tipado PT-PT / EN
   useTypingGlow.ts      Hook global: data-typing no .focus-gradient mais próximo (glow ao escrever)
+  scheduleTime.ts       Parser PT/EN + formatação + presets + tolerância (testes em scheduleTime.test.mjs)
+  useNow.ts             Relógio de 30 s para etiquetas relativas
+  useScheduledSender.ts Runner local dos agendados (montado no DesktopApp)
 ```
 
 **Próximos componentes a extrair por ordem sugerida:** `Composer`, `ConversationRow`,
 `NavItem`, `Sidebar`, `MessageBubble`/`MessageGroup`, `CatchUpStrip`,
 `ScheduledStrip`, `AttachmentTray`, `Drawer/Sheet`,
-`Dialog/AlertDialog`, `Calendar/DatePicker`, `CommandPalette`, `EmptyState`,
+`Dialog/AlertDialog`, `CommandPalette`, `EmptyState`,
 `Spinner/Skeleton`, `Progress`, `Checkbox/Radio/Slider`.

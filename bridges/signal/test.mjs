@@ -83,6 +83,9 @@ process.stdin.on("data", (chunk) => {
       } else {
         reply({ timestamp: (seq += 1000) });
       }
+    } else if (req.method === "sendTyping") {
+      appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendTyping: req.params }) + "\\n");
+      reply(null);
     } else if (req.method === "sendReaction") {
       appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendReaction: req.params }) + "\\n");
       reply({ timestamp: (seq += 1000) });
@@ -231,10 +234,53 @@ writeFileSync(fixturePath, JSON.stringify({
       dataMessage: { timestamp: 1790000006000, message: "para editar" },
     },
     {
+      // Forma REAL do signal-cli 0.14: edição de outra pessoa =
+      // envelope.editMessage {targetSentTimestamp, dataMessage} (sem dataMessage).
       source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000007000,
+      editMessage: {
+        targetSentTimestamp: 1790000006000,
+        dataMessage: { timestamp: 1790000007000, message: "para editar (editado)" },
+      },
+    },
+    {
+      // Edição MINHA no telemóvel (sync): sentMessage.editMessage.dataMessage.
+      // Mensagem dedicada para não perturbar as asserções sobre a do telemóvel.
+      timestamp: 1790000020000,
+      syncMessage: {
+        sentMessage: {
+          destination: "+351910000001", destinationNumber: "+351910000001",
+          timestamp: 1790000020000, message: "minha para editar no telemóvel",
+        },
+      },
+    },
+    {
+      timestamp: 1790000021000,
+      syncMessage: {
+        sentMessage: {
+          destination: "+351910000001", destinationNumber: "+351910000001",
+          editMessage: {
+            targetSentTimestamp: 1790000020000,
+            dataMessage: { timestamp: 1790000021000, message: "minha para editar no telemóvel (editada)" },
+          },
+        },
+      },
+    },
+    {
+      // Edição em GRUPO: o groupId vem de editMessage.dataMessage.groupInfo.
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000022000,
       dataMessage: {
-        timestamp: 1790000007000,
-        editMessage: { targetSentTimestamp: 1790000006000, message: "para editar (editado)" },
+        timestamp: 1790000022000, message: "grupo para editar",
+        groupInfo: { groupId: "grp1" },
+      },
+    },
+    {
+      source: "+351910000001", sourceNumber: "+351910000001", sourceName: "Ana Martins", timestamp: 1790000023000,
+      editMessage: {
+        targetSentTimestamp: 1790000022000,
+        dataMessage: {
+          timestamp: 1790000023000, message: "grupo para editar (editado)",
+          groupInfo: { groupId: "grp1" },
+        },
       },
     },
     {
@@ -242,6 +288,27 @@ writeFileSync(fixturePath, JSON.stringify({
       // conversation.updated e aparecer na lista sem restart da bridge.
       timestamp: 1790000009500,
       syncMessage: { contacts: [{ number: "+351910000003", uuid: "uuid-carla", name: "Carla Nova" }] },
+    },
+    {
+      // Typing DM (número+uuid): START.
+      source: "+351910000001", sourceNumber: "+351910000001", sourceUuid: "uuid-ana", timestamp: 1790000010000,
+      typingMessage: { action: "START_TYPING", timestamp: 1790000010000 },
+    },
+    {
+      // Typing DM só-uuid (sem sourceNumber): tem de canonicalizar para o
+      // número via aliases, senão não bate com a conversa aberta.
+      sourceUuid: "uuid-ana", timestamp: 1790000010500,
+      typingMessage: { action: "START_TYPING", timestamp: 1790000010500 },
+    },
+    {
+      // Typing em grupo: groupId base64 do grupo.
+      source: "+351910000001", sourceNumber: "+351910000001", timestamp: 1790000011000,
+      typingMessage: { action: "START_TYPING", timestamp: 1790000011000, groupId: "grp1" },
+    },
+    {
+      // Typing DM: STOP.
+      source: "+351910000001", sourceNumber: "+351910000001", sourceUuid: "uuid-ana", timestamp: 1790000012000,
+      typingMessage: { action: "STOP_TYPING", timestamp: 1790000012000 },
     },
   ],
 }));
@@ -340,6 +407,7 @@ try {
   assert.ok(caps.capabilities.includes("edit"), "Signal declara edit (send com editTimestamp)");
   assert.ok(caps.capabilities.includes("delete"), "Signal declara delete (remoteDelete)");
   assert.ok(caps.capabilities.includes("readReceipts"), "Signal declara readReceipts (receiptMessage)");
+  assert.ok(caps.capabilities.includes("typing"), "Signal declara typing (sendTyping + typingMessage)");
   assert.ok(!caps.capabilities.includes("calls") && !caps.capabilities.includes("videoCalls"),
     "signal-cli não faz chamadas — botões não aparecem");
 
@@ -560,6 +628,45 @@ try {
   });
   assert.equal(delOtherRes.status, 400, "delete de mensagem alheia devolve 400");
 
+  // ---- Typing de saída: POST /messages/typing → rpc sendTyping ----
+  // Verificado no jar 0.14.11: dests recipient/group-id/stop (como no send).
+  const typStart = await fetch(`${BASE}/messages/typing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", typing: true }),
+  });
+  assert.equal(typStart.status, 200, "typing START devolve 200");
+  let logTyping = readFileSync(logPath, "utf8");
+  assert.ok(
+    logTyping.includes('"sendTyping"') && logTyping.includes('"recipient":["+351910000001"]'),
+    `typing DM usa sendTyping {recipient:[id]}: ${logTyping.slice(-400)}`,
+  );
+
+  const typStop = await fetch(`${BASE}/messages/typing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "com.strawberry.signal:+351910000001", typing: false }),
+  });
+  assert.equal(typStop.status, 200, "typing STOP (id com prefixo) devolve 200");
+  logTyping = readFileSync(logPath, "utf8");
+  assert.ok(logTyping.includes('"stop":true'), `typing STOP envia {stop:true}: ${logTyping.slice(-400)}`);
+
+  const typGroup = await fetch(`${BASE}/messages/typing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "grp1", typing: true }),
+  });
+  assert.equal(typGroup.status, 200, "typing em grupo devolve 200");
+  logTyping = readFileSync(logPath, "utf8");
+  assert.ok(logTyping.includes('"groupId":"grp1"'), `typing em grupo usa {groupId}: ${logTyping.slice(-400)}`);
+
+  const typEmpty = await fetch(`${BASE}/messages/typing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "", typing: true }),
+  });
+  assert.equal(typEmpty.status, 400, "typing sem conversa devolve 400");
+
   // ---- Imagens: receber (todos os anexos + url), /media/:id e enviar ----
   const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
   const withImage = await waitFor(async () => {
@@ -650,7 +757,7 @@ try {
   const afterHide = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
   assert.ok(!afterHide.some((m) => m.id === sent.id), "mensagem ocultada sai da lista da bridge");
 
-  // ---- Edição recebida (dataMessage.editMessage) aplica-se à mensagem alvo ----
+  // ---- Edição recebida (envelope.editMessage) aplica-se à mensagem alvo ----
   const editedList = await waitFor(async () => {
     const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
     return list.some((m) => m.id.endsWith(":1790000006000") && m.text === "para editar (editado)") ? list : null;
@@ -658,6 +765,21 @@ try {
   const editedMsg = editedList.find((m) => m.id.endsWith(":1790000006000"));
   assert.equal(editedMsg.edited, true, "mensagem editada recebida fica marcada edited");
   assert.equal(editedList.filter((m) => m.id.endsWith(":1790000006000")).length, 1, "edição recebida não cria mensagem nova");
+
+  // ---- Edição própria via telemóvel (syncMessage.sentMessage.editMessage) ----
+  const phoneEdited = editedList.find((m) => m.id.endsWith(":1790000020000"));
+  assert.equal(phoneEdited?.text, "minha para editar no telemóvel (editada)", `edição via sync aplica-se: ${JSON.stringify(phoneEdited)}`);
+  assert.equal(phoneEdited?.edited, true, "mensagem editada via telemóvel fica marcada edited");
+  assert.equal(editedList.filter((m) => m.id.endsWith(":1790000020000")).length, 1, "edição via sync não cria mensagem nova");
+
+  // ---- Edição em grupo (groupId dentro de editMessage.dataMessage) ----
+  const groupEditedList = await waitFor(async () => {
+    const list = await getJson(`/conversations/${encodeURIComponent("grp1")}/messages`);
+    return list.some((m) => m.id.endsWith(":1790000022000") && m.text === "grupo para editar (editado)") ? list : null;
+  });
+  const groupEdited = groupEditedList.find((m) => m.id.endsWith(":1790000022000"));
+  assert.equal(groupEdited?.edited, true, "mensagem de grupo editada fica marcada edited");
+  assert.equal(groupEditedList.filter((m) => m.id.endsWith(":1790000022000")).length, 1, "edição de grupo não cria mensagem nova");
 
   // ---- Watchdog: o signal-cli falso morre a meio da sessão ----
   // Antes disto a bridge servia a store velha para sempre (só desligar/ligar
@@ -692,6 +814,24 @@ try {
   assert.equal(afterRevive.state, "logged_in", "após relançamento, volta a logged_in sem restart da bridge");
   const convsAfter = await getJson("/conversations");
   assert.ok(convsAfter.some((c) => c.title === "Ana Martins"), "conversas continuam a ser servidas após a queda");
+  // Typing de entrada: no respawn os eventos da fixture re-emitem já com os
+  // aliases conhecidos — o DM só-uuid tem de chegar canonicalizado ao número.
+  await waitFor(
+    async () => (sseText.includes('"type":"typing"') ? true : null),
+    10000,
+  );
+  assert.ok(
+    sseText.includes('"conversationId":"com.strawberry.signal:+351910000001","typing":true'),
+    `typing DM (incl. só-uuid canonicalizado) chega por SSE: ${sseText.slice(-600)}`,
+  );
+  assert.ok(
+    sseText.includes('"conversationId":"com.strawberry.signal:grp1","typing":true'),
+    `typing em grupo chega por SSE: ${sseText.slice(-600)}`,
+  );
+  assert.ok(
+    sseText.includes('"conversationId":"com.strawberry.signal:+351910000001","typing":false'),
+    `STOP_TYPING chega por SSE: ${sseText.slice(-600)}`,
+  );
   sseCtrl.abort();
   await ssePromise;
 

@@ -52,6 +52,13 @@ export interface ExtensionManifest {
    * confirmação de remoção: a app não apaga esta pasta (Fase Rust fá-lo-á).
    */
   sessionDirHint?: string;
+  /**
+   * Limites de conteúdo aceites pela bridge, em bytes. Hoje só imagens:
+   * acima de `limits.imageBytes` a app comprime a imagem antes do envio.
+   * Ausente = default da app (10 MiB); a bridge continua a validar o
+   * tamanho final (pode rejeitar; o erro aparece na bolha falhada).
+   */
+  limits?: { imageBytes?: number };
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9.-]+$/i;
@@ -118,6 +125,28 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
     }
   }
 
+  let limits: { imageBytes?: number } | undefined;
+  if (m.limits !== undefined) {
+    if (typeof m.limits !== "object" || m.limits === null || Array.isArray(m.limits)) {
+      errors.push('limits tem de ser um objeto (ex.: { "imageBytes": 10485760 }).');
+    } else {
+      const limitsRaw = m.limits as Record<string, unknown>;
+      const imageBytes = limitsRaw.imageBytes;
+      limits = {};
+      if (imageBytes !== undefined) {
+        if (
+          typeof imageBytes !== "number" ||
+          !Number.isInteger(imageBytes) ||
+          imageBytes <= 0
+        ) {
+          errors.push("limits.imageBytes tem de ser um inteiro positivo (bytes).");
+        } else {
+          limits.imageBytes = imageBytes;
+        }
+      }
+    }
+  }
+
   if (errors.length > 0) return { manifest: null, errors };
 
   return {
@@ -141,6 +170,7 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
         : [],
       protocol: typeof m.protocol === "string" ? m.protocol : undefined,
       sessionDirHint: typeof m.sessionDirHint === "string" ? m.sessionDirHint : undefined,
+      ...(limits ? { limits } : {}),
     },
     errors: [],
   };
@@ -283,6 +313,8 @@ export const SIGNAL_MANIFEST: ExtensionManifest = {
   permissions: ["network:127.0.0.1", "network:signal daemon local"],
   protocol: "bridge/1.1",
   sessionDirHint: "pasta de dados do signal-cli",
+  // Coincide com o MAX_IMAGE_BYTES de bridges/signal/server.mjs.
+  limits: { imageBytes: 10 * 1024 * 1024 },
 };
 
 export const INSTAGRAM_MANIFEST: ExtensionManifest = {

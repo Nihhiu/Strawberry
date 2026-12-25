@@ -78,18 +78,34 @@ export function isSelfId(id, { aliases = new Map(), myNumber = null, myIds = [] 
 export function normalizeEnvelope(params, { names = new Map(), groups = new Map(), myNumber = null, myName = null, aliases = new Map(), myIds = [] } = {}) {
   const env = envelopeOf(params);
   const sent = env.syncMessage?.sentMessage ?? null; // mensagem que EU enviei pelo telemóvel
-  const data = sent ?? env.dataMessage;
-  if (!data) return null;
+  // Edição real do signal-cli 0.14 (JsonEditMessage): o conteúdo novo vem em
+  // editMessage.dataMessage — no envelope (edição de outra pessoa) ou dentro
+  // de syncMessage.sentMessage (edição minha feita noutro dispositivo).
+  // JsonDataMessage não tem campo editMessage; a forma antiga
+  // dataMessage.editMessage.message fica só como fallback defensivo.
+  const editRaw = env.editMessage ?? sent?.editMessage ?? env.dataMessage?.editMessage ?? null;
+  const editData =
+    editRaw && typeof editRaw === "object" && editRaw.dataMessage && typeof editRaw.dataMessage === "object"
+      ? editRaw.dataMessage
+      : null;
+  const data = sent ?? env.dataMessage ?? editData;
+  if (!data && !editRaw) return null;
+  // Conteúdo textual/anexos: numa edição vêm do dataMessage da edição; nas
+  // mensagens normais, do próprio data/sent (campos unwrapped do sync).
+  const content = editData ?? data ?? {};
 
-  const groupId = data.groupInfo?.groupId ?? sent?.groupInfo?.groupId ?? null;
-  const externalId =
+  const groupId = content.groupInfo?.groupId ?? data?.groupInfo?.groupId ?? sent?.groupInfo?.groupId ?? null;
+  const rawExternalId =
     groupId ??
     (sent
       ? sent.destinationNumber ?? sent.destinationUuid ?? sent.destination ?? null
       : env.sourceNumber ?? env.sourceUuid ?? env.source ?? null);
-  if (!externalId) return null;
+  if (!rawExternalId) return null;
+  // DM só-UUID (contacto username-only): canonicaliza para o id da conversa
+  // (número quando existe) — sem isto nasce uma conversa duplicada por uuid.
+  const externalId = groupId ? rawExternalId : (aliases.get(String(rawExternalId)) ?? rawExternalId);
 
-  const ts = Number(data.timestamp ?? sent?.timestamp ?? env.timestamp ?? Date.now());
+  const ts = Number(content.timestamp ?? data?.timestamp ?? sent?.timestamp ?? env.timestamp ?? Date.now());
   const authorId = sent
     ? (myNumber ?? null)
     : (env.sourceNumber ?? env.sourceUuid ?? env.source ?? null);
@@ -101,7 +117,7 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
   // nome de utilizador/perfil.
   const resolveDisplayName = (id) => displayNameOf(id, { names, aliases, myNumber, myIds, myName });
 
-  const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+  const rawAttachments = Array.isArray(content.attachments) ? content.attachments : [];
   // Todos os anexos (não só o primeiro), com campos estruturados + url para
   // a bridge servir os bytes em GET /media/:id (download preguiçoso).
   const attachments = rawAttachments.map((a) => {
@@ -120,29 +136,33 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
       ...(a.url ?? (mediaId != null ? `/media/${encodeURIComponent(mediaId)}` : null) ? { url: a.url ?? `/media/${encodeURIComponent(mediaId)}` } : {}),
     };
   });
-  const quote = data.quote ?? null;
+  const quote = content.quote ?? null;
   // Fotos do Signal chegam com body "" e a legenda no anexo: primeiro o
   // texto não-vazio, senão a primeira caption não-vazia dos anexos.
-  const body = typeof data.message === "string" && data.message.trim() ? data.message : null;
+  const body = typeof content.message === "string" && content.message.trim() ? content.message : null;
   const caption = rawAttachments.find((a) => typeof a.caption === "string" && a.caption.trim())?.caption ?? null;
-  const text = body ?? caption ?? data.message ?? null;
-  const reaction = data.reaction
+  const text =
+    body ?? caption ?? content.message ?? (typeof editRaw?.message === "string" ? editRaw.message : null);
+  const reaction = content.reaction
     ? {
-        emoji: data.reaction.emoji ?? "",
-        targetAuthor: data.reaction.targetAuthor ?? null,
-        targetTimestamp: data.reaction.targetTimestamp ?? null,
+        emoji: content.reaction.emoji ?? "",
+        targetAuthor: content.reaction.targetAuthor ?? null,
+        targetTimestamp: content.reaction.targetTimestamp ?? null,
       }
     : null;
-  const targetTimestamp = data.delete?.targetTimestamp ?? data.delete?.timestamp ?? null;
-  const remoteDelete = Boolean(data.delete);
-  // Edição recebida: dataMessage.editMessage {targetSentTimestamp, message}
-  // (é daqui que o signal-cli imprime "Edit: Target message timestamp").
-  // O servidor aplica o texto novo à mensagem alvo, como reaction/remoteDelete.
-  const editRaw = data.editMessage ?? null;
+  const targetTimestamp = content.delete?.targetTimestamp ?? content.delete?.timestamp ?? null;
+  const remoteDelete = Boolean(content.delete);
+  // Edição: JsonEditMessage {targetSentTimestamp, dataMessage} — o texto novo
+  // já está em `text` (vem de editData); editRaw.message é o fallback antigo.
+  // O servidor aplica o texto (e anexos, se os houver) à mensagem alvo.
   const editTargetTimestamp = editRaw ? Number(editRaw.targetSentTimestamp ?? editRaw.timestamp ?? null) || null : null;
   const edit =
-    editTargetTimestamp && typeof editRaw?.message === "string"
-      ? { targetTimestamp: editTargetTimestamp, text: editRaw.message }
+    editTargetTimestamp && (typeof text === "string" || attachments.length)
+      ? {
+          targetTimestamp: editTargetTimestamp,
+          text: text ?? "",
+          ...(attachments.length ? { attachments } : {}),
+        }
       : null;
   if (text == null && !quote && !reaction && !remoteDelete && !edit && !attachments.length) return null;
 
@@ -184,13 +204,21 @@ export function normalizeEnvelope(params, { names = new Map(), groups = new Map(
   };
 }
 
-/** Envelope de typing (START_TYPING/STOP_TYPING) -> evento typing ou null. */
-export function typingOf(params) {
+/**
+ * Envelope de typing (START_TYPING/STOP_TYPING) -> evento typing ou null.
+ * `aliases` (Map id->canónico, número<->uuid) canonicaliza o remetente DM:
+ * sem isto, um typing só-UUID gerava `signal:<uuid>` e nunca fazia match com
+ * a conversa aberta (`signal:<número>`) — o indicador não aparecia.
+ */
+export function typingOf(params, aliases = null) {
   const env = envelopeOf(params);
   const typing = env.typingMessage;
   if (!typing) return null;
-  const externalId = typing.groupId ?? env.sourceNumber ?? env.source ?? null;
-  if (!externalId) return null;
+  const isGroup = typing.groupId != null;
+  const rawExternalId =
+    typing.groupId ?? env.sourceNumber ?? env.sourceUuid ?? env.source ?? null;
+  if (!rawExternalId) return null;
+  const externalId = isGroup ? rawExternalId : (aliases?.get(String(rawExternalId)) ?? rawExternalId);
   return { externalId, typing: typing.action === "START_TYPING" };
 }
 

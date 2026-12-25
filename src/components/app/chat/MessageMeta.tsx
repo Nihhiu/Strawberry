@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CircleAlert, X } from "lucide-react";
+import { CircleAlert, LoaderCircle, X } from "lucide-react";
 import { useI18n } from "../../../lib/i18n";
 import type { Message } from "../../../lib/providers/types";
 import {
@@ -130,6 +130,23 @@ export function MessageMeta({
             >
               <CircleAlert className="size-3.5 text-error" />
             </motion.span>
+          )}
+          {status === "sending" && !showGlyph && (
+            <AnimatePresence initial={false}>
+              <motion.span
+                key="sending-spinner"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={reduceMotion ? reducedTransition() : { duration: 0.15, ease: "easeOut" }}
+                className="inline-flex items-center"
+              >
+                <LoaderCircle
+                  className={reduceMotion ? "size-3" : "size-3 animate-spin"}
+                  aria-hidden
+                />
+              </motion.span>
+            </AnimatePresence>
           )}
           <span className="inline-grid align-top whitespace-nowrap">
             <span

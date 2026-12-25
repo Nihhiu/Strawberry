@@ -9,6 +9,9 @@ This repo is the frontend. It runs on Tauri 2 (desktop and mobile), React 19, Ty
 - **Theme Studio** (`#theme`) — light, dark or system, seven brand colors or any custom one, and seven glass materials (`liquid` is the default). Everything persists in `localStorage`.
 - **Foundations and components** — tokens, type, radii, the Glass Lab and every primitive in one place.
 - **Inbox preview** — a functional Kitchen Sink screen: draft, send, simulated typing and reply, scheduling, attachments, a message toolbar with reactions on hover, right-click or keyboard, and edit in place.
+- **Schedule** - real local scheduling in the composer: a smart date/time popover (natural PT/EN input with clickable suggestions, quick presets, compact calendar + time), several scheduled messages per conversation, edit time / send now / cancel, local dispatch every 15 s while the app is open, and a 60-minute grace window for sends missed while it was closed.
+- **Undo send** - optional composer-after-click countdown (immediate / 5 / 10 / 20 s, default 5 s) with a pill above the composer to pause, edit, send now or cancel before a message leaves; works with attachments and restores the draft, reply and attachments on cancel. Pending sends live in memory: closing the app drops the timer and leaves the text in the draft. Settings live under Features → Sending.
+- **Join send** - optional, off by default (Features → Sending). A short plain single-line message (up to 120 characters, no attachments, reply, schedule or edit) is held for 3 s instead of leaving on Enter; typing the next line and pressing Enter merges it as another paragraph of the same message. The countdown waits while there is unconfirmed text in the composer, so a half-written line is never sent or discarded; the pill can pause, edit, send now or cancel, and canceling returns both the joined text and any unconfirmed line to the composer. Closing or reloading the app returns held messages to the draft. It takes precedence over undo send for eligible short messages, so there is no second countdown on top.
 
 The bridges under `bridges/` (WhatsApp, Instagram, Signal, Messenger) are separate, removable extensions that speak a small local HTTP contract. The frontend runs fine without any of them.
 
@@ -40,5 +43,5 @@ Mobile goes through Tauri as well, once the SDK (or Xcode) and the matching Rust
 
 - Move the P0 components from the docs into `src/components/ui`.
 - Build the real conversation flow, the inbox list and the contact drawer.
-- Fill the gaps: date picker, command palette, tooltip, dialog.
+- Fill the gaps: command palette, dialog, remaining pickers.
 - Run the mobile builds on a machine with the SDK and test on a device.

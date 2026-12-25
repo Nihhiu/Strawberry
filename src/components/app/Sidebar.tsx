@@ -14,7 +14,9 @@ import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { nameInitials, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
+import { formatScheduleCompact } from "../../lib/scheduleTime";
 import { useAppStore, type InboxView } from "../../lib/store";
+import { useNow } from "../../lib/useNow";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -119,10 +121,13 @@ function ConversationRow({
   conversation,
   active,
   onPick,
+  timeLabel,
 }: {
   conversation: Conversation;
   active: boolean;
   onPick: () => void;
+  /** Substitui o timestamp da última mensagem (vista Agendadas). */
+  timeLabel?: string;
 }) {
   return (
     <button
@@ -155,7 +160,7 @@ function ConversationRow({
             {conversation.title}
           </span>
           <span className="shrink-0 font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
-            {conversation.lastAtLabel}
+            {timeLabel ?? conversation.lastAtLabel}
           </span>
         </span>
         <span className="mt-[5px] flex items-center gap-2">
@@ -183,11 +188,12 @@ export function Sidebar({
   onCloseMobile?: () => void;
   onCollapse?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const now = useNow();
   const name = useProfileStore((s) => s.name);
   const authByExtension = useAppStore((s) => s.authByExtension);
   const conversations = useAppStore((s) => s.conversations);
-  const scheduled = useAppStore((s) => s.scheduledByConversation);
+  const scheduledMessages = useAppStore((s) => s.scheduledMessages);
   const selectedId = useAppStore((s) => s.selectedId);
   const view = useAppStore((s) => s.view);
   const query = useAppStore((s) => s.query);
@@ -204,21 +210,35 @@ export function Sidebar({
   const searchRef = useRef<HTMLInputElement>(null);
   const fluidId = `nav-fluid-${useId().replace(/:/g, "")}`;
 
+  // Próximo envio agendado por conversa (para filtrar, contar e mostrar a hora).
+  const scheduledByConversation = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of scheduledMessages) {
+      const current = map.get(entry.conversationId);
+      if (current === undefined || entry.sendAt < current) {
+        map.set(entry.conversationId, entry.sendAt);
+      }
+    }
+    return map;
+  }, [scheduledMessages]);
+
   const counts = useMemo(() => {
     const active = conversations.filter((c) => !c.archived);
+    const activeIds = new Set(active.map((c) => c.id));
     return {
       // Inbox: total de mensagens não lidas (não o nº de chats com não-lidas).
       inbox: active.reduce((sum, c) => sum + (c.unread ?? 0), 0),
       people: active.filter((c) => c.kind === "dm").length,
-      scheduled: active.filter((c) => scheduled[c.id]).length,
+      // Agendadas: total de mensagens agendadas (várias por conversa contam todas).
+      scheduled: scheduledMessages.filter((m) => activeIds.has(m.conversationId)).length,
       archive: conversations.filter((c) => c.archived).length,
     };
-  }, [conversations, scheduled]);
+  }, [conversations, scheduledMessages]);
 
   const visible = useMemo(() => {
     let list = [...conversations].sort((a, b) => b.sortKey - a.sortKey);
     if (view === "archive") list = list.filter((c) => c.archived);
-    else if (view === "scheduled") list = list.filter((c) => scheduled[c.id] && !c.archived);
+    else if (view === "scheduled") list = list.filter((c) => scheduledByConversation.has(c.id) && !c.archived);
     else if (view === "people") list = list.filter((c) => !c.archived && c.kind === "dm");
     else list = list.filter((c) => !c.archived);
     // platformFilter ignorado de propósito: o controlo saiu da sidebar e um
@@ -232,7 +252,7 @@ export function Sidebar({
     const q = query.trim().toLowerCase();
     if (q) list = list.filter((c) => `${c.title} ${c.lastPreview}`.toLowerCase().includes(q));
     return list;
-  }, [conversations, view, query, scheduled]);
+  }, [conversations, view, query, scheduledByConversation]);
 
   const grouped = useMemo(() => {
     const groups: Record<Conversation["groupLabel"], Conversation[]> = {
@@ -550,6 +570,15 @@ export function Sidebar({
                       conversation={c}
                       active={selectedId === c.id}
                       onPick={() => pick(c, true)}
+                      timeLabel={
+                        view === "scheduled" && scheduledByConversation.has(c.id)
+                          ? formatScheduleCompact(
+                              scheduledByConversation.get(c.id)!,
+                              now,
+                              language,
+                            )
+                          : undefined
+                      }
                     />
                   ))}
                 </div>

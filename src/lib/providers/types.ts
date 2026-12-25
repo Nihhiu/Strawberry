@@ -202,6 +202,12 @@ export interface ProviderAdapter {
   /** Bridge v1.3 (opcional): pesquisa no histórico do provider; rejeita
    *  com 404/501 quando a bridge não implementa o handler. */
   searchMessages?(conversationId: string, query: string, limit?: number): Promise<SearchResult>;
+  /** Opcional: avisa o provider que o utilizador está (ou deixou de estar) a
+   *  escrever nesta conversa — o outro lado mostra "a escrever…". Fire-and-
+   *  forget por contrato: quem chama engole falhas (501/404 em bridges sem
+   *  handler são esperadas e invisíveis). Só faz sentido com a capability
+   *  `typing`; o evento de ENTRADA correspondente é o `typing` de ProviderEvent. */
+  setTyping?(conversationId: string, typing: boolean): Promise<void>;
   /** `onReconnect`: a ligação de eventos caiu e voltou (SSE) — eventos
    *  emitidos nesse intervalo perderam-se, por isso quem chama deve
    *  ressincronizar. Na primeira ligação não dispara (o connect já sincroniza). */

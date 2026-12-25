@@ -24,6 +24,7 @@ Ver `samples/echo-bridge/manifest.json`. Esquema validado em
 | `permissions` | — | Declaradas e confirmadas pelo utilizador ao importar (ex.: `network:127.0.0.1`) |
 | `protocol` | — | Versão do protocolo (`bridge/1.1` nas extensões atuais) |
 | `sessionDirHint` | — | Onde a bridge guarda a sessão local (mostrado ao remover) |
+| `limits` | — | Limites de conteúdo da bridge em bytes (objeto; ex.: `{ "imageBytes": 10485760 }`). Ausente = a app assume 10 MiB. Ver "Media" |
 
 ## Endpoints da bridge
 
@@ -41,6 +42,7 @@ POST /messages/edit { messageId, text }
 POST /messages/react { messageId, reaction }
 POST /messages/hide { conversationId, messageId }   (opcional; ver abaixo)
 POST /messages/delete { messageId }                 (v1.2, opcional; ver abaixo)
+POST /messages/typing { conversationId, typing }    (opcional; ver abaixo)
 GET  /events                    → SSE, `data: <ProviderEvent JSON>`
 ```
 
@@ -63,6 +65,15 @@ quando o provider a suporta).
   remoção local + hide. Ao apagar, emitir também o evento SSE
   `{ "type": "message.deleted", "conversationId": ..., "messageId": ... }`
   para outras sessões convergirem.
+- **`POST /messages/typing { conversationId, typing }` — typing de saída
+  (opcional, dispatch `typing`).** A app avisa quando o utilizador começa,
+  refresca e para de escrever (fire-and-forget, só em conversas com a
+  capability `typing`). Sem handler, o harness responde **501** e a app
+  ignora — declarar `typing` para o indicador de entrada (evento SSE
+  `typing`) continua válido; a bridge só declara a capability nos dois
+  sentidos se implementar entrada **e** saída. Ex.: Signal usa o RPC
+  `sendTyping` do signal-cli (DM `{recipient:[id]}`, grupo `{groupId:id}`,
+  parar com `{stop:true}`; o indicador upstream expira ao fim de 15s).
 - **`replyTo.id`:** o envio recebe `replyTo: { id?, author?, text? }`. Resolver
   primeiro pelo `id` (sem ambiguidade com textos duplicados) e só depois pelo
   fallback `author`/`text` (clientes antigos). As mensagens recebidas devem
@@ -211,6 +222,18 @@ Declara `media` **só se enviar e receber bytes funcionarem de verdade** — a
 app mostra o botão de anexar / arrastar / colar apenas nessas conversas.
 Sem a capability, os anexos recebidos continuam a aparecer como chip
 (nome + `meta`), que é o comportamento correto para bridges só-texto.
+
+- **Limites e compressão na app**: o manifesto pode declarar
+  `"limits": { "imageBytes": 10485760 }` (bytes; ausente = 10 MiB; a app
+  aplica um teto de segurança de 100 MiB). Imagens acima do limite da extensão
+  são comprimidas no cliente antes de virar `dataBase64` (reduz dimensões,
+  remove EXIF/GPS; GIF, SVG e imagens animadas ficam como estão). O utilizador
+  pode marcar/desmarcar **Comprimir** em cada imagem pendente; desmarcada e
+  acima do limite, o Enviar fica bloqueado com aviso inline. A bridge continua
+  a ser a autoridade final: se rejeitar o tamanho, o erro aparece na bolha
+  falhada e o Retry reenvia os mesmos bytes (em memória). Bridges atuais só
+  declaram limite explícito no Signal (10 MiB, igual ao `MAX_IMAGE_BYTES` de
+  `bridges/signal/server.mjs`).
 
 `AttachmentRef` (mensagens recebidas e payload de envio):
 

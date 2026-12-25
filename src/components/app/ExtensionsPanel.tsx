@@ -3,6 +3,7 @@ import { AlertDialog, Dialog } from "radix-ui";
 import {
   AtSign,
   Bell,
+  Check,
   ChevronDown,
   Play,
   Plus,
@@ -43,6 +44,8 @@ import { ExtensionLogin } from "../preferences/AccountConnectCard";
 import { RemoteBridgePairing } from "./RemoteBridgePairing";
 import { ExtensionCatalog } from "./ExtensionCatalog";
 import { GlassPicker } from "../preferences/GlassPicker";
+import { ImageCompressionSettings } from "../preferences/ImageCompressionSettings";
+import { SendDelaySettings } from "../preferences/SendDelaySettings";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
@@ -61,6 +64,8 @@ import {
 import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
+import { useSpellcheckStore } from "../../lib/spellcheck/store";
+import { SpellcheckedTextarea } from "../spellcheck/SpellcheckedTextarea";
 
 const TAB_ORDER = ["profile", "appearance", "notifications", "accounts", "extensions", "features"] as const;
 
@@ -90,9 +95,21 @@ function useMediaQuery(query: string) {
   return matches;
 }
 
-function SectionLabel({ children }: { children: ReactNode }) {
+function SectionLabel({
+  children,
+  tone = "muted",
+}: {
+  children: ReactNode;
+  /** `secondary` raises contrast for informative labels in the newer surfaces. */
+  tone?: "muted" | "secondary";
+}) {
   return (
-    <p className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+    <p
+      className={cn(
+        "font-mono text-[9px] font-medium uppercase tracking-[0.12em]",
+        tone === "secondary" ? "text-ink-secondary" : "text-ink-muted",
+      )}
+    >
       {children}
     </p>
   );
@@ -557,12 +574,179 @@ function NotificationsTab() {
   );
 }
 
-/** Funcionalidades: espaço reservado, sem controlos inventados. */
+const SPELL_DICTIONARIES = [
+  {
+    id: "pt" as const,
+    code: "PT-PT",
+    labelKey: "settings.spellDictPt" as const,
+    shortKey: "settings.spellDictPtShort" as const,
+    descKey: "settings.spellDictPtDesc" as const,
+  },
+  {
+    id: "en" as const,
+    code: "EN",
+    labelKey: "settings.spellDictEn" as const,
+    shortKey: "settings.spellDictEnShort" as const,
+    descKey: "settings.spellDictEnDesc" as const,
+  },
+];
+
+/** Live spellcheck demo: the very same SpellcheckedTextarea used by the composer. */
+function SpellcheckDemo() {
+  const { t, language } = useI18n();
+  const [text, setText] = useState(() => t("settings.spellDemoSample"));
+
+  // Start from the sample in the current UI language when the interface changes.
+  useEffect(() => {
+    setText(t("settings.spellDemoSample"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language]);
+
+  return (
+    <SpellcheckedTextarea
+      value={text}
+      onValueChange={setText}
+      rows={3}
+      aria-label={t("settings.spellDemoAria")}
+      className="block w-full resize-none rounded-[12px] border border-line-soft bg-panel px-3 py-2.5 text-[13px] leading-[1.5] text-ink outline-none focus-visible:outline-none"
+    />
+  );
+}
+
+/** Funcionalidades → Escrita: spell check master switch, active dictionaries and live demo. */
 function FeaturesTab() {
   const { t } = useI18n();
+  const enabled = useSpellcheckStore((s) => s.enabled);
+  const setEnabled = useSpellcheckStore((s) => s.setEnabled);
+  const ptActive = useSpellcheckStore((s) => s.dictionaries.pt);
+  const enActive = useSpellcheckStore((s) => s.dictionaries.en);
+  const toggleDictionary = useSpellcheckStore((s) => s.toggleDictionary);
+  const [lockedHint, setLockedHint] = useState(false);
+  const hintTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(hintTimerRef.current);
+    },
+    [],
+  );
+
+  const activeCount = (ptActive ? 1 : 0) + (enActive ? 1 : 0);
+
+  function showLockedHint() {
+    setLockedHint(true);
+    window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => setLockedHint(false), 2400);
+  }
+
   return (
     <section data-setting-id="setting-features" className="scroll-mt-4">
       <TabHeader>{t("settings.tabFeatures")}</TabHeader>
+
+      <div data-setting-id="setting-spellcheck" className="scroll-mt-4">
+        <div className="pt-4">
+          <SectionLabel tone="secondary">{t("settings.spellSection")}</SectionLabel>
+        </div>
+
+        <div className="flex items-start justify-between gap-4 py-4">
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-ink">{t("settings.spellMaster")}</p>
+            <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
+              {t("settings.spellMasterDesc")}
+            </p>
+          </div>
+          <Switch
+            checked={enabled}
+            onCheckedChange={setEnabled}
+            aria-label={t("settings.spellMaster")}
+          />
+        </div>
+
+        <div
+          data-setting-id="setting-spellcheck-dictionaries"
+          className={cn(
+            "scroll-mt-4 border-t border-line py-4 transition-opacity duration-200",
+            !enabled && "opacity-55",
+          )}
+        >
+          <SectionLabel tone="secondary">{t("settings.spellDictionaries")}</SectionLabel>
+          <div
+            role="group"
+            aria-label={t("settings.spellDictionaries")}
+            className="mt-2.5 grid grid-cols-2 gap-2"
+          >
+            {SPELL_DICTIONARIES.map((item) => {
+              const active = item.id === "pt" ? ptActive : enActive;
+              const locked = active && activeCount <= 1;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  aria-disabled={!enabled || locked || undefined}
+                  disabled={!enabled}
+                  onClick={() => {
+                    if (locked) {
+                      showLockedHint();
+                      return;
+                    }
+                    toggleDictionary(item.id);
+                  }}
+                  className={cn(
+                    "focus-aura flex items-center justify-between gap-1.5 rounded-[14px] border px-3 py-2.5 text-left transition-all duration-150 sm:gap-2 sm:px-3.5 sm:py-3",
+                    active
+                      ? "border-berry/45 bg-berry/[0.06] shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
+                      : "border-line bg-panel hover:border-line-soft hover:bg-inset/60",
+                    !enabled && "cursor-not-allowed",
+                    enabled && locked && "cursor-default",
+                  )}
+                >
+                  <span className="min-w-0">
+                    {/* Short label on narrow screens keeps both cards on one title line. */}
+                    <span className="block text-[13px] font-semibold leading-snug text-ink">
+                      <span className="sm:hidden">{t(item.shortKey)}</span>
+                      <span className="hidden sm:inline">{t(item.labelKey)}</span>
+                    </span>
+                    <span className="mt-0.5 block font-mono text-[9px] uppercase leading-[1.4] tracking-[0.08em] text-ink-secondary sm:text-[9.5px] sm:tracking-[0.1em]">
+                      {item.code}
+                      <span className="hidden sm:inline"> · {t(item.descKey)}</span>
+                    </span>
+                  </span>
+                  {active && (
+                    <Check className="size-4 shrink-0 text-berry" strokeWidth={2.4} aria-hidden />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2.5 text-[11.5px] leading-relaxed text-ink-secondary">
+            {t("settings.spellHelper")}
+          </p>
+          {/* Visible hint only while locked; the persistent sr-only live region
+              announces it without reserving any empty space. */}
+          {lockedHint && (
+            <p className="mt-1.5 text-[11px] font-medium text-ink-secondary">
+              {t("settings.spellLastDictHint")}
+            </p>
+          )}
+          <span className="sr-only" role="status" aria-live="polite">
+            {lockedHint ? t("settings.spellLastDictHint") : ""}
+          </span>
+        </div>
+
+        <div data-setting-id="setting-spellcheck-demo" className="scroll-mt-4 border-t border-line py-4">
+          <SectionLabel tone="secondary">{t("settings.spellTryTitle")}</SectionLabel>
+          <div className="mt-2.5 rounded-[16px] border border-line-soft bg-inset/50 p-3">
+            <SpellcheckDemo />
+          </div>
+          <p className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
+            {t("settings.spellTryHint")}
+          </p>
+        </div>
+      </div>
+
+      <SendDelaySettings />
+      <ImageCompressionSettings />
     </section>
   );
 }
@@ -727,8 +911,81 @@ export function SettingsDialog() {
         id: "features",
         tab: "features",
         title: t("settings.tabFeatures"),
-        keywords: "funcionalidades features em breve coming soon",
+        keywords:
+          "funcionalidades features escrita writing ortografia spellcheck dicionario dictionary",
         targetId: "setting-features",
+      },
+      {
+        id: "setting-spellcheck",
+        tab: "features",
+        title: t("settings.spellMaster"),
+        keywords:
+          "dicionario dicionarios dictionary ortografia corretor verificacao ortografica spellcheck spell check escrever escrita writing portugues portuguese ingles english sugestoes suggestions",
+        targetId: "setting-spellcheck",
+      },
+      {
+        id: "setting-spellcheck-dictionaries",
+        tab: "features",
+        title: t("settings.spellDictionaries"),
+        keywords:
+          "dicionario dicionarios dictionary portugues portuguese ingles english pt pt-pt en idioma spelling ortografia",
+        targetId: "setting-spellcheck-dictionaries",
+      },
+      {
+        id: "setting-spellcheck-demo",
+        tab: "features",
+        title: t("settings.spellTryTitle"),
+        keywords:
+          "experimente try demo exemplo spellcheck ortografia sugestoes suggestions escrever escrita writing",
+        targetId: "setting-spellcheck-demo",
+      },
+      {
+        id: "setting-send-delay",
+        tab: "features",
+        title: t("settings.sendSection"),
+        keywords:
+          "envio sending envio atrasado delayed send juntar join anular undo cancelar cancel contagem countdown pausa pause segundos seconds",
+        targetId: "setting-send-delay",
+      },
+      {
+        id: "setting-undo-send",
+        tab: "features",
+        title: t("settings.undoSendLabel"),
+        keywords:
+          "anular envio undo send atrasado delayed segundos seconds 5 10 20 imediato immediate cancelar editar tempo",
+        targetId: "setting-undo-send",
+      },
+      {
+        id: "setting-join-send",
+        tab: "features",
+        title: t("settings.joinSendLabel"),
+        keywords:
+          "juntar join enviar send combinar combine linhas lines paragrafos paragraphs curtas short mensagem unica one message enter",
+        targetId: "setting-join-send",
+      },
+      {
+        id: "setting-images",
+        tab: "features",
+        title: t("settings.mediaSection"),
+        keywords:
+          "imagens images anexos attachments fotos photos compressao compression comprimir compress limite limit qualidade quality",
+        targetId: "setting-images",
+      },
+      {
+        id: "setting-images-mode",
+        tab: "features",
+        title: t("settings.mediaModeLabel"),
+        keywords:
+          "modo mode comprimir compress sempre always nunca never limite limit exceder over anexos images imagens fotos photos",
+        targetId: "setting-images-mode",
+      },
+      {
+        id: "setting-images-quality",
+        tab: "features",
+        title: t("settings.mediaQualityLabel"),
+        keywords:
+          "qualidade quality preset compressor poupar espaco save space equilibrada balanced nitida sharper imagens images fotos photos",
+        targetId: "setting-images-quality",
       },
     ];
   }, [availableBuiltins, extensions, t]);

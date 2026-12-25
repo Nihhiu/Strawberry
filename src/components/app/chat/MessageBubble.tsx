@@ -10,8 +10,9 @@ import {
   type Ref,
 } from "react";
 import { motion, useAnimationControls, type TargetAndTransition } from "motion/react";
-import { Paperclip } from "lucide-react";
+import { Paperclip, Pin } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import { useI18n } from "../../../lib/i18n";
 import type { AttachmentRef, Message } from "../../../lib/providers/types";
 import {
   MOTION,
@@ -72,6 +73,7 @@ export function MessageBubble({
   groupedWithPrev,
   selfLabel,
   editing,
+  pinned = false,
   hits,
   activeOrdinal,
   liveEvent,
@@ -85,6 +87,7 @@ export function MessageBubble({
   groupedWithPrev: boolean;
   selfLabel: string;
   editing: boolean;
+  pinned?: boolean;
   hits?: Array<[number, number]>;
   activeOrdinal?: number;
   liveEvent?: MessageLiveEvent;
@@ -93,6 +96,7 @@ export function MessageBubble({
   onOpenImage: (image: LightboxImage) => void;
   exitMotion?: TargetAndTransition;
 } & ToolbarAnchorProps) {
+  const { t } = useI18n();
   const { ref: forwardedRef, ...anchorRest } = anchorProps;
   const motionKey = messageMotionKey(message);
   const [entrance] = useState<Entrance>(() => resolveEntrance(liveEvent, mountSeq));
@@ -580,6 +584,7 @@ export function MessageBubble({
                 text={message.text}
                 ranges={hits}
                 activeOrdinal={activeOrdinal}
+                clickableLinks
               />
             </motion.span>
           </div>
@@ -644,6 +649,18 @@ export function MessageBubble({
         </span>
       )}
       </div>
+      {pinned && (
+        <span
+          title={t("chat.pinnedMessage")}
+          className={cn(
+            "pointer-events-none absolute -top-1 z-20 inline-flex text-berry drop-shadow-[0_1px_1px_rgba(28,21,24,0.18)]",
+            isOutgoing ? "-right-1" : "-left-1",
+          )}
+        >
+          <Pin className="size-[13px]" strokeWidth={2.3} aria-hidden />
+          <span className="sr-only">{t("chat.pinnedMessage")}</span>
+        </span>
+      )}
     </motion.div>
   );
 }

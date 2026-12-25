@@ -69,7 +69,12 @@ export function useThickCaret() {
 
     let active: Editable | null = null;
     let frame = 0;
+    let followFrame = 0;
+    let lastGeometry = "";
     let restartTimer = 0;
+
+    const geometryOf = (el: Editable, rect = el.getBoundingClientRect()) =>
+      `${rect.left},${rect.top},${rect.width},${rect.height},${el.scrollLeft},${el.scrollTop}`;
 
     const hide = () => {
       bar.dataset.visible = "false";
@@ -89,6 +94,7 @@ export function useThickCaret() {
         hide();
         return;
       }
+      lastGeometry = geometryOf(el, rect);
 
       const isTextarea = el instanceof HTMLTextAreaElement;
       const padL = parseFloat(cs.paddingLeft) || 0;
@@ -145,6 +151,33 @@ export function useThickCaret() {
       if (!frame) frame = window.requestAnimationFrame(paint);
     };
 
+    // Overlays e animações de layout (popovers, altura animada, etc.) movem o
+    // campo sem disparar scroll/resize. Enquanto houver um campo focado,
+    // seguimos a sua posição por frame e só voltamos a medir o caret quando a
+    // geometria muda — mantém a barra colada ao texto em vez de ficar parada.
+    const follow = () => {
+      followFrame = 0;
+      const el = active;
+      if (!el || !el.isConnected || document.activeElement !== el) return;
+      if (geometryOf(el) !== lastGeometry) {
+        if (frame) {
+          window.cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        paint();
+      }
+      followFrame = window.requestAnimationFrame(follow);
+    };
+
+    const startFollowing = () => {
+      if (!followFrame) followFrame = window.requestAnimationFrame(follow);
+    };
+
+    const stopFollowing = () => {
+      if (followFrame) window.cancelAnimationFrame(followFrame);
+      followFrame = 0;
+    };
+
     const restartBlink = () => {
       bar.style.animation = "none";
       void bar.offsetWidth;
@@ -156,12 +189,16 @@ export function useThickCaret() {
     const onFocusIn = (event: FocusEvent) => {
       if (!isEditable(event.target)) return;
       active = event.target;
+      lastGeometry = "";
       schedule();
+      startFollowing();
     };
 
     const onFocusOut = () => {
       active = null;
+      lastGeometry = "";
       hide();
+      stopFollowing();
     };
 
     const onEditableEvent = (event: Event) => {
@@ -185,6 +222,7 @@ export function useThickCaret() {
 
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
+      stopFollowing();
       if (restartTimer) window.clearTimeout(restartTimer);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);

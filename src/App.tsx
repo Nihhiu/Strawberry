@@ -87,8 +87,8 @@ export default function App() {
       <Toaster
         theme={resolved}
         position="bottom-right"
-        offset={{ bottom: 112, right: 28 }}
-        mobileOffset={{ bottom: 184, right: 12, left: 12 }}
+        offset={{ top: 28, bottom: 112, right: 28, left: 28 }}
+        mobileOffset={{ top: 72, bottom: 184, right: 12, left: 12 }}
         toastOptions={{
           style: {
             background: "var(--surface-panel)",

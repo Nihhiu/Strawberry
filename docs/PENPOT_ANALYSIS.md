@@ -91,8 +91,9 @@ os componentes reais ainda têm de ser promovidos no código (e, se desejado, no
 O mockup cobre muito bem o inbox, mas **não desenha** vários controlos essenciais que a
 aplicação real vai precisar. Estes estão marcados como `⬜` em [`COMPONENTS.md`](COMPONENTS.md):
 
-- **Calendário / DatePicker / TimePicker** — só existem ícone de calendário, `Next send card`
-  (“Today, 20:00 · Ana Martins”), `Scheduled strip` e `Edit time`.
+- **Calendário / DatePicker / TimePicker** — o Penpot só tem ícone de calendário, `Next send card`
+  (“Today, 20:00 · Ana Martins”), `Scheduled strip` e `Edit time`; no app existe agora
+  `ui/Calendar` + `SchedulePopover` (agendamento real com texto inteligente e hora).
 - **Select / DropdownMenu** — não há controlo nativo; só o `Panel / Attachment tray` com
   opções empilhadas, que sugere um menu.
 - **Popover** — inferido de painéis ancorados (agendamento, tooltips).

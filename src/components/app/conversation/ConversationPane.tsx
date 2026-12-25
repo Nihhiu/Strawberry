@@ -13,6 +13,7 @@ import { TypingBubble } from "../chat/TypingBubble";
 import { ContactDrawer } from "./ContactDrawer";
 import { ConversationComposer, type ConversationComposerHandle } from "./ConversationComposer";
 import { ConversationHeader } from "./ConversationHeader";
+import { ConversationPinsDock, useConversationPins } from "./ConversationPins";
 import { ConversationSearchDock, useConversationSearch } from "./ConversationSearch";
 import { ImageLightbox } from "./ImageLightbox";
 
@@ -205,6 +206,7 @@ export function ConversationPane({
     return () => window.clearTimeout(timer);
   }, [typing, reduceMotion]);
 
+  const pinsRef = useRef<{ closePins: (restoreFocus?: boolean) => void } | null>(null);
   const canSearchExtension = extensionCaps?.includes("search") ?? false;
   const search = useConversationSearch({
     messages,
@@ -212,8 +214,22 @@ export function ConversationPane({
     canSearchExtension,
     scrollRef,
     reduceMotion: Boolean(reduceMotion),
-    onBeforeOpen: () => setContactOpen(false),
+    onBeforeOpen: () => {
+      setContactOpen(false);
+      pinsRef.current?.closePins(false);
+    },
   });
+  const pins = useConversationPins({
+    messages,
+    conversationId,
+    scrollRef,
+    reduceMotion: Boolean(reduceMotion),
+    onBeforeOpen: () => {
+      setContactOpen(false);
+      search.closeSearch(false);
+    },
+  });
+  pinsRef.current = { closePins: pins.closePins };
 
   const replyTarget = messages.find((m) => m.id === replyToId) ?? null;
   const editingTarget = messages.find((m) => m.id === editingId) ?? null;
@@ -325,9 +341,14 @@ export function ConversationPane({
         columnClass={columnClass}
         searchOpen={search.open}
         onToggleSearch={() => (search.open ? search.closeSearch() : search.openSearch())}
+        pinsOpen={pins.open}
+        onTogglePins={() => (pins.open ? pins.closePins() : pins.openPins())}
         contactOpen={contactOpen}
         onToggleContact={() => {
-          if (!contactOpen) search.closeSearch(false);
+          if (!contactOpen) {
+            search.closeSearch(false);
+            pins.closePins(false);
+          }
           setContactOpen((v) => !v);
         }}
         onOpenMobile={onOpenMobile}
@@ -340,6 +361,19 @@ export function ConversationPane({
         search={search}
         conversation={conversation}
         selfLabel={selfLabel}
+        columnClass={columnClass}
+        reduceMotion={Boolean(reduceMotion)}
+      />
+
+      <ConversationPinsDock
+        pins={pins.pins}
+        highlightedMessageId={pins.highlightedMessageId}
+        open={pins.open}
+        onJump={pins.jumpToPin}
+        onUnpin={pins.unpin}
+        onClose={() => pins.closePins()}
+        selfLabel={selfLabel}
+        platformName={conversation.platformName}
         columnClass={columnClass}
         reduceMotion={Boolean(reduceMotion)}
       />
@@ -438,12 +472,17 @@ export function ConversationPane({
                       mountSeq={mountSeqRef.current}
                       editing={editingId === message.id}
                       replyActive={replyToId === message.id}
-                      highlighted={search.highlightedMessageId === message.id}
+                      highlighted={
+                        search.highlightedMessageId === message.id ||
+                        pins.highlightedMessageId === message.id
+                      }
+                      pinned={pins.pinnedSet.has(message.id)}
                       hits={search.hitsByMessage.get(message.id)}
                       activeOrdinal={search.activeOrdinalByMessage.get(message.id)}
                       reduceMotion={Boolean(reduceMotion)}
                       onReact={(m) => reactToMessage(conversation.id, m.id, "❤️")}
                       onReply={(m) => startReply(m.id)}
+                      onTogglePin={(m) => pins.togglePin(m.id)}
                       onEdit={(m) => startEdit(m.id, m.text)}
                       onDeleteLocal={(m) => deleteMessage(conversation.id, m.id)}
                       onDeleteRemote={(m) => void deleteMessageRemote(conversation.id, m.id)}
@@ -529,6 +568,9 @@ export function ConversationPane({
         reduceMotion={Boolean(reduceMotion)}
         onClearContext={clearContext}
         onReplyConsumed={() => setReplyToId(null)}
+        onRestoreReply={(messageId) => {
+          if (messages.some((m) => m.id === messageId)) setReplyToId(messageId);
+        }}
         onEditSaved={handleEditSaved}
       />
 

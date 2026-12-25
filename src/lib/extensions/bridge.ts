@@ -52,6 +52,7 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *   POST /messages/delete { conversationId, messageId }  (v1.2, opcional; 501 sem handler)
  *   GET  /conversations/:id/messages/search?q=…         (v1.3, opcional; 501 sem handler)
  *   POST /messages/react { messageId, reaction }
+ *   POST /messages/typing { conversationId, typing }  (opcional; 501 sem handler)
  *   GET  /events  (SSE: ProviderEvent em JSON, campo `data`)
  *
  * Bridge v1.1 (extensões com sessão pessoal, opcionais):
@@ -259,6 +260,14 @@ export class BridgeAdapter implements ProviderAdapter {
   async reactToMessage(messageId: string, reaction: string): Promise<void> {
     if (this.stdio) return this.rpc("react", { messageId, reaction });
     await this.post("/messages/react", { messageId, reaction });
+  }
+
+  /** Typing de saída (opcional): rejeita com 501/404 em bridges sem handler —
+   *  quem chama (store) engole a falha, é fire-and-forget. */
+  async setTyping(conversationId: string, typing: boolean): Promise<void> {
+    const externalId = this.externalId(conversationId);
+    if (this.stdio) return this.rpc("typing", { conversationId: externalId, typing });
+    await this.post("/messages/typing", { conversationId: externalId, typing });
   }
 
   /**

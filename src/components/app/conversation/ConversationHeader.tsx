@@ -1,4 +1,4 @@
-import { Menu, PanelLeftOpen, Phone, Settings, Info, Search, Video } from "lucide-react";
+import { Menu, PanelLeftOpen, Phone, Pin, Settings, Info, Search, Video } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
@@ -16,6 +16,8 @@ interface ConversationHeaderProps {
   columnClass: string;
   searchOpen: boolean;
   onToggleSearch: () => void;
+  pinsOpen: boolean;
+  onTogglePins: () => void;
   contactOpen: boolean;
   onToggleContact: () => void;
   onOpenMobile?: () => void;
@@ -32,6 +34,8 @@ export function ConversationHeader({
   columnClass,
   searchOpen,
   onToggleSearch,
+  pinsOpen,
+  onTogglePins,
   contactOpen,
   onToggleContact,
   onOpenMobile,
@@ -46,7 +50,7 @@ export function ConversationHeader({
 
   return (
     <header className="glass app-header-glass absolute inset-x-0 top-0 z-20 flex h-[72px] items-center md:h-[88px]">
-      <div className={cn(columnClass, "flex h-full items-center gap-2.5 sm:gap-3")}>
+      <div className={cn(columnClass, "flex h-full items-center gap-2 sm:gap-3")}>
         {onOpenMobile && (
           <IconButton
             variant="panel"
@@ -83,7 +87,7 @@ export function ConversationHeader({
           <div className="truncate text-[17px] font-semibold leading-[1.25] tracking-[-0.01em] text-ink sm:text-[18px]">
             {conversation.title}
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-[12.5px] leading-none">
+          <div className="mt-1 flex items-center gap-1 text-[12.5px] leading-none sm:gap-1.5">
             <span
               aria-hidden
               className="size-1.5 shrink-0 rounded-full"
@@ -105,9 +109,10 @@ export function ConversationHeader({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {/* Mobile: a sidebar está fechada, por isso o header dá acesso
-              direto às definições (mesmo [data-settings-trigger] da sidebar
-              para a restauração de foco no fecho do diálogo). */}
+          {/* Em ecrãs < sm as definições vivem no cartão de conta do drawer
+              de conversas: esconder o atalho aqui liberta largura para o
+              título da conversa (375px). Entre sm e md fica o atalho direto
+              (mesmo [data-settings-trigger] da sidebar para o foco no fecho). */}
           <IconButton
             variant="panel"
             size="action"
@@ -115,7 +120,7 @@ export function ConversationHeader({
             aria-label={t("sidebar.settings")}
             tooltip={t("sidebar.settings")}
             onClick={() => (onOpenSettings ? onOpenSettings() : setExtensionsOpen(true))}
-            className="md:hidden"
+            className="hidden sm:inline-flex md:hidden"
           >
             <Settings />
           </IconButton>
@@ -174,9 +179,22 @@ export function ConversationHeader({
             aria-controls="conversation-search"
             aria-keyshortcuts={SEARCH_SHORTCUT}
             onClick={onToggleSearch}
-            className={cn(searchOpen && "border-berry/30 bg-berry/[0.06] text-berry")}
+            className={cn(searchOpen && "border-berry/30 text-berry")}
           >
             <Search />
+          </IconButton>
+          <IconButton
+            variant="panel"
+            size="action"
+            data-pins-trigger
+            aria-label={t("chat.pinnedMessages")}
+            tooltip={t("chat.pinnedMessages")}
+            aria-expanded={pinsOpen}
+            aria-controls="conversation-pins"
+            onClick={onTogglePins}
+            className={cn(pinsOpen && "border-berry/30 text-berry")}
+          >
+            <Pin />
           </IconButton>
           <IconButton
             variant="panel"
@@ -185,7 +203,7 @@ export function ConversationHeader({
             tooltip={t("chat.contactInfo")}
             aria-pressed={contactOpen}
             onClick={onToggleContact}
-            className={cn(contactOpen && "border-berry/30 bg-berry/[0.06] text-berry")}
+            className={cn(contactOpen && "border-berry/30 text-berry")}
           >
             <Info />
           </IconButton>

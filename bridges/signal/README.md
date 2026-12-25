@@ -59,6 +59,20 @@ several linked on this machine. Without it, the bridge uses the first one.
   for good, remove "Strawberry" in **Settings → Linked devices** on the
   phone (and, if you want, delete signal-cli's data folder).
 
+## Typing indicators (both ways)
+
+- **Incoming:** `typingMessage` envelopes (`START_TYPING`/`STOP_TYPING`)
+  are broadcast as SSE `typing` events — the app shows "a escrever…".
+  DM senders known only by UUID are canonicalized to their number via the
+  contact aliases, so the indicator lands on the open conversation.
+- **Outgoing:** typing in the app calls signal-cli's `sendTyping` RPC
+  (`{recipient:[id]}` for DMs, `{groupId:id}` for groups, `{stop:true}` to
+  stop — param names verified against the 0.14.11 jar). Signal indicators
+  expire after 15s, so the app refreshes while you type and sends STOP on
+  send/blur/idle. Note: some signal-cli versions have had upstream bugs
+  where `sendTyping` reported success without the indicator reaching the
+  other client — verify on a real device if it seems silent.
+
 ## Honest limits
 
 - **Images** (`media` capability): sending attaches the bytes as a data URI to

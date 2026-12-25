@@ -3,7 +3,7 @@
 // Cada bridge real (Telegram, Matrix, Email) é um servidor HTTP local
 // que implementa exatamente os mesmos endpoints da bridge de exemplo
 // (samples/echo-bridge): /health, /capabilities, /conversations,
-// /conversations/:id/messages, /messages/send|edit|react|hide|delete e /events (SSE).
+// /conversations/:id/messages, /messages/send|edit|react|hide|delete|typing e /events (SSE).
 // A lógica de cada plataforma vive no seu server.mjs; este módulo trata
 // de CORS, JSON, SSE e erros.
 //
@@ -67,6 +67,9 @@ export class BridgeError extends Error {
  *    devolve { messages: Message[], total?: number } do histórico do provider.
  *    Sem handler → 501 (a app degrada para pesquisa local honesta).
  *  - react(body): Promise<void>
+ *  - typing(body: {conversationId, typing}) (opcional): avisa o provider de
+ *    que o utilizador está (ou deixou de estar) a escrever nesta app.
+ *    Sem handler → 501 (a app trata como fire-and-forget e ignora).
  *  - getMedia(id, req) (opcional): { buffer|dataBase64, contentType } | null
  *    → servido em GET /media/:id (a app resolve `attachments[].url` =
  *    "/media/<id>" contra a origem da bridge). null/ausente = 404 JSON.
@@ -127,6 +130,10 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
         return { ok: true };
       case "react":
         await handlers.react(params);
+        return { ok: true };
+      case "typing":
+        if (!handlers.typing) throw new BridgeError("typing não implementado nesta bridge", 501);
+        await handlers.typing(params);
         return { ok: true };
       case "delete":
         if (!handlers.delete) throw new BridgeError("delete não implementado nesta bridge", 501);
@@ -272,6 +279,13 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
       }
       if (path === "/messages/react" && req.method === "POST") {
         await handlers.react(await readJson(req));
+        return sendJson(res, 200, { ok: true });
+      }
+      if (path === "/messages/typing" && req.method === "POST") {
+        // Opcional: indicador de escrita de saída. Sem handler → 501 (a app
+        // chama fire-and-forget e ignora a falha).
+        if (!handlers.typing) return sendJson(res, 501, { error: "typing não implementado nesta bridge" });
+        await handlers.typing(await readJson(req));
         return sendJson(res, 200, { ok: true });
       }
       if (path === "/messages/delete" && req.method === "POST") {

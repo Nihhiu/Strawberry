@@ -21,6 +21,8 @@ export type ToolbarAction = {
   onSelect?: () => void;
   active?: boolean;
   disabled?: boolean;
+  /** Mantém o toolbar aberto depois de selecionar a ação (ex.: fixar/desafixar). */
+  keepOpen?: boolean;
   tone?: "default" | "danger";
   /** First click arms the action (confirm copy + colour), second click runs onSelect. */
   confirm?: { label: string; durationMs?: number };
@@ -259,7 +261,7 @@ export function MessageToolbar({
     action.onSelect?.();
     // If an action deliberately moved focus (e.g. Reply → composer), keep it.
     if (document.activeElement !== focusBefore) restoreFocusRef.current = false;
-    hide();
+    if (!action.keepOpen) hide();
   };
 
   const armAction = (action: ToolbarAction) => {

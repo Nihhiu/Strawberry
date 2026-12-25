@@ -10,6 +10,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, ArrowUp, Info, Loader2, Search, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import type { Conversation, Message } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { IconButton } from "../../ui/Button";
@@ -179,8 +180,7 @@ export function useConversationSearch({
     window.clearTimeout(highlightTimerRef.current);
     setHighlightedMessageId(id);
     window.requestAnimationFrame(() => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
-      el?.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+      scrollMessageToCenter(scrollRef.current, id, reduceMotion ? "auto" : "smooth");
     });
     highlightTimerRef.current = window.setTimeout(() => setHighlightedMessageId(null), 1800);
   }

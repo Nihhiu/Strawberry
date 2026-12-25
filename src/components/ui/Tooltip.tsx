@@ -18,9 +18,12 @@ export type TooltipProps = {
 };
 
 /**
- * Penpot "Tooltip / Reply": warm cream pill, deep ink Geist 600, 24px tall,
+ * Penpot "Tooltip / Reply": pill nos tokens do tema (panel/ink), 24px tall,
  * 7px radius, no arrow. Uses Radix for collision handling + portal layering.
  * Requires a <TooltipProvider> ancestor (mounted once in App).
+ * Layering: portaled at `z-[100]`, above popovers (85), lightbox (90/91) and
+ * dropdown/spellcheck menus (95), so a trigger tooltip stays readable while
+ * its menu is open (e.g. the attachment tray); toasts keep their own layer.
  */
 export function Tooltip({
   content,
@@ -41,7 +44,7 @@ export function Tooltip({
           sideOffset={sideOffset}
           collisionPadding={8}
           className={cn(
-            "z-[90] inline-flex h-6 select-none items-center whitespace-nowrap rounded-[7px] bg-[#fbf7f4] px-2 font-sans text-[10.5px] font-semibold leading-none tracking-[0.005em] text-[#1c1518] shadow-[0_6px_18px_rgba(7,4,6,0.28)] outline-none",
+            "z-[100] inline-flex h-6 select-none items-center whitespace-nowrap rounded-[7px] bg-panel px-2 font-sans text-[10.5px] font-semibold leading-none tracking-[0.005em] text-ink shadow-float outline-none",
             "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=instant-open]:animate-in data-[state=instant-open]:fade-in-0",
             className,
           )}

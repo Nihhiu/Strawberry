@@ -1,0 +1,74 @@
+import { useState } from "react";
+import { Image as ImageIcon } from "lucide-react";
+import { cn } from "../../../lib/cn";
+import { useI18n } from "../../../lib/i18n";
+
+/**
+ * Miniatura do anexo pendente. O original fica por baixo e o resultado da
+ * compressão entra por cima em fade quando carrega — trocar o `src` no mesmo
+ * <img> fazia a miniatura piscar em branco durante alguns frames.
+ */
+export function PendingAttachmentThumbnail({
+  previewUrl,
+  originalPreviewUrl,
+  name,
+  onOpen,
+}: {
+  previewUrl?: string;
+  originalPreviewUrl?: string;
+  name: string;
+  onOpen: () => void;
+}) {
+  const { t } = useI18n();
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+
+  if (!previewUrl) {
+    return (
+      <span
+        className="flex size-14 shrink-0 items-center justify-center rounded-[10px] bg-panel"
+        aria-hidden
+      >
+        <ImageIcon className="size-4 text-ink-muted" />
+      </span>
+    );
+  }
+
+  const baseUrl = originalPreviewUrl ?? previewUrl;
+  const overlayUrl = previewUrl !== baseUrl ? previewUrl : undefined;
+  const overlayLoaded = overlayUrl !== undefined && loadedUrl === overlayUrl;
+
+  return (
+    <button
+      type="button"
+      aria-label={t("chat.openImageAria", { name })}
+      className="focus-aura group relative size-14 shrink-0 cursor-zoom-in overflow-hidden rounded-[10px] bg-panel outline-none"
+      onClick={onOpen}
+    >
+      <img
+        key={baseUrl}
+        src={baseUrl}
+        alt=""
+        draggable={false}
+        className="absolute inset-0 size-full object-cover"
+      />
+      {overlayUrl && (
+        <img
+          key={overlayUrl}
+          src={overlayUrl}
+          alt=""
+          draggable={false}
+          ref={(node) => {
+            if (node?.complete && node.naturalWidth > 0) {
+              setLoadedUrl((prev) => (prev === overlayUrl ? prev : overlayUrl));
+            }
+          }}
+          onLoad={() => setLoadedUrl(overlayUrl)}
+          className={cn(
+            "absolute inset-0 size-full object-cover transition-opacity duration-200 ease-out motion-reduce:transition-none",
+            overlayLoaded ? "opacity-100" : "opacity-0",
+          )}
+        />
+      )}
+    </button>
+  );
+}

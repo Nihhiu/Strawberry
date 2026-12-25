@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from "motion/react";
-import { Copy, MoveRight, Pencil, Reply, SmilePlus, Trash2, X } from "lucide-react";
+import { Copy, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
@@ -123,11 +123,13 @@ export interface MessageRowProps {
   editing: boolean;
   replyActive: boolean;
   highlighted: boolean;
+  pinned: boolean;
   hits?: Array<[number, number]>;
   activeOrdinal?: number;
   reduceMotion: boolean;
   onReact: (message: Message) => void;
   onReply: (message: Message) => void;
+  onTogglePin: (message: Message) => void;
   onEdit: (message: Message) => void;
   onDeleteLocal: (message: Message) => void;
   onDeleteRemote: (message: Message) => void;
@@ -149,11 +151,13 @@ export function MessageRow({
   editing,
   replyActive,
   highlighted,
+  pinned,
   hits,
   activeOrdinal,
   reduceMotion,
   onReact,
   onReply,
+  onTogglePin,
   onEdit,
   onDeleteLocal,
   onDeleteRemote,
@@ -277,6 +281,14 @@ export function MessageRow({
           ]
         : []),
       {
+        id: "pin",
+        label: pinned ? t("chat.unpinMessage") : t("chat.pinMessage"),
+        icon: pinned ? PinOff : Pin,
+        active: pinned,
+        keepOpen: true,
+        onSelect: () => onTogglePin(message),
+      },
+      {
         id: "copy",
         label: t("chat.copyText"),
         icon: Copy,
@@ -338,6 +350,8 @@ export function MessageRow({
     onEdit,
     onReact,
     onReply,
+    onTogglePin,
+    pinned,
     replyActive,
     t,
   ]);
@@ -442,6 +456,7 @@ export function MessageRow({
                   groupedWithPrev={groupedWithPrev}
                   selfLabel={selfLabel}
                   editing={editing}
+                  pinned={pinned}
                   hits={hits}
                   activeOrdinal={activeOrdinal}
                   liveEvent={liveEvent}
