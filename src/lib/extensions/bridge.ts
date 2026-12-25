@@ -53,6 +53,7 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *   GET  /conversations/:id/messages/search?q=…         (v1.3, opcional; 501 sem handler)
  *   POST /messages/react { messageId, reaction }
  *   POST /messages/typing { conversationId, typing }  (opcional; 501 sem handler)
+ *   POST /messages/read { conversationId, messageIds }  (v1.4, opcional; 501 sem handler)
  *   GET  /events  (SSE: ProviderEvent em JSON, campo `data`)
  *
  * Bridge v1.1 (extensões com sessão pessoal, opcionais):
@@ -77,21 +78,26 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
 export class BridgeAdapter implements ProviderAdapter {
   readonly capabilities: ProviderAdapter["capabilities"];
   private source: EventSource | null = null;
+  /** `runtimeId` é o id da CONTA (processo stdio, evento Tauri, prefixo das
+   *  conversas); `providerId` é o id da extensão (providerId das conversas). */
+  private readonly runtimeId: string;
 
   constructor(
+    runtimeId: string,
     readonly providerId: string,
     private baseUrl: string,
     capabilities: ProviderAdapter["capabilities"],
     private readonly stdio = false,
     private readonly token?: string,
   ) {
+    this.runtimeId = runtimeId;
     this.capabilities = capabilities;
     this.baseUrl = baseUrl.replace(/\/$/, "");
   }
 
   private async rpc<T>(method: string, params?: unknown): Promise<T> {
     const mod = await import("@tauri-apps/api/core");
-    return mod.invoke<T>("bridge_rpc", { id: this.providerId, method, params: params ?? null });
+    return mod.invoke<T>("bridge_rpc", { id: this.runtimeId, method, params: params ?? null });
   }
 
   private externalId(conversationId: string): string {
@@ -177,14 +183,25 @@ export class BridgeAdapter implements ProviderAdapter {
       ? await this.rpc<Conversation[]>("conversations", {})
       : await this.get<Conversation[]>("/conversations");
     return Promise.all(
-      list.map(async (c) => ({
-        ...c,
-        providerId: this.providerId,
-        capabilities: this.capabilities,
-        // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
-        // o avatar em data URL (falha → undefined, a UI usa as iniciais).
-        avatarUrl: this.stdio ? await this.resolveMediaUrl(c.avatarUrl) : absolutizeUrl(this.baseUrl, c.avatarUrl),
-      })),
+      list.map(async (c) => {
+        // A bridge devolve ids prefixados com o id da extensão; na app a
+        // conversa pertence à CONTA (runtimeId) mas mantém providerId da
+        // extensão para capabilities/filtros/ícones.
+        const raw = c.id ?? "";
+        const colon = raw.indexOf(":");
+        const external = colon >= 0 ? raw.slice(colon + 1) : raw;
+        return {
+          ...c,
+          id: `${this.runtimeId}:${external}`,
+          externalId: c.externalId || external,
+          accountId: this.runtimeId,
+          providerId: this.providerId,
+          capabilities: this.capabilities,
+          // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
+          // o avatar em data URL (falha → undefined, a UI usa as iniciais).
+          avatarUrl: this.stdio ? await this.resolveMediaUrl(c.avatarUrl) : absolutizeUrl(this.baseUrl, c.avatarUrl),
+        };
+      }),
     );
   }
 
@@ -270,6 +287,16 @@ export class BridgeAdapter implements ProviderAdapter {
     await this.post("/messages/typing", { conversationId: externalId, typing });
   }
 
+  /** Confirmação de leitura de saída (Bridge v1.4, opcional): rejeita com
+   *  501/404 em bridges sem handler — quem chama (store) engole a falha, é
+   *  fire-and-forget. Só é chamado com a capability `readReceipts` e a
+   *  definição ligada; `messageIds` são só os ids recém-lidos localmente. */
+  async markConversationRead(conversationId: string, messageIds: string[]): Promise<void> {
+    const externalId = this.externalId(conversationId);
+    if (this.stdio) return this.rpc("read", { conversationId: externalId, messageIds });
+    await this.post("/messages/read", { conversationId: externalId, messageIds });
+  }
+
   /**
    * Pede à bridge para ocultar uma mensagem localmente (persistido do lado
    * dela), para o próximo sync não a ressuscitar. Opcional no protocolo:
@@ -332,7 +359,7 @@ export class BridgeAdapter implements ProviderAdapter {
       let cancelled = false;
       void import("@tauri-apps/api/event")
         .then(({ listen }) =>
-          listen<ProviderEvent>(bridgeEventName(this.providerId), (e) => {
+          listen<ProviderEvent>(bridgeEventName(this.runtimeId), (e) => {
             const event = e.payload;
             if (event.type === "message.created" || event.type === "message.updated") {
               void this.resolveMediaUrls([event.message]).then(([message]) =>
@@ -398,11 +425,12 @@ export class BridgeAdapter implements ProviderAdapter {
 /** Factory com transporte à escolha: stdio (desktop gerido) ou HTTP (externo/browser).
  *  `token` (M3a) só se aplica ao HTTP de bridges remotas com STRAWBERRY_BRIDGE_TOKEN. */
 export function createBridgeAdapter(
+  runtimeId: string,
   providerId: string,
   endpoint: string,
   capabilities: ProviderAdapter["capabilities"],
   stdio = false,
   token?: string,
 ): BridgeAdapter {
-  return new BridgeAdapter(providerId, endpoint, capabilities, stdio, token);
+  return new BridgeAdapter(runtimeId, providerId, endpoint, capabilities, stdio, token);
 }

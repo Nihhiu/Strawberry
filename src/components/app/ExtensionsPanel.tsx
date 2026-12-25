@@ -5,7 +5,6 @@ import {
   Bell,
   Check,
   ChevronDown,
-  Play,
   Plus,
   Puzzle,
   RotateCcw,
@@ -13,7 +12,6 @@ import {
   Sparkles,
   SunMoon,
   Trash2,
-  Upload,
   User,
   X,
 } from "lucide-react";
@@ -22,45 +20,33 @@ import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import {
   BUILTIN_MANIFESTS,
-  builtinInstalled,
+  DEFAULT_EXTENSION_ENDPOINT,
   validateManifest,
   type InstalledExtension,
 } from "../../lib/extensions/manifest";
 import { useProfileStore } from "../../lib/profile";
 import { useAppStore } from "../../lib/store";
 import {
-  CUSTOM_SOUNDS,
-  CUSTOM_SOUND_NAMES,
   getOsPermissionStatus,
   isNotificationToastTarget,
-  previewCustomSound,
   requestOsPermission,
   supportsOsNotifications,
   testNotification,
   useNotificationsStore,
-  type NotificationSound,
 } from "../../lib/notifications";
-import { ExtensionLogin } from "../preferences/AccountConnectCard";
-import { RemoteBridgePairing } from "./RemoteBridgePairing";
-import { ExtensionCatalog } from "./ExtensionCatalog";
+import { AccountsTab } from "./AccountsTab";
+import { AddExtensionDialog } from "./AddExtensionDialog";
+import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { GlassPicker } from "../preferences/GlassPicker";
 import { ImageCompressionSettings } from "../preferences/ImageCompressionSettings";
+import { ReadReceiptsSettings } from "../preferences/ReadReceiptsSettings";
 import { SendDelaySettings } from "../preferences/SendDelaySettings";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
+import { NotificationSoundControls } from "../preferences/NotificationSoundControls";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
-import { Badge } from "../ui/Badge";
-import { Button, IconButton } from "../ui/Button";
-import {
-  Dropdown,
-  DropdownContent,
-  DropdownLabel,
-  DropdownRadioGroup,
-  DropdownRadioItem,
-  DropdownSeparator,
-  DropdownTrigger,
-} from "../ui/Dropdown";
+import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
@@ -175,7 +161,7 @@ function AppearanceTab() {
   );
 }
 
-/** Linha compacta de extensão: switch = ativar/desativar, detalhes sob demanda. */
+/** Linha compacta de extensão: ícone, nome, versão, nº de contas e menu mínimo. */
 function ExtensionRow({
   ext,
   onRequestRemove,
@@ -184,22 +170,10 @@ function ExtensionRow({
   onRequestRemove: (ext: InstalledExtension, trigger: HTMLElement) => void;
 }) {
   const { t } = useI18n();
-  const setExtensionEnabled = useAppStore((s) => s.setExtensionEnabled);
-  const setExtensionEndpoint = useAppStore((s) => s.setExtensionEndpoint);
-  const connecting = useAppStore((s) => Boolean(s.connectingByExtension[ext.manifest.id]));
-  const [expanded, setExpanded] = useState(() => Boolean(ext.error));
-
-  useEffect(() => {
-    if (ext.error) setExpanded(true);
-  }, [ext.error]);
-
-  const statusColor = ext.error
-    ? "bg-error"
-    : connecting
-      ? "bg-warning"
-      : ext.connected
-        ? "bg-success"
-        : "bg-ink-muted/40";
+  const accountCount = useAppStore(
+    (s) => s.accounts.filter((a) => a.extensionId === ext.manifest.id).length,
+  );
+  const [expanded, setExpanded] = useState(false);
 
   return (
     <article
@@ -207,44 +181,22 @@ function ExtensionRow({
       className="scroll-mt-4 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card transition-colors"
     >
       <div className="flex min-h-14 items-center gap-2.5 px-3">
-        <span
-          aria-hidden
-          className="size-2.5 shrink-0 rounded-full"
-          style={{ background: ext.manifest.platform.color }}
-        />
+        <ExtensionIcon manifest={ext.manifest} size={32} rounded="soft" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12.5px] font-semibold text-ink">
-            {ext.manifest.name}
-            <span className="ml-1.5 font-normal text-ink-muted">
-              {ext.manifest.platform.name} · v{ext.manifest.version}
-            </span>
+            {ext.manifest.platform.name}
           </p>
+          <p className="font-mono text-[10px] text-ink-muted">v{ext.manifest.version}</p>
         </div>
-        {connecting && (
-          <span className="hidden shrink-0 font-mono text-[9px] text-ink-muted sm:inline">
-            {t("ext.connecting")}
+        {accountCount > 0 && (
+          <span className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-muted">
+            {accountCount}
           </span>
         )}
-        {ext.error && !expanded && (
-          <span className="max-w-24 shrink-0 truncate font-mono text-[9px] text-error">
-            {t("ext.error")}
-          </span>
-        )}
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", statusColor)}
-          title={ext.connected ? t("ext.connected") : t("ext.disconnected")}
-        />
-        <Switch
-          checked={ext.enabled}
-          disabled={connecting}
-          onCheckedChange={(v) => setExtensionEnabled(ext.manifest.id, v)}
-          aria-label={t("ext.enableAria", { name: ext.manifest.name })}
-        />
         <button
           type="button"
           aria-expanded={expanded}
-          aria-label={t("settings.detailsAria", { name: ext.manifest.name })}
+          aria-label={t("settings.detailsAria", { name: ext.manifest.platform.name })}
           title={t("settings.details")}
           className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
           onClick={() => setExpanded((v) => !v)}
@@ -256,7 +208,7 @@ function ExtensionRow({
         </button>
         <button
           type="button"
-          aria-label={t("ext.removeAria", { name: ext.manifest.name })}
+          aria-label={t("ext.removeAria", { name: ext.manifest.platform.name })}
           title={t("settings.removeButton")}
           className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-error transition-colors hover:bg-error-bg"
           onClick={(event) => onRequestRemove(ext, event.currentTarget)}
@@ -266,50 +218,15 @@ function ExtensionRow({
       </div>
 
       {expanded && (
-        <div className="space-y-2.5 border-t border-line-soft px-3 py-3">
-          <Input
-            key={ext.endpoint}
-            defaultValue={ext.endpoint}
-            inputSize="sm"
-            aria-label={t("ext.endpointAria", { name: ext.manifest.name })}
-            className="font-mono text-[11px]"
-            onBlur={(e) => {
-              if (e.currentTarget.value.trim() !== ext.endpoint) {
-                setExtensionEndpoint(ext.manifest.id, e.currentTarget.value);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
-          <RemoteBridgePairing ext={ext} />
+        <div className="space-y-2 border-t border-line-soft px-3 py-3">
           {ext.manifest.description && (
             <p className="text-[11.5px] leading-relaxed text-ink-secondary">
               {ext.manifest.description}
             </p>
           )}
-          {ext.manifest.capabilities.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {ext.manifest.capabilities.slice(0, 5).map((c, capIndex) => (
-                <Badge key={`${c}-${capIndex}`} variant="soft" className="h-5 px-2 text-[8.5px]">
-                  {c}
-                </Badge>
-              ))}
-              {ext.manifest.capabilities.length > 5 && (
-                <Badge variant="soft" className="h-5 px-2 text-[8.5px]">
-                  +{ext.manifest.capabilities.length - 5}
-                </Badge>
-              )}
-            </div>
-          )}
           {ext.manifest.permissions.length > 0 && (
             <p className="text-[10.5px] leading-relaxed text-warning">
               {t("settings.permissions", { list: ext.manifest.permissions.join(" · ") })}
-            </p>
-          )}
-          {ext.error && (
-            <p className="rounded-[10px] bg-error-bg px-2.5 py-2 text-[11px] leading-relaxed text-error">
-              {ext.error}
             </p>
           )}
         </div>
@@ -318,110 +235,6 @@ function ExtensionRow({
   );
 }
 
-/** Contas: apenas iniciar / terminar sessão nas extensões com login. */
-function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void }) {
-  const { t } = useI18n();
-  const extensions = useAppStore((s) => s.extensions);
-  const authByExtension = useAppStore((s) => s.authByExtension);
-  const connectingByExtension = useAppStore((s) => s.connectingByExtension);
-  const connectExtension = useAppStore((s) => s.connectExtension);
-  const logoutExtension = useAppStore((s) => s.logoutExtension);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const connectable = extensions.filter(
-    (ext) => ext.manifest.auth.type === "qr" || ext.manifest.auth.type === "cookies",
-  );
-
-  return (
-    <div data-setting-id="setting-accounts" className="space-y-4 scroll-mt-4">
-      <TabHeader>{t("settings.tabAccounts")}</TabHeader>
-      {connectable.length === 0 ? (
-        <div className="rounded-[14px] border border-dashed border-line bg-inset/40 p-5 text-center">
-          <p className="text-[12px] text-ink-muted">{t("settings.accountsEmpty")}</p>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="mt-3 gap-1.5"
-            onClick={onGoToExtensions}
-          >
-            <Puzzle className="size-3.5" aria-hidden />
-            {t("settings.accountsEmptyAction")}
-          </Button>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {connectable.map((ext) => {
-            const auth = authByExtension[ext.manifest.id];
-            const loggedIn = auth?.state === "logged_in";
-            const connecting = Boolean(connectingByExtension[ext.manifest.id]);
-            const expanded = expandedId === ext.manifest.id && !loggedIn;
-            return (
-              <article
-                key={ext.manifest.id}
-                data-setting-id={`setting-account-${ext.manifest.id}`}
-                className="scroll-mt-4 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card transition-colors"
-              >
-                <div className="flex min-h-14 items-center gap-2.5 px-3">
-                  <span
-                    aria-hidden
-                    className="size-2.5 shrink-0 rounded-full"
-                    style={{ background: ext.manifest.platform.color }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[12.5px] font-semibold text-ink">
-                      {ext.manifest.platform.name}
-                    </p>
-                    <p className="truncate text-[10.5px] text-ink-muted">{ext.manifest.name}</p>
-                  </div>
-                  {!loggedIn && auth && (
-                    <span className="hidden shrink-0 font-mono text-[9px] text-ink-muted sm:inline">
-                      {t(`ext.${auth.state}`)}
-                    </span>
-                  )}
-                  <Button
-                    size="sm"
-                    variant={loggedIn ? "ghost" : "secondary"}
-                    className={cn(
-                      "h-8 shrink-0 px-2.5 text-[11.5px]",
-                      loggedIn && "text-ink-muted hover:text-error",
-                    )}
-                    disabled={connecting}
-                    onClick={() => {
-                      if (loggedIn) {
-                        void logoutExtension(ext.manifest.id).then(() => toast(t("ext.logoutToast")));
-                      } else {
-                        setExpandedId(ext.manifest.id);
-                        void connectExtension(ext.manifest.id);
-                      }
-                    }}
-                  >
-                    {loggedIn
-                      ? t("ext.signOut")
-                      : connecting
-                        ? t("ext.connecting")
-                        : t("ext.signIn")}
-                  </Button>
-                </div>
-                {expanded && (
-                  <div className="border-t border-line-soft px-3 pb-3">
-                    <ExtensionLogin ext={ext} />
-                  </div>
-                )}
-                {ext.error && !loggedIn && (
-                  <p
-                    title={ext.error}
-                    className="truncate border-t border-line-soft bg-error-bg px-3 py-2 font-mono text-[10px] text-error"
-                  >
-                    {ext.error}
-                  </p>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** Notificações: lista única e convencional (mensagens, SO, pré-visualização, som). */
 function NotificationsTab() {
@@ -432,8 +245,6 @@ function NotificationsTab() {
   const setOsEnabled = useNotificationsStore((s) => s.setOsEnabled);
   const showPreview = useNotificationsStore((s) => s.showPreview);
   const setShowPreview = useNotificationsStore((s) => s.setShowPreview);
-  const sound = useNotificationsStore((s) => s.sound);
-  const setSound = useNotificationsStore((s) => s.setSound);
   const osSupported = supportsOsNotifications();
   const [osDenied, setOsDenied] = useState(false);
 
@@ -446,14 +257,6 @@ function NotificationsTab() {
       active = false;
     };
   }, [osSupported, osEnabled]);
-
-  const customN = sound.startsWith("strawberry-") ? Number(sound.slice(-1)) : null;
-  const soundLabel =
-    customN !== null
-      ? CUSTOM_SOUND_NAMES[customN]
-      : sound === "none"
-        ? t("settings.notifSoundNone")
-        : t("settings.notifSoundSystem");
 
   return (
     <section data-setting-id="setting-notifications" className="scroll-mt-4">
@@ -523,41 +326,7 @@ function NotificationsTab() {
           <p className="text-[13px] font-semibold text-ink">{t("settings.notifSound")}</p>
           <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifSoundDesc")}</p>
         </div>
-        <div className="mt-3 flex items-center gap-2">
-          <Dropdown>
-            <DropdownTrigger aria-label={t("settings.notifSound")} className="min-w-0 flex-1">
-              <span className="truncate">{soundLabel}</span>
-            </DropdownTrigger>
-            <DropdownContent aria-label={t("settings.notifSound")}>
-              <DropdownRadioGroup
-                value={sound}
-                onValueChange={(value) => setSound(value as NotificationSound)}
-              >
-                <DropdownRadioItem value="none">{t("settings.notifSoundNone")}</DropdownRadioItem>
-                <DropdownRadioItem value="system">{t("settings.notifSoundSystem")}</DropdownRadioItem>
-                <DropdownSeparator />
-                <DropdownLabel>{t("settings.notifSoundStrawberry")}</DropdownLabel>
-                {CUSTOM_SOUNDS.map((n) => (
-                  <DropdownRadioItem key={n} value={`strawberry-${n}`}>
-                    {CUSTOM_SOUND_NAMES[n]}
-                  </DropdownRadioItem>
-                ))}
-              </DropdownRadioGroup>
-            </DropdownContent>
-          </Dropdown>
-          <IconButton
-            variant="panel"
-            aria-label={t("settings.notifPlay", { name: soundLabel })}
-            tooltip={customN !== null ? t("settings.notifPlay", { name: soundLabel }) : undefined}
-            disabled={customN === null}
-            onClick={() => {
-              if (customN !== null) previewCustomSound(customN);
-            }}
-            className="size-[42px] rounded-xl [&_svg]:size-3.5"
-          >
-            <Play aria-hidden />
-          </IconButton>
-        </div>
+        <NotificationSoundControls className="mt-3" />
       </div>
 
       <div className="border-t border-line py-4">
@@ -746,6 +515,7 @@ function FeaturesTab() {
       </div>
 
       <SendDelaySettings />
+      <ReadReceiptsSettings />
       <ImageCompressionSettings />
     </section>
   );
@@ -964,6 +734,14 @@ export function SettingsDialog() {
         targetId: "setting-join-send",
       },
       {
+        id: "setting-read-receipts",
+        tab: "features",
+        title: t("settings.readReceiptsLabel"),
+        keywords:
+          "leitura read receipts seen vista privacidade privacy confirmacao confirmation servidor server remetente sender azul",
+        targetId: "setting-read-receipts",
+      },
+      {
         id: "setting-images",
         tab: "features",
         title: t("settings.mediaSection"),
@@ -1105,11 +883,6 @@ export function SettingsDialog() {
     return () => window.cancelAnimationFrame(frame);
   }, [pending, pendingRemove]);
 
-  function openFilePicker(trigger: HTMLElement) {
-    importTriggerRef.current = trigger;
-    fileRef.current?.click();
-  }
-
   function selectResult(entry: SearchEntry) {
     setQuery("");
     if (entry.targetId === "setting-add-extension") setAddOpen(true);
@@ -1128,12 +901,7 @@ export function SettingsDialog() {
         return;
       }
       confirmReturnRef.current = { element: importTriggerRef.current, selector: "[data-settings-import]" };
-      setPending({
-        manifest,
-        endpoint: manifest.endpoint ?? "http://127.0.0.1:8787",
-        enabled: false,
-        connected: false,
-      });
+      setPending({ manifest });
     } catch {
       setImportError(t("settings.importFileError"));
     }
@@ -1316,65 +1084,26 @@ export function SettingsDialog() {
                               className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
                               onClick={(event) => {
                                 importTriggerRef.current = event.currentTarget;
-                                setAddOpen((v) => !v);
+                                setAddOpen(true);
                               }}
                             >
                               <Plus className="size-4" aria-hidden />
                               {t("settings.addExtension")}
                             </Button>
 
-                            {addOpen && (
-                              <div className="mt-2 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card">
-                                <p className="border-b border-line-soft px-3 py-2 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
-                                  {t("settings.availableExtensions")}
-                                </p>
-                                <div className="scrollbar-none max-h-56 overflow-y-auto p-1.5">
-                                  {availableBuiltins.map((manifest) => (
-                                    <button
-                                      key={manifest.id}
-                                      type="button"
-                                      onClick={() => {
-                                        setAddOpen(false);
-                                        confirmReturnRef.current = {
-                                          element: importTriggerRef.current,
-                                          selector: "[data-settings-import]",
-                                        };
-                                        setPending(builtinInstalled(manifest));
-                                      }}
-                                      className="focus-aura flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-inset"
-                                    >
-                                      <span
-                                        aria-hidden
-                                        className="size-2.5 shrink-0 rounded-full"
-                                        style={{ background: manifest.platform.color }}
-                                      />
-                                      <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-[12.5px] font-semibold text-ink">
-                                          {manifest.platform.name}
-                                        </span>
-                                        <span className="block truncate text-[10.5px] text-ink-muted">
-                                          {manifest.name}
-                                        </span>
-                                      </span>
-                                      <Plus className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
-                                    </button>
-                                  ))}
-                                </div>
-                                <div className="border-t border-line-soft p-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={(event) => openFilePicker(event.currentTarget)}
-                                    className="focus-aura flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[12px] text-ink-secondary transition-colors hover:bg-inset"
-                                  >
-                                    <Upload className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
-                                    <span className="min-w-0 flex-1">{t("settings.importButton")}</span>
-                                  </button>
-                                </div>
-                                <div className="border-t border-line-soft">
-                                  <ExtensionCatalog />
-                                </div>
-                              </div>
-                            )}
+                            <AddExtensionDialog
+                              open={addOpen}
+                              onOpenChange={setAddOpen}
+                              onSelectManifest={(ext) => {
+                                setAddOpen(false);
+                                confirmReturnRef.current = {
+                                  element: importTriggerRef.current,
+                                  selector: "[data-settings-import]",
+                                };
+                                setPending(ext);
+                              }}
+                              onInstalled={() => setAddOpen(false)}
+                            />
 
                             {importError && (
                               <p
@@ -1444,7 +1173,7 @@ export function SettingsDialog() {
                 {t("settings.installDesc", {
                   transport:
                     pending.manifest.transport === "bridge"
-                      ? t("settings.installBridge", { endpoint: pending.endpoint })
+                      ? t("settings.installBridge", { endpoint: pending.manifest.endpoint ?? DEFAULT_EXTENSION_ENDPOINT })
                       : t("settings.installSidecar"),
                 })}
               </AlertDialog.Description>

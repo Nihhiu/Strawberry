@@ -13,7 +13,9 @@ import { parseMessengerCookie, CAPABILITIES } from "./normalize.mjs";
 const PORT = Number(process.env.PORT ?? 8794);
 const API_BASE = (process.env.MESSENGER_API_BASE ?? "https://www.messenger.com").replace(/\/$/, "");
 const SESSION_DIR =
-  process.env.MESSENGER_SESSION_DIR ?? join(dirname(fileURLToPath(import.meta.url)), "session");
+  process.env.STRAWBERRY_SESSION_DIR ??
+  process.env.MESSENGER_SESSION_DIR ??
+  join(dirname(fileURLToPath(import.meta.url)), "session");
 const COOKIE_FILE = join(SESSION_DIR, "cookie.txt");
 
 let cookie = "";

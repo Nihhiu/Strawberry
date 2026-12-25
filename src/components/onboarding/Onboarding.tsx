@@ -1,22 +1,38 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowLeft, ArrowRight, Lock, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { useI18n } from "../../lib/i18n";
-import { defaultName, detectLanguage, useProfileStore } from "../../lib/profile";
+import { BUILTIN_MANIFESTS, builtinInstalled } from "../../lib/extensions/manifest";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
+import { defaultName, useProfileStore } from "../../lib/profile";
+import { useAppStore } from "../../lib/store";
 import { useThemeStore, type GlassMode } from "../../lib/theme";
 import { useResolvedTheme } from "../../lib/theme-provider";
-import { AccountConnectCard } from "../preferences/AccountConnectCard";
 import { GlassPicker } from "../preferences/GlassPicker";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
+import { NotificationSoundControls } from "../preferences/NotificationSoundControls";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
 import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
+import { AccountsStep } from "./AccountsStep";
+import { ExtensionsStep } from "./ExtensionsStep";
+import { SettingsTourStep } from "./SettingsTourStep";
+import { WelcomeIntro } from "./WelcomeIntro";
 
-const STEPS = [1, 2, 3] as const;
+const STEPS = [1, 2, 3, 4, 5] as const;
 type Step = (typeof STEPS)[number];
+
+const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+const STEP_META: Record<Step, { title: TranslationKey; description: TranslationKey }> = {
+  1: { title: "onboarding.step1Title", description: "onboarding.step1Desc" },
+  2: { title: "onboarding.step2Title", description: "onboarding.step2Desc" },
+  3: { title: "onboarding.step3Title", description: "onboarding.step3Desc" },
+  4: { title: "onboarding.step4Title", description: "onboarding.step4Desc" },
+  5: { title: "onboarding.step5Title", description: "onboarding.step5Desc" },
+};
 
 const PREVIEW_GLASS: Record<GlassMode, string> = {
   frost: "glass-frost",
@@ -34,25 +50,30 @@ const PREVIEW_GLASS: Record<GlassMode, string> = {
 function LivePreview({ glass, resolved }: { glass: GlassMode; resolved: "light" | "dark" }) {
   const { t } = useI18n();
   const name = useProfileStore((s) => s.name);
+  const language = useProfileStore((s) => s.language);
+  const displayName = name.trim() || defaultName(language);
+  const themeLabel = resolved === "dark" ? t("prefs.themeDark") : t("prefs.themeLight");
+
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <p className="font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
-          {t("onboarding.previewLabel")}
-        </p>
-        <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-secondary">
-          {resolved} · {glass}
-        </span>
-      </div>
+      <p className="text-[13px] font-semibold text-ink">{t("onboarding.previewLabel")}</p>
       <div
+        role="img"
+        aria-label={`${t("onboarding.previewLabel")}: ${displayName} · ${t("prefs.sidebarLayoutName")} · ${themeLabel}`}
         className="relative flex h-[104px] w-full items-center justify-center overflow-hidden rounded-[16px] border border-line"
         style={{
           backgroundImage:
             "linear-gradient(120deg, var(--accent-peach) 0%, var(--accent-blush) 38%, var(--accent-milk) 68%, var(--accent-pink) 100%)",
         }}
       >
-        <span className="absolute -left-6 -top-8 size-32 rounded-full bg-[var(--accent-berry)]/35 blur-[36px]" />
-        <span className="absolute -bottom-10 right-0 size-36 rounded-full bg-[var(--accent-peach)] blur-[36px]" />
+        <span
+          aria-hidden
+          className="absolute -left-6 -top-8 size-32 rounded-full bg-[var(--accent-berry)]/35 blur-[36px]"
+        />
+        <span
+          aria-hidden
+          className="absolute -bottom-10 right-0 size-36 rounded-full bg-[var(--accent-peach)] blur-[36px]"
+        />
         <div
           className={cn(
             "relative flex w-[min(88%,360px)] items-center gap-3 rounded-[14px] px-4 py-3",
@@ -62,63 +83,167 @@ function LivePreview({ glass, resolved }: { glass: GlassMode; resolved: "light" 
           <BrandMark size={24} className="shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-[12.5px] font-semibold text-[color:var(--glass-label-ink)]">
-              {name.trim() || defaultName(useProfileStore.getState().language)}
+              {displayName}
             </p>
-            <p className="truncate font-mono text-[9px] uppercase tracking-[0.08em] text-[color:var(--glass-label-muted)]">
-              {t("prefs.sidebarLayoutName")} · {resolved} · {glass}
+            <p className="truncate text-[11px] text-[color:var(--glass-label-muted)]">
+              {t("prefs.sidebarLayoutName")} · {themeLabel}
             </p>
           </div>
-          <Sparkles className="size-4 shrink-0 text-[color:var(--glass-label-muted)]" aria-hidden />
         </div>
       </div>
     </div>
   );
 }
 
+/** Mede a altura do cartão logo que o passo entra (para o container poder
+ *  esticar/encolher e repor o scroll no momento certo). */
+function StepPresence({ onMount }: { onMount: () => void }) {
+  useLayoutEffect(() => {
+    onMount();
+  }, [onMount]);
+  return null;
+}
+
 export function Onboarding() {
+  const [showWelcome, setShowWelcome] = useState(true);
+  const finishWelcome = useCallback(() => setShowWelcome(false), []);
+
+  if (showWelcome) return <WelcomeIntro onDone={finishWelcome} />;
+  return <OnboardingFlow />;
+}
+
+function OnboardingFlow() {
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const [step, setStep] = useState<Step>(1);
+  const [maxStep, setMaxStep] = useState<Step>(1);
   const [exiting, setExiting] = useState(false);
+  const [cardHeight, setCardHeight] = useState<number | null>(null);
+  const [heightReady, setHeightReady] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+    const builtinIds = new Set(BUILTIN_MANIFESTS.map((m) => m.id));
+    const installed = useAppStore.getState().extensions;
+    return new Set(
+      installed.map((e) => e.manifest.id).filter((id) => builtinIds.has(id)),
+    );
+  });
+  const mainRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
   const resolved = useResolvedTheme();
   const glass = useThemeStore((s) => s.glass);
   const completeOnboarding = useProfileStore((s) => s.completeOnboarding);
-  const setName = useProfileStore((s) => s.setName);
-  const setLanguage = useProfileStore((s) => s.setLanguage);
-  const setSidebarLayout = useProfileStore((s) => s.setSidebarLayout);
-  const setMode = useThemeStore((s) => s.setMode);
-  const setGlass = useThemeStore((s) => s.setGlass);
+
+  const meta = STEP_META[step];
+  const isLast = step === STEPS.length;
+
+  const measureCard = useCallback(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const styles = getComputedStyle(main);
+    const available = Math.max(
+      0,
+      main.clientHeight -
+        (parseFloat(styles.paddingTop) || 0) -
+        (parseFloat(styles.paddingBottom) || 0),
+    );
+
+    let target = available;
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      const content = contentRef.current;
+      // During AnimatePresence's exit gap there is no step mounted: keep the
+      // previous height instead of collapsing the card to nothing.
+      if (!content || !content.querySelector("[data-step-section]")) return;
+      const natural =
+        (headerRef.current?.offsetHeight ?? 0) +
+        (titleRef.current?.offsetHeight ?? 0) +
+        content.offsetHeight +
+        (footerRef.current?.offsetHeight ?? 0) +
+        2;
+      target = Math.min(natural, available);
+    }
+
+    setCardHeight((prev) => (prev === target ? prev : target));
+  }, []);
+
+  const handleStepMount = useCallback(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+    measureCard();
+  }, [measureCard]);
+
+  useLayoutEffect(() => {
+    measureCard();
+
+    const observer = new ResizeObserver(() => measureCard());
+    for (const node of [
+      mainRef.current,
+      headerRef.current,
+      titleRef.current,
+      footerRef.current,
+      contentRef.current,
+    ]) {
+      if (node) observer.observe(node);
+    }
+
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const onBreakpoint = () => measureCard();
+    desktop.addEventListener("change", onBreakpoint);
+
+    return () => {
+      observer.disconnect();
+      desktop.removeEventListener("change", onBreakpoint);
+    };
+  }, [measureCard]);
 
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 });
-  }, [step]);
+    setHeightReady(true);
+  }, []);
 
-  function applyDefaultsAndSkip() {
-    const language = detectLanguage();
-    setName(defaultName(language));
-    setLanguage(language);
-    setMode("system");
-    setGlass("liquid");
-    setSidebarLayout("strawberry");
-    setExiting(true);
+  /** Instala as extensões base marcadas (nunca desinstala nada). */
+  function commitSelectedExtensions() {
+    const { extensions, installExtension } = useAppStore.getState();
+    const installed = new Set(extensions.map((e) => e.manifest.id));
+    for (const manifest of BUILTIN_MANIFESTS) {
+      if (selectedIds.has(manifest.id) && !installed.has(manifest.id)) {
+        installExtension(builtinInstalled(manifest));
+      }
+    }
   }
 
+  function goToStep(target: Step) {
+    if (target === step) return;
+    if (target > step) {
+      if (target > maxStep) return;
+      if (step === 3) commitSelectedExtensions();
+    }
+    setStep(target);
+  }
+
+  function goNext() {
+    if (isLast) return;
+    if (step === 3) commitSelectedExtensions();
+    const next = (step + 1) as Step;
+    setStep(next);
+    setMaxStep((prev) => (next > prev ? next : prev));
+  }
+
+  function toggleExtension(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  /** Termina o onboarding (saltar ou concluir). O nome vazio recebe o valor
+   *  por omissão em `completeOnboarding`; o resto do perfil fica como está. */
   function finish() {
     setExiting(true);
   }
-
-  const stepTitles = {
-    1: t("onboarding.step1Title"),
-    2: t("onboarding.step2Title"),
-    3: t("onboarding.step3Title"),
-  } as const;
-
-  const stepEyebrows = {
-    1: t("onboarding.step1Eyebrow"),
-    2: t("onboarding.step2Eyebrow"),
-    3: t("onboarding.step3Eyebrow"),
-  } as const;
 
   return (
     <motion.div
@@ -131,7 +256,7 @@ export function Onboarding() {
       onAnimationComplete={() => {
         if (exiting) completeOnboarding();
       }}
-      className="grain relative flex min-h-dvh w-full overflow-hidden bg-canvas text-ink"
+      className="grain relative flex h-dvh w-full overflow-hidden bg-canvas text-ink"
     >
       {/* Dois blooms difusos atrás dos painéis */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -148,174 +273,268 @@ export function Onboarding() {
         />
       </div>
 
-      {/* Coluna esquerda: marca, progresso e nota de privacidade (>=1024px) */}
-      <aside className="relative hidden w-[44%] shrink-0 flex-col justify-between px-10 py-12 lg:flex xl:px-16 xl:py-16">
+      {/* Coluna esquerda (>=1024px): marca e passos com o título da secção atual */}
+      <aside className="relative hidden w-[336px] shrink-0 flex-col justify-between px-10 py-12 lg:flex xl:w-[380px] xl:px-14">
         <div>
           <div className="flex items-center gap-2.5">
-            <BrandMark size={32} />
-            <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink-secondary">
-              {t("onboarding.eyebrow")}
-            </span>
+            <BrandMark size={30} />
+            <span className="font-display text-[24px] leading-none text-ink">strawberry</span>
           </div>
-          <h1 className="mt-14 max-w-[460px] font-display text-[54px] leading-[1.05] tracking-[-0.015em] text-ink xl:text-[62px]">
-            {t("onboarding.headline")}
-          </h1>
-          <p className="mt-6 max-w-[380px] text-[14.5px] leading-relaxed text-ink-secondary">
-            {t("onboarding.subtitle")}
-          </p>
+
+          <nav aria-label={t("onboarding.stepsLabel")} className="mt-14">
+            <motion.ol
+              className="space-y-1.5"
+              initial={reduced ? false : "hidden"}
+              animate="show"
+              variants={{
+                hidden: {},
+                show: { transition: { staggerChildren: 0.05, delayChildren: 0.08 } },
+              }}
+            >
+              {STEPS.map((item) => {
+                const itemMeta = STEP_META[item];
+                const isCurrent = item === step;
+                const reachable = item <= maxStep;
+
+                return (
+                  <motion.li
+                    key={item}
+                    layout={!reduced}
+                    variants={{
+                      hidden: { opacity: 0, x: -10 },
+                      show: {
+                        opacity: 1,
+                        x: 0,
+                        transition: { duration: reduced ? 0 : 0.3, ease: EASE_OUT },
+                      },
+                    }}
+                    transition={{
+                      layout: { duration: reduced ? 0 : 0.36, ease: EASE_OUT },
+                    }}
+                    className="relative"
+                  >
+                    {isCurrent && (
+                      <motion.div
+                        layoutId="onboarding-step-highlight"
+                        aria-hidden
+                        className="absolute inset-0 rounded-[16px] border border-line-soft bg-panel shadow-card"
+                        transition={{ duration: reduced ? 0 : 0.36, ease: EASE_OUT }}
+                      />
+                    )}
+
+                    {isCurrent ? (
+                      <div aria-current="step" className="relative px-3.5 py-3">
+                        <motion.div
+                          initial={reduced ? false : { opacity: 0, y: 5 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: reduced ? 0 : 0.26, ease: EASE_OUT }}
+                          className="flex items-start gap-3"
+                        >
+                          <motion.span
+                            initial={reduced ? false : { scale: 0.7, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ duration: reduced ? 0 : 0.3, ease: "backOut" }}
+                            className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-berry font-mono text-[10px] font-semibold text-ink-on-accent"
+                          >
+                            {item}
+                          </motion.span>
+                          <div className="min-w-0">
+                            <h1 className="font-display text-[23px] leading-[1.12] tracking-[-0.01em] text-ink">
+                              {t(itemMeta.title)}
+                            </h1>
+                            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-secondary">
+                              {t(itemMeta.description)}
+                            </p>
+                          </div>
+                        </motion.div>
+                      </div>
+                    ) : reachable ? (
+                      <button
+                        type="button"
+                        onClick={() => goToStep(item)}
+                        className="focus-aura group relative flex w-full items-center gap-3 rounded-[16px] border border-transparent px-3.5 py-2.5 text-left text-ink-secondary transition-[background-color,border-color,box-shadow,color] duration-200 hover:border-line hover:bg-panel hover:text-ink hover:shadow-card"
+                      >
+                        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-panel font-mono text-[10px] font-semibold text-ink-secondary transition-colors duration-200 group-hover:border-berry/35 group-hover:bg-berry/10 group-hover:text-berry">
+                          {item}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                          {t(itemMeta.title)}
+                        </span>
+                        <ArrowRight
+                          aria-hidden
+                          className="size-3.5 shrink-0 -translate-x-1 text-berry opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100"
+                        />
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-3 border border-transparent px-3.5 py-2.5">
+                        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line-soft font-mono text-[10px] font-semibold text-ink-muted">
+                          {item}
+                        </span>
+                        <span className="min-w-0 truncate text-[13px] text-ink-muted">
+                          {t(itemMeta.title)}
+                        </span>
+                      </div>
+                    )}
+                  </motion.li>
+                );
+              })}
+            </motion.ol>
+          </nav>
         </div>
 
-        <div>
-          <div className="flex gap-2" aria-hidden>
-            {STEPS.map((item) => (
-              <div key={item} className="h-[3px] flex-1 overflow-hidden rounded-pill bg-line-soft">
-                <div
-                  className={cn(
-                    "h-full rounded-pill transition-[width,opacity] duration-300 ease-out",
-                    item <= step ? "aurora-bar w-full" : "w-0 opacity-0",
-                  )}
-                />
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
-            <span>
-              {t("onboarding.stepOf", { current: String(step).padStart(2, "0"), total: "03" })}
-            </span>
-            <span>{stepEyebrows[step]}</span>
-          </div>
-          <p className="mt-8 flex items-center gap-2 text-[11.5px] text-ink-muted">
-            <Lock className="size-3.5 shrink-0 text-berry" aria-hidden />
-            {t("onboarding.privacy")}
-          </p>
-        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="-ml-3 self-start text-[12px] text-ink-muted"
+          onClick={finish}
+        >
+          {t("onboarding.skip")}
+        </Button>
       </aside>
 
-      {/* Coluna direita: cartão dos 3 passos */}
-      <main className="relative flex min-h-dvh flex-1 flex-col items-center justify-center px-4 py-4 sm:px-8 lg:w-[56%] lg:py-8 lg:pl-2 lg:pr-10">
-        <div className="flex h-dvh w-full max-w-[660px] flex-col rounded-[28px] border border-line bg-panel text-ink shadow-float lg:h-auto lg:max-h-[calc(100dvh-48px)]">
+      {/* Coluna direita: cartão do passo atual */}
+      <main
+        ref={mainRef}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center px-3 py-3 sm:px-8 sm:py-4 lg:px-10 lg:py-6"
+      >
+        <div
+          style={{
+            height: cardHeight ?? undefined,
+            transition:
+              reduced || !heightReady
+                ? undefined
+                : "height 380ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+          className="flex h-full min-h-0 w-full max-w-[680px] flex-col overflow-hidden rounded-[24px] border border-line bg-panel text-ink shadow-float sm:rounded-[28px] lg:h-auto lg:max-h-[calc(100dvh-48px)]"
+        >
           {/* Cabeçalho compacto em mobile */}
-          <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5 sm:px-9 lg:hidden">
+          <header
+            ref={headerRef}
+            className="flex shrink-0 items-center justify-between gap-3 px-5 pt-4 sm:px-8 lg:hidden"
+          >
             <div className="flex items-center gap-2">
-              <BrandMark size={24} />
-              <span className="font-display text-[20px] leading-none text-ink">strawberry</span>
+              <BrandMark size={22} />
+              <span className="font-display text-[19px] leading-none text-ink">strawberry</span>
             </div>
-            <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
-              {t("onboarding.stepOf", { current: String(step).padStart(2, "0"), total: "03" })}
-            </span>
-          </div>
-
-          <header className="flex shrink-0 items-start justify-between gap-3 px-5 pb-4 pt-6 sm:px-9 sm:pt-8">
-            <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-berry">
-                {t("onboarding.stepOf", { current: String(step).padStart(2, "0"), total: "03" })}
-                <span className="mx-2 text-ink-muted/50">·</span>
-                <span className="text-ink-muted">{stepEyebrows[step]}</span>
-              </p>
-              <h2 className="mt-3 font-display text-[30px] leading-[1.06] tracking-[-0.01em] text-ink sm:text-[38px]">
-                {stepTitles[step]}
-              </h2>
-              <p className="mt-2 max-w-[520px] text-[12.5px] leading-relaxed text-ink-secondary">
-                {step === 1
-                  ? t("onboarding.step1Desc")
-                  : step === 2
-                    ? t("onboarding.step2Desc")
-                    : t("onboarding.step3Desc")}
-              </p>
+            <div className="flex items-center gap-1">
+              <span className="text-[11.5px] tabular-nums text-ink-muted">
+                {t("onboarding.stepOf", { current: step, total: STEPS.length })}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="px-2.5 text-[12px] text-ink-muted"
+                onClick={finish}
+              >
+                {t("onboarding.skip")}
+              </Button>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="shrink-0 text-[11.5px] text-ink-muted"
-              onClick={applyDefaultsAndSkip}
-            >
-              {t("onboarding.skip")}
-            </Button>
           </header>
 
-          <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-2 sm:px-9">
-            <div aria-live="polite" aria-atomic="true">
+          {/* Título e progresso em mobile */}
+          <div ref={titleRef} className="shrink-0 px-5 pb-4 pt-3 sm:px-8 lg:hidden">
+            <h1 className="font-display text-[27px] leading-[1.08] tracking-[-0.01em] text-ink sm:text-[31px]">
+              {t(meta.title)}
+            </h1>
+            <p className="mt-1.5 max-w-[520px] text-[12.5px] leading-relaxed text-ink-secondary">
+              {t(meta.description)}
+            </p>
+            <div className="mt-4 flex gap-1.5" aria-hidden>
+              {STEPS.map((item) => (
+                <span
+                  key={item}
+                  className={cn(
+                    "h-[3px] flex-1 rounded-pill transition-colors duration-300",
+                    item <= step ? "bg-berry" : "bg-line-soft",
+                  )}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div
+            ref={bodyRef}
+            className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          >
+            <div
+              ref={contentRef}
+              aria-live="polite"
+              aria-atomic="true"
+              className="min-w-0 px-5 pb-6 pt-1 sm:px-8 lg:px-9 lg:pb-8 lg:pt-9"
+            >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.section
                   key={step}
-                  // No passo 2, nenhum opacity/transform no ancestral dos swatches
-                  // `.glass-*`: o Chromium não amostra o fundo através deles.
-                  initial={step === 2 || reduced ? false : { opacity: 0, y: 12 }}
-                  animate={step === 2 ? { opacity: 1 } : { opacity: 1, y: 0 }}
-                  exit={step === 2 || reduced ? { opacity: 1 } : { opacity: 0, y: -8 }}
-                  transition={{ duration: reduced ? 0.01 : 0.26, ease: "easeOut" }}
-                  className="space-y-6"
+                  data-step-section
+                  initial={reduced ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={reduced ? { opacity: 1 } : { opacity: 0 }}
+                  transition={{ duration: reduced ? 0 : 0.2, ease: "easeOut" }}
+                  className="min-w-0 space-y-6"
                 >
+                  <StepPresence onMount={handleStepMount} />
                   {step === 1 && (
                     <>
-                      <NameField autoFocus onEnter={() => setStep(2)} />
+                      <NameField autoFocus onEnter={goNext} />
                       <LanguagePicker />
                     </>
                   )}
                   {step === 2 && (
                     <>
-                      <motion.div
-                        initial={reduced ? false : { opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: reduced ? 0.01 : 0.28, ease: "easeOut" }}
-                      >
-                        <ThemePicker />
-                      </motion.div>
+                      <ThemePicker />
                       <GlassPicker />
-                      <motion.div
-                        initial={reduced ? false : { opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: reduced ? 0.01 : 0.28, delay: reduced ? 0 : 0.04, ease: "easeOut" }}
-                      >
-                        <SidebarLayoutPicker />
-                      </motion.div>
+                      <SidebarLayoutPicker />
                       <LivePreview glass={glass} resolved={resolved} />
+                      <div className="space-y-2 border-t border-line-soft pt-5">
+                        <div>
+                          <p className="text-[13px] font-semibold text-ink">
+                            {t("settings.notifSound")}
+                          </p>
+                          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
+                            {t("settings.notifSoundDesc")}
+                          </p>
+                        </div>
+                        <NotificationSoundControls className="mt-1" />
+                      </div>
                     </>
                   )}
                   {step === 3 && (
-                    <>
-                      <AccountConnectCard />
-                      <p className="flex items-center gap-2 rounded-[14px] border border-line bg-inset/60 px-3.5 py-3 text-[11.5px] text-ink-secondary">
-                        <Lock className="size-3.5 shrink-0 text-berry" aria-hidden />
-                        {t("onboarding.accountNote")}
-                      </p>
-                    </>
+                    <ExtensionsStep selectedIds={selectedIds} onToggle={toggleExtension} />
                   )}
+                  {step === 4 && <AccountsStep selectedIds={selectedIds} />}
+                  {step === 5 && <SettingsTourStep />}
                 </motion.section>
               </AnimatePresence>
             </div>
           </div>
 
-          {/* Ações fixas no fundo em mobile, rodapé do cartão no desktop */}
-          <footer className="sticky bottom-0 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel px-5 py-4 sm:px-9">
-            <div className="flex items-center gap-2">
+          {/* Ações do cartão (o rodapé respeita os cantos arredondados pelo overflow-hidden) */}
+          <footer
+            ref={footerRef}
+            className="flex shrink-0 items-center justify-between gap-2 border-t border-line bg-panel px-5 py-3.5 sm:px-8 lg:px-9"
+          >
+            <div>
               {step > 1 && (
                 <Button
                   variant="ghost"
                   size="md"
-                  onClick={() => setStep((s) => (s - 1) as Step)}
+                  className="-ml-2 sm:-ml-3"
+                  onClick={() => goToStep((step - 1) as Step)}
                 >
                   <ArrowLeft className="size-4" aria-hidden />
                   {t("onboarding.back")}
                 </Button>
               )}
-              {step === 3 && (
-                <Button variant="ghost" size="md" className="text-ink-muted" onClick={finish}>
-                  {t("onboarding.notNow")}
-                </Button>
-              )}
             </div>
-            {step < 3 ? (
-              <Button variant="primary" size="md" onClick={() => setStep((s) => (s + 1) as Step)}>
-                {t("onboarding.continue")}
-                <ArrowRight className="size-4" aria-hidden />
-              </Button>
-            ) : (
-              <Button variant="primary" size="md" onClick={finish}>
-                {t("onboarding.start")}
-                <ArrowRight className="size-4" aria-hidden />
-              </Button>
-            )}
+            <Button
+              variant="primary"
+              size="md"
+              className="min-w-[112px]"
+              onClick={isLast ? finish : goNext}
+            >
+              {isLast ? t("onboarding.finish") : t("onboarding.continue")}
+              <ArrowRight className="size-4" aria-hidden />
+            </Button>
           </footer>
         </div>
       </main>

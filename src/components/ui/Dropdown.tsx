@@ -87,7 +87,7 @@ export function DropdownContent({
         collisionPadding={collisionPadding}
         sticky={sticky}
         className={cn(
-          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border border-line bg-panel p-1.5 shadow-float outline-none",
+          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border border-line bg-panel p-1.5 outline-none",
           className,
         )}
         {...props}

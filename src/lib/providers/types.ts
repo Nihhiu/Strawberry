@@ -44,6 +44,7 @@ export type Capability =
   | "edit"
   | "delete"
   | "typing"
+  /** Bridge v1.4: enviar confirmação de leitura ao provider (ver `markConversationRead`). */
   | "readReceipts"
   | "groups"
   | "calls"
@@ -69,9 +70,11 @@ export const ALL_CAPABILITIES: Capability[] = [
 ];
 
 export interface Conversation {
-  /** `${providerId}:${externalId}` — único entre providers. */
+  /** `${accountId}:${externalId}` — único entre contas/providers. */
   id: string;
   providerId: string;
+  /** Conta que originou a conversa (ausente no simulador/estado antigo). */
+  accountId?: string;
   externalId: string;
   platformId: string;
   platformName: string;
@@ -173,6 +176,8 @@ export type AuthState = "logged_out" | "waiting_qr" | "logged_in" | "error";
 export interface AuthStatus {
   state: AuthState;
   detail?: string;
+  /** Nome da conta no provider (ex.: nome/n?mero Signal, nome WhatsApp). */
+  accountLabel?: string;
 }
 
 /** Eventos normalizados vindos de um provider (push). */
@@ -208,6 +213,15 @@ export interface ProviderAdapter {
    *  handler são esperadas e invisíveis). Só faz sentido com a capability
    *  `typing`; o evento de ENTRADA correspondente é o `typing` de ProviderEvent. */
   setTyping?(conversationId: string, typing: boolean): Promise<void>;
+  /** Bridge v1.4 (opcional): avisa o provider de que estas mensagens foram
+   *  lidas localmente (confirmação de leitura de saída, ex.: "visto"/azul do
+   *  remetente). Fire-and-forget por contrato: quem chama engole falhas
+   *  (501/404 em bridges sem handler são esperadas e invisíveis) e o estado
+   *  local de leitura nunca depende deste envio. Só faz sentido com a
+   *  capability `readReceipts`; `messageIds` são os ids recém-lidos
+   *  localmente — bridges com recibo cumulativo (Matrix) podem usar só o
+   *  último. Sem reenvio retroativo: só leituras novas contam. */
+  markConversationRead?(conversationId: string, messageIds: string[]): Promise<void>;
   /** `onReconnect`: a ligação de eventos caiu e voltou (SSE) — eventos
    *  emitidos nesse intervalo perderam-se, por isso quem chama deve
    *  ressincronizar. Na primeira ligação não dispara (o connect já sincroniza). */

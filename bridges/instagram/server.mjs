@@ -13,7 +13,9 @@ import { PROVIDER_ID, PLATFORM_NAME, CAPABILITIES, normalizeThread, normalizeIte
 const PORT = Number(process.env.PORT ?? 8793);
 const API_BASE = (process.env.INSTAGRAM_API_BASE ?? "https://www.instagram.com").replace(/\/$/, "");
 const SESSION_DIR =
-  process.env.INSTAGRAM_SESSION_DIR ?? join(dirname(fileURLToPath(import.meta.url)), "session");
+  process.env.STRAWBERRY_SESSION_DIR ??
+  process.env.INSTAGRAM_SESSION_DIR ??
+  join(dirname(fileURLToPath(import.meta.url)), "session");
 const COOKIE_FILE = join(SESSION_DIR, "cookie.txt");
 const POLL_MS = Number(process.env.INSTAGRAM_POLL_MS ?? 60_000);
 

@@ -3,7 +3,7 @@
 // Cada bridge real (Telegram, Matrix, Email) é um servidor HTTP local
 // que implementa exatamente os mesmos endpoints da bridge de exemplo
 // (samples/echo-bridge): /health, /capabilities, /conversations,
-// /conversations/:id/messages, /messages/send|edit|react|hide|delete|typing e /events (SSE).
+// /conversations/:id/messages, /messages/send|edit|react|hide|delete|typing|read e /events (SSE).
 // A lógica de cada plataforma vive no seu server.mjs; este módulo trata
 // de CORS, JSON, SSE e erros.
 //
@@ -70,6 +70,10 @@ export class BridgeError extends Error {
  *  - typing(body: {conversationId, typing}) (opcional): avisa o provider de
  *    que o utilizador está (ou deixou de estar) a escrever nesta app.
  *    Sem handler → 501 (a app trata como fire-and-forget e ignora).
+ *  - read(body: {conversationId, messageIds}) (opcional, Bridge v1.4):
+ *    confirma no provider que estas mensagens foram lidas na app (recibo de
+ *    leitura de saída). Sem handler → 501 (a app trata como fire-and-forget
+ *    e ignora; o estado local de leitura nunca depende disto).
  *  - getMedia(id, req) (opcional): { buffer|dataBase64, contentType } | null
  *    → servido em GET /media/:id (a app resolve `attachments[].url` =
  *    "/media/<id>" contra a origem da bridge). null/ausente = 404 JSON.
@@ -134,6 +138,10 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
       case "typing":
         if (!handlers.typing) throw new BridgeError("typing não implementado nesta bridge", 501);
         await handlers.typing(params);
+        return { ok: true };
+      case "read":
+        if (!handlers.read) throw new BridgeError("read não implementado nesta bridge", 501);
+        await handlers.read(params);
         return { ok: true };
       case "delete":
         if (!handlers.delete) throw new BridgeError("delete não implementado nesta bridge", 501);
@@ -286,6 +294,13 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
         // chama fire-and-forget e ignora a falha).
         if (!handlers.typing) return sendJson(res, 501, { error: "typing não implementado nesta bridge" });
         await handlers.typing(await readJson(req));
+        return sendJson(res, 200, { ok: true });
+      }
+      if (path === "/messages/read" && req.method === "POST") {
+        // Bridge v1.4 (opcional): confirmação de leitura de saída. Sem handler
+        // → 501 (a app chama fire-and-forget e ignora a falha).
+        if (!handlers.read) return sendJson(res, 501, { error: "read não implementado nesta bridge" });
+        await handlers.read(await readJson(req));
         return sendJson(res, 200, { ok: true });
       }
       if (path === "/messages/delete" && req.method === "POST") {

@@ -18,6 +18,7 @@ const now = Date.now();
 let pushed = false;
 const sentBodies = [];
 const redactUrls = [];
+const receiptUrls = [];
 const uploads = [];
 
 function joinedRoom(events, { typing = [], unread = 0 } = {}) {
@@ -91,6 +92,10 @@ const mock = createServer(async (req, res) => {
     });
     return json({ content_uri: "mxc://test/media1" });
   }
+  if (url.pathname.includes("/receipt/")) {
+    receiptUrls.push(url.pathname);
+    return json({});
+  }
   if (url.pathname.includes("/redact/")) {
     redactUrls.push(url.pathname);
     return json({ event_id: "$redacted:test" });
@@ -146,6 +151,7 @@ try {
 
   const caps = await (await fetch(`${BASE}/capabilities`)).json();
   assert(caps.capabilities.includes("delete"), "capabilities inclui delete (v1.2)");
+  assert(caps.capabilities.includes("readReceipts"), "capabilities inclui readReceipts (v1.4)");
 
   const conversations = await waitFor(async () => {
     const list = await (await fetch(`${BASE}/conversations`)).json();
@@ -263,6 +269,18 @@ try {
     body: JSON.stringify({ messageId: incoming.id, reaction: "❤️" }),
   });
   assert(reactRes.ok, "react (m.annotation) aceite");
+
+  // v1.4: read cumulativo — POST .../receipt/m.read/{eventId} do ÚLTIMO id.
+  const readRes = await fetch(`${BASE}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: ROOM, messageIds: [incoming.id] }),
+  });
+  assert(readRes.ok, "read (m.read) aceite");
+  assert(
+    receiptUrls.some((u) => decodeURIComponent(u).includes("/receipt/m.read/$ev1:test")),
+    "mock recebeu POST receipt/m.read do evento $ev1:test",
+  );
 
   // SSE: push no sync seguinte deve virar message.created.
   const sse = await fetch(`${BASE}/events`);

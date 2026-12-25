@@ -2,7 +2,8 @@
 // Corre com: node samples/echo-bridge/server.mjs   (porta 8787)
 //
 // Implementa o protocolo Bridge v1 (+ v1.2 aditivo: /messages/delete,
-// replyTo.id; + v1.3 aditivo: /conversations/:id/messages/search): REST + SSE em /events.
+// replyTo.id; + v1.3 aditivo: /conversations/:id/messages/search;
+// + v1.4 aditivo: /messages/read): REST + SSE em /events.
 // Na app: abre Extensões (ícone do puzzle na sidebar) → "Ligar" em
 // "Echo Bridge (exemplo)".
 
@@ -49,6 +50,8 @@ const messages = {
   ],
 };
 
+const readIds = new Set(); // v1.4: ids confirmados como lidos (referência)
+
 const sseClients = new Set();
 function broadcast(event) {
   const line = `data: ${JSON.stringify(event)}\n\n`;
@@ -87,7 +90,7 @@ const server = createServer(async (req, res) => {
 
   if (path === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true });
   if (path === "/capabilities" && req.method === "GET")
-    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "search"] });
+    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "search", "readReceipts"] });
   if (path === "/conversations" && req.method === "GET") return sendJson(res, 200, conversations);
 
   const messagesMatch = path.match(/^\/conversations\/([^/]+)\/messages$/);
@@ -174,6 +177,14 @@ const server = createServer(async (req, res) => {
   }
 
   if (path === "/messages/react" && req.method === "POST") return sendJson(res, 200, { ok: true });
+
+  // Bridge v1.4: confirmação de leitura de saída. Sem upstream real, a echo
+  // só regista os ids — numa bridge a sério é aqui que se chama o provider.
+  if (path === "/messages/read" && req.method === "POST") {
+    const body = await readJson(req);
+    for (const id of Array.isArray(body.messageIds) ? body.messageIds : []) readIds.add(String(id));
+    return sendJson(res, 200, { ok: true });
+  }
 
   // Bridge v1.2: delete remoto. Marca tombstone + avisa outras sessões.
   if (path === "/messages/delete" && req.method === "POST") {

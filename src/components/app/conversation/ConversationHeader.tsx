@@ -1,8 +1,9 @@
 import { Menu, PanelLeftOpen, Phone, Pin, Settings, Info, Search, Video } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
+import { conversationDetail } from "../../../lib/conversationDetail";
 import { useI18n } from "../../../lib/i18n";
-import { PLATFORMS, type Capability, type Conversation } from "../../../lib/providers/types";
+import type { Capability, Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { Avatar } from "../../ui/Avatar";
 import { IconButton } from "../../ui/Button";
@@ -45,8 +46,10 @@ export function ConversationHeader({
 }: ConversationHeaderProps) {
   const { t } = useI18n();
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
-  const platformColor = PLATFORMS[conversation.platformId]?.color ?? "#FF2D55";
-  const platformLabel = PLATFORMS[conversation.platformId]?.name ?? conversation.platformName;
+  // A plataforma não se repete sob o nome: fica no badge do avatar e em
+  // «Plataforma ligada» no drawer. Aqui importa presença e contexto do contacto.
+  const detail = conversationDetail(conversation, t("chat.groupCap"));
+  const statusLabel = typing ? t("chat.typing") : conversation.online ? t("chat.online") : undefined;
 
   return (
     <header className="glass app-header-glass absolute inset-x-0 top-0 z-20 flex h-[72px] items-center md:h-[88px]">
@@ -87,26 +90,26 @@ export function ConversationHeader({
           <div className="truncate text-[17px] font-semibold leading-[1.25] tracking-[-0.01em] text-ink sm:text-[18px]">
             {conversation.title}
           </div>
-          <div className="mt-1 flex items-center gap-1 text-[12.5px] leading-none sm:gap-1.5">
-            <span
-              aria-hidden
-              className="size-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: platformColor }}
-            />
-            <span className="truncate font-semibold text-ink">{platformLabel}</span>
-            {conversation.online && (
-              <>
-                <span aria-hidden className="text-ink-muted">·</span>
-                <span className="text-ink-muted">{t("chat.online")}</span>
-              </>
-            )}
-            {typing && (
-              <>
-                <span aria-hidden className="text-ink-muted">·</span>
-                <span className="font-medium text-berry">{t("chat.typing")}</span>
-              </>
-            )}
-          </div>
+          {(statusLabel || detail) && (
+            <div className="mt-1 flex items-center gap-1 text-[12.5px] leading-none sm:gap-1.5">
+              {statusLabel && (
+                <>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      typing ? "bg-berry" : "bg-success",
+                    )}
+                  />
+                  <span className={cn("truncate font-semibold", typing ? "text-berry" : "text-ink")}>
+                    {statusLabel}
+                  </span>
+                  {detail && <span aria-hidden className="text-ink-muted">·</span>}
+                </>
+              )}
+              {detail && <span className="truncate text-ink-muted">{detail}</span>}
+            </div>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Em ecrãs < sm as definições vivem no cartão de conta do drawer

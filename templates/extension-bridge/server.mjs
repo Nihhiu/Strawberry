@@ -145,6 +145,17 @@ const server = createServer(async (req, res) => {
       sendJson(res, 501, { error: "não suportado por esta extensão" }); return;
     }
 
+    // Bridge v1.4 (opcional): confirmação de leitura de saída —
+    // POST /messages/read { conversationId, messageIds } (stdio: método "read").
+    // Só declara "readReceipts" em CAPABILITIES quando confirmares mesmo a
+    // leitura no teu upstream (ex.: readMessages do Baileys, sendReceipt do
+    // signal-cli, receipt m.read do Matrix); sem handler, 501 → a app ignora
+    // (fire-and-forget) e a leitura local não muda. messageIds são só os ids
+    // recém-lidos; providers com recibo cumulativo usam só o último.
+    if (path === "/messages/read" && req.method === "POST") {
+      sendJson(res, 501, { error: "read não implementado nesta extensão" }); return;
+    }
+
     if (path === "/events") {
       res.writeHead(200, {
         "Content-Type": "text/event-stream",

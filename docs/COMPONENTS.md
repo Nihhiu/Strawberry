@@ -25,8 +25,10 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **P2 — polimento** | VirtualizedList, RichTextComposer, LinkPreview, CodeBlock/TokenTable, DataTable, FilePreview/AttachmentViewer, ShortcutsSheet, ThemePicker (já existe como Theme Studio), ContextMenu, Tooltip avançado, DragAndDropOverlay | Escala, acessibilidade e power-user; podem esperar. |
 
 > **Onboarding de primeiro arranque:** ✅ implementado em `src/components/onboarding/Onboarding.tsx`
-> (3 passos + live preview, `src/lib/profile.ts`, `src/lib/i18n.ts`) e reeditável em Settings
-> («Rever boas-vindas»). Os controlos partilhados vivem em `src/components/preferences/`.
+> (ecrã de boas-vindas com letras animadas e 5 passos: perfil, personalização + som, extensões,
+> contas e visita às definições numa miniatura minimalista sem texto; cartão com altura animada e
+> conteúdo em fade; `src/lib/profile.ts`, `src/lib/i18n.ts`) e reeditável em Settings («Rever
+> boas-vindas»). Os controlos partilhados vivem em `src/components/preferences/`.
 
 ---
 
@@ -102,7 +104,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Voice note** | Gravador (até 5:00), bolha de voz (“Voice message · 0:24”) | `Voice / Card` (página 01), `Option / Voice note`, `Voice` (18×) | ⬜ |
 | **EncryptionNote** | Lock + “Encrypted in transit on WhatsApp” | `Encryption` (5×), `Encryption icon` (13×) | 🧩 no `InboxPreview` |
 | **KeyHints** | “Enter ↵ to send · Shift Enter new line” | `Key hints` (18×) | 🧩 no `InboxPreview` |
-| **InboxList** | Coluna 376×900 exclusiva da variante Email; header, pesquisa, filtros, lista de conversas | `Inbox list` (9×), `Inbox - * (Email)` | ⬜ |
+| **InboxList** | Coluna 376×900 exclusiva da variante Email; header, pesquisa, filtros, lista de conversas | `Inbox list` (9×), `Inbox - * (Email)` | 🧩 dropdown de filtro único (Todos / Não lidos / por provedor, sempre visível no trigger) com contagem estável de não lidos na sidebar; coluna 376×900 ⬜ |
 | **NoteCard / Note** | Notas e cartões de destaque (ex.: “Note card”, “Note / grouping”) | `Note card`, `Note` (2×) | ⬜ P2 |
 | **Attachment/FilePreview** | Preview de imagem/PDF antes de enviar (não desenhado; inferido do tray) | — | ⬜ P2 |
 
@@ -121,7 +123,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **CommandPalette (⌘K)** | Pesquisa global / saltar para conversa / ações rápidas; keybind `⌘ K` aparece na pesquisa | `Cmd K key` (9×), `Search / Field`, `Keybind / ⌘ N` | ⬜ P1 (`cmdk`) |
 | **Banner / Alert** | Erro offline, slow network, sync, update; variantes semânticas | `Semantic states` (página 01), `Catch-up strip` como caso específico | ⬜ P1 |
 | **EmptyState** | Sem conversas, sem resultados, sem notificações, arquivo vazio | Não desenhado | ⬜ P0 |
-| **ContextMenu** | Botão direito em conversas/mensagens | `Message toolbar` (provável origem) | 🧩 botão direito integrado no `MessageToolbar`; menu genérico reutilizável ⬜ P2 |
+| **ContextMenu** | Botão direito em conversas/mensagens | `Message toolbar` (provável origem) | ✅ Radix `ContextMenu` com a pele do `Dropdown` na linha de conversa: botão direito + `Shift+F10`/`Menu` + botão «⋯»; ações não-lida/silenciar/arquivar/info/remover com confirmação em 2 passos e Desfazer (toasts); botão direito em mensagens mantém-se no `MessageToolbar` |
 | **Onboarding / ShortcutsSheet** | Descoberta de atalhos (`⌘N`, `⌘K`, `⌘↵`, Tab) | Keycaps/key hints; página 01 “Accessible by default” | ⬜ P2 |
 
 ### 2.6 Identidade & apresentação de dados
@@ -232,7 +234,7 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
     (`SidebarWireframe` em `src/components/preferences/SidebarLayoutPicker.tsx`) seguem
     exatamente esta sequência: 1 BrandMark + barra do nome · 2 botão primário (CTA) ·
     3 campo de search · 4 grupo de navegação Inbox · People · Scheduled · Archive
-    (4 linhas ícone + barra/pill) · 5 título Recent + linhas de mensagens · 6 cartão de
+    (4 linhas ícone + barra/pill) · 5 linha de filtro (dropdown com filtro ativo + contador discreto de não-lidas) + linhas de mensagens · 6 cartão de
     conta no fundo (avatar circular + 2 linhas). Qualquer alteração de ordem na sidebar
     real tem de ser replicada na miniatura e vice-versa. A sidebar é sempre ameixa escura
     nos dois temas; não existem variantes de cor nem `data-sidebar`.
@@ -273,9 +275,14 @@ src/components/preferences/
   ThemePicker.tsx       Light / Dark / System
   GlassPicker.tsx       7 swatches de vidro
   SidebarLayoutPicker.tsx / SidebarWireframe  Layout Strawberry + miniatura
-  AccountConnectCard.tsx / ExtensionLogin     Login QR (3 s) / cookies real
+  NotificationSoundControls.tsx  Som de notificação + teste (onboarding + Settings)
+  AccountSetup.tsx      Login QR (3 s) / cookies real (onboarding + Settings)
 src/components/onboarding/
-  Onboarding.tsx        Fluxo de primeiro arranque (3 passos + live preview)
+  Onboarding.tsx        Fluxo de primeiro arranque (5 passos, rail de passos à esquerda)
+  WelcomeIntro.tsx      Ecrã inicial "Welcome to Strawberry" (letras 1 a 1; clique/tecla ou ~3 s)
+  ExtensionsStep.tsx    Escolha das extensões base a instalar
+  AccountsStep.tsx      Contas por extensão escolhida (reutiliza AccountSetup)
+  SettingsTourStep.tsx  Miniatura minimalista (só contentores) com cursor até à engrenagem; abre as definições em fade
 src/lib/
   profile.ts            Zustand persist strawberry-profile-v1
   i18n.ts               Dicionário tipado PT-PT / EN

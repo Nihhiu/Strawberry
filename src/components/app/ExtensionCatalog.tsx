@@ -9,7 +9,6 @@ import {
   type ExtensionManifest,
   type InstalledExtension,
 } from "../../lib/extensions/manifest";
-import { isLocalEndpoint } from "../../lib/extensions/pairing";
 import { bytesToBase64, normalizeExtensionPackage, parseZip, ZipPackageError } from "../../lib/extensions/zip";
 import { useAppStore } from "../../lib/store";
 import { Button } from "../ui/Button";
@@ -31,7 +30,7 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function ExtensionCatalog() {
+export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string) => void } = {}) {
   const { t } = useI18n();
   const installExtension = useAppStore((s) => s.installExtension);
   // Seletor tem de devolver referência estável: derivar com useMemo a partir
@@ -135,13 +134,11 @@ export function ExtensionCatalog() {
     const finalManifest: ExtensionManifest = { ...manifest, localBridgeDir: dir };
     installExtension({
       manifest: finalManifest,
-      endpoint: manifest.endpoint ?? "http://127.0.0.1:8787",
-      enabled: false,
-      connected: false,
     } satisfies InstalledExtension);
     toast.success(t("settings.installedToast"), {
       description: t("settings.installedToastDesc", { name: manifest.name }),
     });
+    onInstalled?.(manifest.name);
     setStatus({ kind: "ok", text: t("catalog.installed", { name: manifest.name }) });
     return true;
   }
@@ -154,15 +151,12 @@ export function ExtensionCatalog() {
     try {
       if (entry.kind === "remote" && manifest.endpoint) {
         installExtension({
-          manifest,
-          endpoint: manifest.endpoint,
-          enabled: false,
-          connected: false,
-          remote: !isLocalEndpoint(manifest.endpoint),
-        });
+          manifest: { ...manifest, endpoint: manifest.endpoint },
+        } satisfies InstalledExtension);
         toast.success(t("settings.installedToast"), {
           description: t("settings.installedToastDesc", { name: manifest.name }),
         });
+        onInstalled?.(manifest.name);
         setStatus({ kind: "ok", text: t("catalog.installed", { name: manifest.name }) });
         return;
       }
@@ -298,6 +292,7 @@ export function ExtensionCatalog() {
                             : t("catalog.noEndpoint")}
                     </span>
                   </span>
+                  <span className="block font-mono text-[9.5px] text-ink-muted">v{manifest.version}</span>
                   <span className="block truncate text-[11px] text-ink-muted">{manifest.name}</span>
                   {manifest.description && (
                     <span className="block text-[10.5px] leading-snug text-ink-muted">{manifest.description}</span>

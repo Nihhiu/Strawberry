@@ -2,12 +2,12 @@
   "id": "com.strawberry.echo",
   "name": "Echo Bridge (exemplo)",
   "version": "1.0.0",
-  "description": "Bridge de referência: ecoa cada mensagem. Corre samples/echo-bridge/server.mjs e liga na app.",
+  "description": "A sample extension that echoes back everything you send. Great for testing your setup.",
   "platform": { "name": "Echo", "color": "#FF8FA3" },
   "transport": "bridge",
   "endpoint": "http://127.0.0.1:8787",
   "localBridgeDir": "samples/echo-bridge",
-  "capabilities": ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"],
+  "capabilities": ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "readReceipts"],
   "auth": { "type": "none", "fields": [] },
   "permissions": ["network:127.0.0.1"]
 }

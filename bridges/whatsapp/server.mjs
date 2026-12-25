@@ -29,6 +29,7 @@ import {
 const PORT = Number(process.env.PORT ?? 8791);
 const OFFLINE = process.env.STRAWBERRY_OFFLINE === "1";
 const SESSION_DIR =
+  process.env.STRAWBERRY_SESSION_DIR ??
   process.env.WHATSAPP_SESSION_DIR ??
   path.join(path.dirname(fileURLToPath(import.meta.url)), "session");
 
@@ -329,7 +330,12 @@ const server = createBridgeServer({
   },
   handlers: {
     auth: {
-      status: async () => authState,
+      status: async () => {
+        if (authState.state !== "logged_in") return authState;
+        const user = sock?.user;
+        const label = user?.name || (user?.id ? String(user.id).split(":")[0].split("@")[0] : "");
+        return label ? { ...authState, accountLabel: label } : authState;
+      },
       qr: async () => qrDataUrl,
       cookie: async () => {
         throw new BridgeError("O WhatsApp usa QR, não cookies. Usa o fluxo QR.", 400);
@@ -445,6 +451,19 @@ const server = createBridgeServer({
       const record = index.get(messageId);
       if (!record) throw new BridgeError("Mensagem fora da sessão atual; impossível apagar.", 404);
       await s.sendMessage(record.waKey.remoteJid, { delete: record.waKey });
+    },
+    // Bridge v1.4: confirmação de leitura de saída. Baileys 7.x:
+    // readMessages(keys: WAMessageKey[]) agrega as keys por chat/participante
+    // (grupos incluídos) e respeita as definições de privacidade do
+    // utilizador (read vs read-self). As keys vêm do índice — remoteJid e
+    // participant já corretos; ids fora da sessão são ignorados em silêncio
+    // (a app chama fire-and-forget).
+    read: async ({ messageIds }) => {
+      const s = requireSock();
+      const keys = (Array.isArray(messageIds) ? messageIds : [])
+        .map((id) => index.get(String(id))?.waKey)
+        .filter(Boolean);
+      if (keys.length) await s.readMessages(keys);
     },
   },
 });

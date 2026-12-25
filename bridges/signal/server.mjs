@@ -30,7 +30,10 @@ import { createSignalCli } from "./rpc.mjs";
 
 const PORT = Number(process.env.PORT ?? 8792);
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SESSION_DIR = process.env.SIGNAL_SESSION_DIR ?? join(HERE, "session");
+const SESSION_DIR =
+  process.env.STRAWBERRY_SESSION_DIR ??
+  process.env.SIGNAL_SESSION_DIR ??
+  join(HERE, "session");
 const STORE_PATH = join(SESSION_DIR, "bridge-store.json");
 
 let auth = { state: "logged_out", detail: "conta Signal não ligada — faz login com QR" };
@@ -865,7 +868,10 @@ const server = createBridgeServer({
   handlers: {
     auth: {
       async status() {
-        return ensureLoggedIn();
+        const s = await ensureLoggedIn();
+        if (s.state !== "logged_in") return s;
+        const label = ownProfileName || cli.account || undefined;
+        return label ? { ...s, accountLabel: String(label) } : s;
       },
       async qr() {
         return startQrLink();
@@ -1159,6 +1165,47 @@ const server = createBridgeServer({
         });
       } catch (err) {
         console.error("[signal] sendTyping falhou:", err?.message ?? err);
+      }
+      return { ok: true };
+    },
+    /**
+     * Confirmação de leitura de SAÍDA (Bridge v1.4): o recibo do signal-cli
+     * vai ao AUTOR de cada mensagem (sendReceipt sem parâmetro de grupo —
+     * ver rpc.mjs). Em DM o autor é o interlocutor; em grupo agrupa-se por
+     * autor. Ids são `<externalId>:<ts>` (normalize.mjs): o ts vem do registo
+     * da mensagem (fallback: sufixo do id). Fire-and-forget como o typing:
+     * erro do signal-cli só é registado, nunca propagado como falha da leitura.
+     */
+    async read(body) {
+      const raw = String(body?.conversationId ?? body?.externalId ?? "");
+      const stripped = raw.startsWith(`${PROVIDER_ID}:`)
+        ? raw.slice(PROVIDER_ID.length + 1)
+        : raw.includes(":")
+          ? raw.slice(raw.indexOf(":") + 1)
+          : raw;
+      const externalId = contactAliases.get(stripped) ?? stripped;
+      if (!externalId) throw new BridgeError("conversationId é obrigatório", 400);
+      await ensureLoggedIn();
+      if (auth.state !== "logged_in") return { ok: true };
+      const isGroup = chats.get(externalId)?.isGroup ?? groups.has(externalId);
+      const byAuthor = new Map(); // autor -> Set<timestamp>
+      for (const rawId of Array.isArray(body?.messageIds) ? body.messageIds : []) {
+        const id = String(rawId);
+        const rec = records.get(id);
+        const ts = rec?.signalTs ?? Number(id.split(":").pop());
+        if (!Number.isFinite(ts) || ts <= 0) continue;
+        const authorRaw = rec?.authorNumber ?? rec?.authorId ?? (isGroup ? null : externalId);
+        if (!authorRaw || authorRaw === cli.account) continue;
+        const author = contactAliases.get(String(authorRaw)) ?? String(authorRaw);
+        if (!byAuthor.has(author)) byAuthor.set(author, new Set());
+        byAuthor.get(author).add(ts);
+      }
+      for (const [author, timestamps] of byAuthor) {
+        try {
+          await cli.sendReceipt({ recipient: author, targetTimestamp: [...timestamps], type: "read" });
+        } catch (err) {
+          console.error("[signal] sendReceipt falhou:", err?.message ?? err);
+        }
       }
       return { ok: true };
     },

@@ -86,6 +86,9 @@ process.stdin.on("data", (chunk) => {
     } else if (req.method === "sendTyping") {
       appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendTyping: req.params }) + "\\n");
       reply(null);
+    } else if (req.method === "sendReceipt") {
+      appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendReceipt: req.params }) + "\\n");
+      reply(null);
     } else if (req.method === "sendReaction") {
       appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendReaction: req.params }) + "\\n");
       reply({ timestamp: (seq += 1000) });
@@ -666,6 +669,47 @@ try {
     body: JSON.stringify({ conversationId: "", typing: true }),
   });
   assert.equal(typEmpty.status, 400, "typing sem conversa devolve 400");
+
+  // ---- Confirmação de leitura de saída (v1.4): POST /messages/read → rpc sendReceipt ----
+  // Contrato do jar 0.14.11: recipient ÚNICO = autor, targetTimestamp=[ts], type read.
+  // Sem parâmetro de grupo: em grupo o recibo vai ao autor de cada mensagem.
+  const readRes = await fetch(`${BASE}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", messageIds: ["+351910000001:1790000001000"] }),
+  });
+  assert.equal(readRes.status, 200, "read devolve 200");
+  let logRead = readFileSync(logPath, "utf8");
+  assert.ok(
+    logRead.includes('"sendReceipt"') &&
+      logRead.includes('"recipient":"+351910000001"') &&
+      logRead.includes('"targetTimestamp":[1790000001000]') &&
+      logRead.includes('"type":"read"'),
+    `read DM usa sendReceipt {recipient:autor, targetTimestamp:[ts], type:read}: ${logRead.slice(-400)}`,
+  );
+
+  const readGroupOffset = readFileSync(logPath, "utf8").length;
+  const readGroupRes = await fetch(`${BASE}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "grp1", messageIds: ["grp1:1790000002000"] }),
+  });
+  assert.equal(readGroupRes.status, 200, "read em grupo devolve 200");
+  const logReadGroup = readFileSync(logPath, "utf8").slice(readGroupOffset);
+  assert.ok(
+    logReadGroup.includes('"sendReceipt"') &&
+      logReadGroup.includes('"recipient":"+351910000001"') &&
+      logReadGroup.includes('"targetTimestamp":[1790000002000]') &&
+      !logReadGroup.includes('"groupId"'),
+    `read em grupo vai ao autor (sem groupId): ${logReadGroup.slice(-400)}`,
+  );
+
+  const readEmpty = await fetch(`${BASE}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "", messageIds: [] }),
+  });
+  assert.equal(readEmpty.status, 400, "read sem conversa devolve 400");
 
   // ---- Imagens: receber (todos os anexos + url), /media/:id e enviar ----
   const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";

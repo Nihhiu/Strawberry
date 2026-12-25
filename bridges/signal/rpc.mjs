@@ -340,6 +340,15 @@ export function createSignalCli({ onNotify, onExit } = {}) {
      */
     sendTyping: (params) => accountRequest("sendTyping", params),
     /**
+     * Recibo de leitura (método `sendReceipt`). Contrato verificado no jar
+     * 0.14.11 (SendReceiptCommand): `recipient` ÚNICO (string — ao contrário
+     * do sendTyping, não é lista), `--target-timestamp` lista de Longs (JSON
+     * `targetTimestamp`), `--type` opcional `read|viewed` (default read).
+     * NÃO há parâmetro de grupo: Manager.sendReadReceipt(Single, List<Long>)
+     * envia o recibo ao AUTOR das mensagens — em grupo, uma chamada por autor.
+     */
+    sendReceipt: (params) => accountRequest("sendReceipt", params),
+    /**
      * Editar uma mensagem própria: é o método `send` com `editTimestamp`
      * (ts da mensagem original) — assinatura verificada na fonte do
      * signal-cli (client/src/jsonrpc.rs, master): send tem o parâmetro

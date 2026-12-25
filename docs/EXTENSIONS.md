@@ -1,4 +1,4 @@
-# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 + v1.3 aditivo
+# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 + v1.3 + v1.4 aditivo
 
 Uma extensão liga uma plataforma de mensagens à caixa de entrada unificada
 **sem correr dentro do WebView**. É um servidor (bridge) ou, mais tarde, um
@@ -43,6 +43,7 @@ POST /messages/react { messageId, reaction }
 POST /messages/hide { conversationId, messageId }   (opcional; ver abaixo)
 POST /messages/delete { messageId }                 (v1.2, opcional; ver abaixo)
 POST /messages/typing { conversationId, typing }    (opcional; ver abaixo)
+POST /messages/read { conversationId, messageIds }  (v1.4, opcional; ver abaixo)
 GET  /events                    → SSE, `data: <ProviderEvent JSON>`
 ```
 
@@ -96,6 +97,13 @@ quando o provider a suporta).
 - **`GET /conversations/:id/messages/search?q=…&limit=…` — pesquisa no histórico do provider.** Opcional; devolve `{ "messages": Message[], "total"?: number }` (a bridge pode limitar os resultados devolvidos e declarar o total real). Só declarar a capability `"search"` no manifesto/`capabilities` quando o handler pesquisa mesmo o histórico do provider. Sem handler, o harness responde **501** — a app faz fallback honesto para pesquisa local sobre as mensagens já carregadas e indica isso na interface. Nunca declarar `search` se a bridge apenas filtra a cache local da app.
 - **`search` no stdio:** mesmo contrato, com `params: { conversationId, q, limit? }` → `{ messages, total? }`, e 501 quando não implementado.
 
+**Bridge v1.4 (aditivo — manifestos `bridge/1.1` continuam válidos):**
+
+- **`POST /messages/read { conversationId, messageIds }` — confirmação de leitura de saída (dispatch `read`).** A app avisa o provider de que estas mensagens foram lidas localmente, para o remetente ver o "lido/visto" na plataforma dele. Só é chamado quando a definição "Enviar confirmação de leitura ao servidor" está ligada (ligada por omissão), só em conversas com a capability `readReceipts`, e só com o **diff de ids recém-lidos** — sem reenvio retroativo: ler com a definição desligada e ligá-la depois não envia recibos atrasados. Sem handler, o harness responde **501 honesto** e a app ignora (fire-and-forget, como o typing; o estado local de leitura — badge/`readMessageIds` — nunca depende deste envio).
+- **Semântica por provider:** `messageIds` são os ids recém-lidos localmente. Bridges com recibo **por mensagem** (WhatsApp: `readMessages(keys)` do Baileys; Signal: `sendReceipt` do signal-cli, que vai ao autor de cada mensagem — sem parâmetro de grupo) confirmam cada um; bridges com recibo **cumulativo** (Matrix: `m.read`) podem usar só o último id. Só declarar a capability `readReceipts` quando o handler confirma mesmo a leitura no upstream.
+- **Clarificação da capability `readReceipts`:** a partir da v1.4 significa **enviar** confirmação de leitura. Receber o "lida" das minhas mensagens continua a ser o `status: "read"` via `message.updated` — as duas direções são independentes.
+- **No stdio:** método `read` com `params: { conversationId, messageIds }` → `{ ok: true }`, 501 quando não implementado.
+
 **Transporte stdio (M2 — desktop, zero portas):** com `transport: "sidecar"`
 (manifesto) e o harness a correr com `STRAWBERRY_TRANSPORT=stdio`, os mesmos
 handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
@@ -108,7 +116,7 @@ handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
 ```
 
 Métodos: `health`, `capabilities`, `conversations`, `messages`, `search`, `send`,
-`edit`, `react`, `delete`, `hide`, `getMedia` (devolve `{contentType,
+`edit`, `react`, `delete`, `read`, `hide`, `getMedia` (devolve `{contentType,
 dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout` — mesma
 semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
 supervisiona estes processos e faz a ponte (`bridge_rpc` + eventos Tauri

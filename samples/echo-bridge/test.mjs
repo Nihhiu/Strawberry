@@ -63,6 +63,14 @@ try {
   const deleted = after.find((m) => m.id === sent.id);
   assert.equal(deleted.deleted, true);
   assert.equal(deleted.attachments, undefined);
+
+  // v1.4: confirmação de leitura de saída aceite pela referência.
+  const readRes = await fetch(`${BASE}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "echo", messageIds: ["echo-1"] }),
+  });
+  assert.equal((await readRes.json()).ok, true, "read (v1.4) aceite");
 } finally {
   child.kill("SIGKILL");
 }

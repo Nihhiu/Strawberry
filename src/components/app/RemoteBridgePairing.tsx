@@ -3,6 +3,7 @@ import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { createBridgeAdapter } from "../../lib/extensions/bridge";
+import type { Account } from "../../lib/extensions/accounts";
 import type { InstalledExtension } from "../../lib/extensions/manifest";
 import { isRemoteEndpoint, parsePairingCode, type PairingError } from "../../lib/extensions/pairing";
 import { hasBridgeToken, setBridgeToken, useAppStore } from "../../lib/store";
@@ -18,16 +19,22 @@ import { Input } from "../ui/Input";
  * liga. Endpoint fora de localhost liga automaticamente o modo remoto
  * (sem processo local — ver effectiveRemote em store.ts).
  */
-export function RemoteBridgePairing({ ext }: { ext: InstalledExtension }) {
+export function RemoteBridgePairing({
+  ext,
+  account,
+}: {
+  ext: InstalledExtension;
+  account: Account;
+}) {
   const { t } = useI18n();
-  const setExtensionEndpoint = useAppStore((s) => s.setExtensionEndpoint);
-  const connectExtension = useAppStore((s) => s.connectExtension);
+  const setAccountEndpoint = useAppStore((s) => s.setAccountEndpoint);
+  const connectAccount = useAppStore((s) => s.connectAccount);
   const [codeText, setCodeText] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState<"test" | "apply" | null>(null);
   const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [tokenActive, setTokenActive] = useState(() => hasBridgeToken(ext.manifest.id));
+  const [tokenActive, setTokenActive] = useState(() => hasBridgeToken(account.id));
 
   const parseErrorText = (error: PairingError): string => {
     switch (error) {
@@ -49,7 +56,7 @@ export function RemoteBridgePairing({ ext }: { ext: InstalledExtension }) {
   /** Endpoint/token candidatos a partir do código colado ou dos campos atuais. */
   function candidate(): { endpoint: string; token?: string } | { errorText: string } {
     const manualToken = tokenInput.trim() || undefined;
-    if (!codeText.trim()) return { endpoint: ext.endpoint, token: manualToken };
+    if (!codeText.trim()) return { endpoint: account.endpoint, token: manualToken };
     const parsed = parsePairingCode(codeText);
     if ("error" in parsed) return { errorText: parseErrorText(parsed.error) };
     if (parsed.code.id && parsed.code.id !== ext.manifest.id) {
@@ -61,6 +68,7 @@ export function RemoteBridgePairing({ ext }: { ext: InstalledExtension }) {
   async function testCandidate(endpoint: string, token?: string): Promise<string | null> {
     try {
       const adapter = createBridgeAdapter(
+        account.id,
         ext.manifest.id,
         endpoint,
         ext.manifest.capabilities,
@@ -108,18 +116,18 @@ export function RemoteBridgePairing({ ext }: { ext: InstalledExtension }) {
     }
     // Endpoint novo primeiro (limpa o token antigo e desliga), token depois:
     // a ordem garante que o token nunca fica associado ao endpoint anterior.
-    if (cand.endpoint !== ext.endpoint) {
-      setExtensionEndpoint(ext.manifest.id, cand.endpoint);
+    if (cand.endpoint !== account.endpoint) {
+      setAccountEndpoint(account.id, cand.endpoint);
     }
-    setBridgeToken(ext.manifest.id, cand.token ?? null);
+    setBridgeToken(account.id, cand.token ?? null);
     setTokenActive(typeof cand.token === "string" && cand.token.length > 0);
     setBusy(null);
     setStatus({ kind: "ok", text: t("pairing.applied") });
-    void connectExtension(ext.manifest.id);
+    void connectAccount(account.id);
   }
 
   const cand = candidate();
-  const effectiveEndpoint = "endpoint" in cand ? cand.endpoint : ext.endpoint;
+  const effectiveEndpoint = "endpoint" in cand ? cand.endpoint : account.endpoint;
   const insecure =
     isRemoteEndpoint(effectiveEndpoint) && effectiveEndpoint.toLowerCase().startsWith("http://");
 

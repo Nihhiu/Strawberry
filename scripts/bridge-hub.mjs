@@ -14,7 +14,7 @@
 // No browser, a app pede a este hub (modo --control-only, porta 8795) para
 // arrancar a bridge ao ligar e pará-la ao desligar, tal como no desktop.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,10 +23,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Bridges conhecidas: id -> pasta/ficheiro e env obrigatórias. */
 const BRIDGES = {
-  echo:       { dir: "samples/echo-bridge", port: 8787, needs: [] },
-  telegram:   { dir: "bridges/telegram-bot", port: 8788, needs: ["TELEGRAM_BOT_TOKEN"] },
-  matrix:     { dir: "bridges/matrix", port: 8789, needs: ["MATRIX_USER_ID"] },
-  email:      { dir: "bridges/email", port: 8790, needs: ["IMAP_HOST", "IMAP_USER", "IMAP_PASS"] },
   whatsapp:   { dir: "bridges/whatsapp", port: 8791, needs: [] },
   signal:     { dir: "bridges/signal", port: 8792, needs: [] },
   instagram:  { dir: "bridges/instagram", port: 8793, needs: [] },
@@ -57,16 +53,42 @@ if (listMode) {
 const children = new Map();
 let shuttingDown = false;
 
-function start(key, dirAbs) {
+/** Migra a sess?o legada (bridges/<x>/session) para a primeira conta quando
+ *  a pasta da conta ainda n?o tem mensagens (Signal/WhatsApp n?o reenviam hist?rico). */
+function migrateLegacySession(id, dirAbs, sessionAbs) {
+  const short = String(dirAbs).split(/[\\/]/).filter(Boolean).pop();
+  if (id !== `com.strawberry.${short}`) return;
+  const legacy = join(dirAbs, "session");
+  if (!existsSync(legacy) || resolve(legacy) === resolve(sessionAbs)) return;
+  let hasMessages = false;
+  try {
+    const store = JSON.parse(readFileSync(join(sessionAbs, "bridge-store.json"), "utf8"));
+    hasMessages = Object.values(store.messagesByConv ?? {}).some((list) => Array.isArray(list) && list.length > 0);
+  } catch { /* sem store ainda */ }
+  if (hasMessages) return;
+  try {
+    mkdirSync(sessionAbs, { recursive: true });
+    cpSync(legacy, sessionAbs, { recursive: true, force: true });
+  } catch { /* best-effort */ }
+}
+
+function start(key, dirAbs, envOverrides = {}) {
   const dir = dirAbs ?? (BRIDGES[key] ? join(ROOT, BRIDGES[key].dir) : null);
   if (!dir) { console.error(`[hub] ${key}: pasta da bridge desconhecida`); return null; }
   const script = join(dir, "server.mjs");
   if (!existsSync(script)) { console.error(`[hub] ${key}: ${script} não existe`); return null; }
   const existing = children.get(key);
   if (existing && !existing.killed) return existing;
+  const env = { ...process.env };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v !== undefined && v !== null) env[k] = String(v);
+  }
+  if (envOverrides.STRAWBERRY_SESSION_DIR) {
+    mkdirSync(envOverrides.STRAWBERRY_SESSION_DIR, { recursive: true });
+  }
   const child = spawn(process.execPath, [script], {
     cwd: dir,
-    env: { ...process.env },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const tag = `[${key}]`;
@@ -98,7 +120,7 @@ function stopAll() {
 }
 
 /** Pasta absoluta validada para um pedido de controlo (dentro da raiz). */
-function resolveControlDir(id, dirParam) {
+function resolveControlDir(id, dirParam, extensionId) {
   if (dirParam) {
     const clean = dirParam.replace(/\\/g, "/");
     const segments = clean.split("/").filter(Boolean);
@@ -107,9 +129,19 @@ function resolveControlDir(id, dirParam) {
     if (abs !== ROOT && !abs.startsWith(ROOT + sep)) return null;
     return existsSync(join(abs, "server.mjs")) ? abs : null;
   }
-  const short = id.split(".").pop();
+  const short = (extensionId || id).split(".").pop();
   const b = BRIDGES[short];
   return b ? join(ROOT, b.dir) : null;
+}
+
+/** Pasta de sessão absoluta validada (relativa, dentro da raiz); null se inválida. */
+function resolveControlSessionDir(sessionDir) {
+  const clean = String(sessionDir).replace(/\\/g, "/");
+  const segments = clean.split("/").filter(Boolean);
+  if (!clean || clean.startsWith("/") || /^[a-z]:/i.test(clean) || segments.includes("..")) return null;
+  const abs = resolve(ROOT, clean);
+  if (abs !== ROOT && !abs.startsWith(ROOT + sep)) return null;
+  return abs;
 }
 
 function startControlServer() {
@@ -128,14 +160,39 @@ function startControlServer() {
       if (req.method === "OPTIONS") { res.writeHead(204, CORS); return res.end(); }
       if (url.pathname === "/health" && req.method === "GET")
         return json(res, 200, { ok: true, control: true, running: [...children.keys()] });
-      // A app (browser) pede: POST /start?id=<manifest-id>&dir=<localBridgeDir>
-      // ou POST /stop?id=<manifest-id>. Resposta rápida: quem confirma é o
+      // A app (browser) pede:
+      // POST /start?id=<accountId>&dir=<localBridgeDir>&extensionId=<manifest-id>
+      //   &port=<porta opcional>&sessionDir=<caminho relativo opcional>
+      // ou POST /stop?id=<accountId>. Resposta rápida: quem confirma é o
       // /health da própria bridge.
       if (url.pathname === "/start" && req.method === "POST") {
         const id = url.searchParams.get("id") ?? "";
-        const dir = resolveControlDir(id, url.searchParams.get("dir"));
+        const extensionId = url.searchParams.get("extensionId") ?? "";
+        const dir = resolveControlDir(id, url.searchParams.get("dir"), extensionId);
         if (!id || !dir) return json(res, 400, { ok: false, error: "sem bridge local declarada para este id" });
-        const child = start(id, dir);
+        let sessionAbs = null;
+        const sessionParam = url.searchParams.get("sessionDir");
+        if (sessionParam) {
+          sessionAbs = resolveControlSessionDir(sessionParam);
+          if (!sessionAbs) return json(res, 400, { ok: false, error: "sessionDir inválido" });
+        }
+        let port = null;
+        const portParam = url.searchParams.get("port");
+        if (portParam) {
+          port = Number(portParam);
+          if (!Number.isInteger(port) || port < 1 || port > 65535)
+            return json(res, 400, { ok: false, error: "port inválido" });
+        } else {
+          const b = BRIDGES[(extensionId || id).split(".").pop()];
+          if (b) port = b.port;
+        }
+        const envOverrides = { STRAWBERRY_ACCOUNT_ID: id };
+        if (port != null) envOverrides.PORT = String(port);
+        if (sessionAbs) {
+          migrateLegacySession(extensionId || id, dir, sessionAbs);
+          envOverrides.STRAWBERRY_SESSION_DIR = sessionAbs;
+        }
+        const child = start(id, dir, envOverrides);
         if (!child) return json(res, 500, { ok: false, error: "falha ao arrancar a bridge (vê o log do hub)" });
         console.log(`[hub] ${id} arrancada sob pedido (pid ${child.pid})`);
         return json(res, 200, { ok: true, pid: child.pid });

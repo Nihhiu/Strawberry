@@ -128,6 +128,7 @@ try {
   const caps = await (await fetch(`${base}/capabilities`)).json();
   assert.ok(caps.capabilities.includes("sendText") && caps.capabilities.includes("edit"));
   assert.ok(caps.capabilities.includes("delete"), "capabilities inclui delete (v1.2)");
+  assert.ok(caps.capabilities.includes("readReceipts"), "capabilities inclui readReceipts (v1.4)");
   // Delete remoto roteado até ao handler: offline deve falhar no handler (409
   // "não está ligado"), não 404/501 de rota ausente.
   const delRes = await fetch(`${base}/messages/delete`, {
@@ -136,6 +137,17 @@ try {
     body: JSON.stringify({ messageId: "com.strawberry.whatsapp:offline:1" }),
   });
   assert.equal(delRes.status, 409);
+  // v1.4: read roteado até ao handler: offline deve falhar no handler (409
+  // "não está ligado"), não 404/501 de rota ausente.
+  const readRes = await fetch(`${base}/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationId: "com.strawberry.whatsapp:offline@s.whatsapp.net",
+      messageIds: ["com.strawberry.whatsapp:offline@s.whatsapp.net:1"],
+    }),
+  });
+  assert.equal(readRes.status, 409);
 } finally {
   child.kill();
 }

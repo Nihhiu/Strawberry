@@ -25,8 +25,8 @@ use tauri::{AppHandle, Emitter};
 use reqwest::blocking::Client;
 
 pub const PROVIDER_ID: &str = "com.strawberry.matrix";
-const CAPABILITIES: [&str; 8] = [
-    "sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups",
+const CAPABILITIES: [&str; 9] = [
+    "sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups",
 ];
 const DEFAULT_HOMESERVER: &str = "https://matrix.org";
 
@@ -1235,6 +1235,28 @@ pub fn dispatch(state: &Arc<Mutex<MatrixState>>, method: &str, params: Value) ->
             matrix_req(http_client(), &hs, &token, "PUT", &path, Some(&body))?;
             Ok(json!({ "ok": true }))
         }
+        "read" => {
+            // Bridge v1.4: recibo CUMULATIVO — só o último messageId interessa:
+            // POST /_matrix/client/v3/rooms/{roomId}/receipt/m.read/{eventId}.
+            let ids: Vec<String> = params
+                .get("messageIds")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().map(as_string).collect())
+                .unwrap_or_default();
+            let last = match ids.last() {
+                Some(id) => id.clone(),
+                None => return Ok(json!({ "ok": true })),
+            };
+            let (room_id, event_id) = lookup_ref(state, &json!({ "messageId": last }))?;
+            let (hs, token) = ensure_token(state)?;
+            let path = format!(
+                "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
+                pct_encode(&room_id),
+                pct_encode(&event_id)
+            );
+            matrix_req(http_client(), &hs, &token, "POST", &path, Some(&json!({})))?;
+            Ok(json!({ "ok": true }))
+        }
         "search" => Err("search não implementado nesta bridge".to_string()),
         "hide" => Err("hide não implementado nesta bridge".to_string()),
         "getMedia" => Err("media não suportado nesta bridge".to_string()),
@@ -1417,6 +1439,7 @@ mod tests {
         let caps = caps.get("capabilities").and_then(|c| c.as_array()).expect("caps array");
         assert!(caps.iter().any(|c| c.as_str() == Some("delete")));
         assert!(caps.iter().any(|c| c.as_str() == Some("typing")));
+        assert!(caps.iter().any(|c| c.as_str() == Some("readReceipts")));
         let convs = dispatch(&state, "conversations", json!({})).expect("conversations");
         assert_eq!(convs.as_array().map(|a| a.len()), Some(0));
         // messages de sala desconhecida: backfill falha (porta 9) -> [] honesto.
@@ -1427,6 +1450,13 @@ mod tests {
         assert!(dispatch(&state, "edit", json!({ "messageId": "x:y", "text": "t" })).is_err());
         assert!(dispatch(&state, "delete", json!({ "messageId": "x:y" })).is_err());
         assert!(dispatch(&state, "react", json!({ "messageId": "x:y", "reaction": "❤️" })).is_err());
+        // v1.4: read de id desconhecido -> erro claro sem rede; sem ids -> ok noop.
+        assert!(dispatch(&state, "read", json!({ "conversationId": "!r:x", "messageIds": ["x:y"] })).is_err());
+        assert!(dispatch(&state, "read", json!({ "conversationId": "!r:x", "messageIds": [] }))
+            .expect("read vazio")
+            .get("ok")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false));
         // send vazio -> erro claro.
         assert!(dispatch(&state, "send", json!({ "conversationId": "!r:x", "text": " " })).is_err());
         // Honestidade do harness: hide/getMedia/auth sem handler.

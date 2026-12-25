@@ -2,11 +2,14 @@ import { AnimatePresence, motion } from "motion/react";
 import { Paperclip, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
+import { conversationDetail } from "../../../lib/conversationDetail";
 import { useI18n } from "../../../lib/i18n";
 import { PLATFORMS, type Conversation, type Message } from "../../../lib/providers/types";
+import { providerIconSrc } from "../../../lib/extensions/icons";
 import { useAppStore } from "../../../lib/store";
 import { Avatar } from "../../ui/Avatar";
 import { Button, IconButton } from "../../ui/Button";
+import { ProviderIcon } from "../../ui/ProviderIcon";
 import { Switch } from "../../ui/Switch";
 
 interface ContactDrawerProps {
@@ -22,6 +25,9 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
   const muted = useAppStore((s) => (s.mutedConversationIds ?? []).includes(conversation.id));
   const setConversationMuted = useAppStore((s) => s.setConversationMuted);
   const platformColor = PLATFORMS[conversation.platformId]?.color ?? "#FF2D55";
+  const providerIcon = providerIconSrc(conversation.providerId, conversation.platformId);
+  // Contexto do contacto sem repetir a plataforma (esta fica só em «Plataforma ligada»).
+  const detail = conversationDetail(conversation, t("chat.groupCap"));
 
   // Chave estável por mensagem+índice: anexos com o mesmo nome nunca colidem.
   const sharedFiles = messages.flatMap((m) =>
@@ -50,12 +56,11 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
             aria-label="Contact info"
           >
             <div className="flex items-start justify-between">
+              {/* Sem dot no avatar: o estado e a plataforma já têm o seu lugar próprio no drawer. */}
               <Avatar
                 initials={conversation.initials}
                 size="xl"
                 tone={conversation.tone}
-                online={conversation.online}
-                platformColor={platformColor}
                 src={conversation.avatarUrl}
               />
               <IconButton variant="ghost" size="sm" aria-label={t("chat.close")} onClick={onClose}>
@@ -63,7 +68,7 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
               </IconButton>
             </div>
             <h2 className="mt-4 text-[17px] font-semibold">{conversation.title}</h2>
-            <p className="text-[12px] text-ink-muted">{conversation.subtitle ?? conversation.platformName}</p>
+            {detail && <p className="mt-0.5 text-[12px] text-ink-muted">{detail}</p>}
 
             {/* Resumo real da conversa: dá conteúdo útil ao drawer alto (mobile). */}
             <dl className="mt-4 grid grid-cols-3 gap-1.5">
@@ -122,7 +127,19 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
               <div className="border-t border-line pt-3">
                 <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">{t("chat.linkedPlatform")}</h3>
                 <p className="mt-1.5 flex items-center gap-2">
-                  <span className="size-2.5 rounded-full" style={{ background: platformColor }} />
+                  {providerIcon ? (
+                    <ProviderIcon
+                      providerId={conversation.providerId}
+                      platformId={conversation.platformId}
+                      platformName={conversation.platformName}
+                      platformColor={platformColor}
+                      size={14}
+                      rounded="soft"
+                      background="platform"
+                    />
+                  ) : (
+                    <span className="size-2.5 rounded-full" style={{ background: platformColor }} />
+                  )}
                   {conversation.platformName}
                 </p>
               </div>

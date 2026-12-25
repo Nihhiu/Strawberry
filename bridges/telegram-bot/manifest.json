@@ -2,7 +2,7 @@
   "id": "com.strawberry.telegram",
   "name": "Telegram (bot)",
   "version": "1.0.0",
-  "description": "Bot API oficial. Corre bridges/telegram-bot com TELEGRAM_BOT_TOKEN=<token do @BotFather>. Fala como bot, não como a tua conta pessoal.",
+  "description": "Connect a Telegram bot to your chats. Messages are sent as a bot, not from your personal Telegram account.",
   "platform": { "name": "Telegram", "color": "#2AABEE" },
   "transport": "sidecar",
   "entrypoint": "server.mjs",

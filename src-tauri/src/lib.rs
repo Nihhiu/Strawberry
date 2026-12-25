@@ -73,16 +73,41 @@ struct Bridges(Mutex<HashMap<String, BridgeProc>>);
 /// `localBridgeDir`. Manifestos novos declaram a pasta no próprio manifesto.
 fn bridge_script(id: &str) -> Option<&'static str> {
     match id {
-        "com.strawberry.echo" => Some("samples/echo-bridge"),
-        "com.strawberry.telegram" => Some("bridges/telegram-bot"),
-        "com.strawberry.matrix" => Some("bridges/matrix"),
-        "com.strawberry.email" => Some("bridges/email"),
         "com.strawberry.whatsapp" => Some("bridges/whatsapp"),
         "com.strawberry.signal" => Some("bridges/signal"),
         "com.strawberry.instagram" => Some("bridges/instagram"),
         "com.strawberry.messenger" => Some("bridges/messenger"),
         _ => None,
     }
+}
+
+/// Valida e cria a pasta de sessão de uma conta (relativa à raiz do projeto):
+/// recusa caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
+fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = session_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err(format!("sessionDir inválido (absoluto): {raw}"));
+    }
+    let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() || segments.iter().any(|s| *s == "..") {
+        return Err(format!("sessionDir inválido: {raw}"));
+    }
+    let abs = root.join(&normalized);
+    std::fs::create_dir_all(&abs)
+        .map_err(|e| format!("criar pasta de sessão falhou ({}): {e}", abs.display()))?;
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("raiz do projeto inválida: {e}"))?;
+    let abs_canon = abs
+        .canonicalize()
+        .map_err(|e| format!("pasta de sessão inválida ({}): {e}", abs.display()))?;
+    if !abs_canon.starts_with(&root_canon) {
+        return Err(format!("sessionDir fora do projeto recusado: {}", abs.display()));
+    }
+    Ok(Some(strip_verbatim_prefix(abs_canon)))
 }
 
 /// Raiz do projeto: sobe a partir do cwd e do executável até encontrar `bridges/`.
@@ -164,9 +189,67 @@ fn bridge_log_file(root: &Path, id: &str) -> PathBuf {
         .join(format!("{}.log", safe_log_name(id)))
 }
 
-fn spawn_bridge(id: &str, dir: Option<String>) -> Result<Child, String> {
+/// C?pia recursiva simples (migra??o de sess?o legada para a conta).
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// A pasta de sess?o da conta j? tem mensagens guardadas?
+fn session_store_has_messages(session_dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(session_dir.join("bridge-store.json")) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    v.get("messagesByConv")
+        .and_then(|m| m.as_object())
+        .map(|o| {
+            o.values().any(|list| {
+                list.as_array().map(|a| !a.is_empty()).unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Migra a sess?o legada (bridges/<plataforma>/session) para a primeira conta
+/// da extens?o quando a pasta da conta ainda n?o tem mensagens. Sem isto, o
+/// Signal/WhatsApp perdiam o hist?rico antigo na migra??o para multi-conta.
+fn migrate_legacy_session(id: &str, bridge_dir: &Path, session_dir: &Path) {
+    let Some(short) = bridge_dir.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if id != format!("com.strawberry.{short}") {
+        return;
+    }
+    let legacy = bridge_dir.join("session");
+    if !legacy.is_dir() || legacy == session_dir || session_store_has_messages(session_dir) {
+        return;
+    }
+    let _ = copy_dir_recursive(&legacy, session_dir);
+}
+
+fn spawn_bridge(
+    id: &str,
+    dir: Option<String>,
+    session_dir: Option<PathBuf>,
+) -> Result<Child, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
+    if let Some(sd) = &session_dir {
+        migrate_legacy_session(id, &dir, sd);
+    }
     let script = dir.join("server.mjs");
     if !script.is_file() {
         return Err(format!("script da bridge não encontrado: {}", script.display()));
@@ -200,9 +283,13 @@ fn spawn_bridge(id: &str, dir: Option<String>) -> Result<Child, String> {
     let mut cmd = Command::new("node");
     cmd.arg(&script)
         .current_dir(&dir)
+        .env("STRAWBERRY_ACCOUNT_ID", id)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(session) = session_dir {
+        cmd.env("STRAWBERRY_SESSION_DIR", session);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -248,9 +335,17 @@ pub(crate) fn bridge_event_name(id: &str) -> String {
 /// NDJSON do protocolo — uma thread lê linhas, resolve os pedidos
 /// pendentes por id e reemite as notificações `event` como eventos Tauri
 /// `bridge-event-<id sanitizado>` para o frontend. stderr continua no ficheiro de log.
-fn spawn_bridge_stdio(id: &str, dir: Option<String>, app: AppHandle) -> Result<BridgeProc, String> {
+fn spawn_bridge_stdio(
+    id: &str,
+    dir: Option<String>,
+    session_dir: Option<PathBuf>,
+    app: AppHandle,
+) -> Result<BridgeProc, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
+    if let Some(sd) = &session_dir {
+        migrate_legacy_session(id, &dir, sd);
+    }
     let script = dir.join("server.mjs");
     if !script.is_file() {
         return Err(format!("script da bridge não encontrado: {}", script.display()));
@@ -265,9 +360,13 @@ fn spawn_bridge_stdio(id: &str, dir: Option<String>, app: AppHandle) -> Result<B
     cmd.arg(&script)
         .current_dir(&dir)
         .env("STRAWBERRY_TRANSPORT", "stdio")
+        .env("STRAWBERRY_ACCOUNT_ID", id)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr);
+    if let Some(session) = session_dir {
+        cmd.env("STRAWBERRY_SESSION_DIR", session);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -350,6 +449,7 @@ fn start_bridge(
     id: String,
     dir: Option<String>,
     stdio: bool,
+    session_dir: Option<String>,
     app: AppHandle,
     bridges: State<'_, Bridges>,
 ) -> Result<String, String> {
@@ -441,10 +541,12 @@ fn start_bridge(
         return Ok(format!("{id} arrancou (nativo Rust in-process)"));
     }
 
+    let root = project_root()?;
+    let session_abs = resolve_session_dir(&root, session_dir.as_deref())?;
     let proc_ = if stdio {
-        spawn_bridge_stdio(&id, dir, app)?
+        spawn_bridge_stdio(&id, dir, session_abs, app)?
     } else {
-        BridgeProc::http(spawn_bridge(&id, dir)?)
+        BridgeProc::http(spawn_bridge(&id, dir, session_abs)?)
     };
     let (pid, modo) = match &proc_ {
         BridgeProc::Process { child, .. } => (child.id(), if stdio { "stdio" } else { "http" }),

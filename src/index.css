@@ -166,6 +166,9 @@
     0 2px 8px color-mix(in srgb, #4a1f2a 4%, transparent);
   --shadow-float: 0 24px 60px color-mix(in srgb, #2b0f18 16%, transparent),
     0 6px 18px color-mix(in srgb, #4a1f2a 6%, transparent);
+  /* Sombra do menu no wrapper do Popper: segue o clip-path da abertura por altura. */
+  --shadow-float-drop: drop-shadow(0 24px 60px color-mix(in srgb, #2b0f18 16%, transparent))
+    drop-shadow(0 6px 18px color-mix(in srgb, #4a1f2a 6%, transparent));
 
   --focus-glow: 0 0 0 1.6px var(--accent-rose), 0 0 24px color-mix(in srgb, var(--accent-berry) 16%, transparent);
   --ring-focus: var(--accent-rose);
@@ -232,6 +235,7 @@
     0 2px 10px color-mix(in srgb, var(--accent-pink) 28%, transparent);
   --shadow-card: 0 10px 24px #00000038, 0 2px 6px #00000024;
   --shadow-float: 0 24px 60px #08040780, 0 6px 18px #00000040;
+  --shadow-float-drop: drop-shadow(0 24px 60px #08040780) drop-shadow(0 6px 18px #00000040);
 
   --focus-glow: 0 0 0 1.6px var(--accent-rose), 0 0 26px color-mix(in srgb, var(--accent-berry) 28%, transparent);
   --ring-focus: var(--accent-rose);
@@ -1756,55 +1760,159 @@
   animation: popover-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
-/* Dropdown (Radix DropdownMenu.Content): estica a abrir, comprime a fechar.
-   Ancorado no trigger via --radix-popper-transform-origin (herdado do wrapper),
-   com fallback para o nome específico do menu; `scale` individual (nunca
-   `transform`) para compor com o Popper inline, e a animação vive no contentor
-   para o Presence esperar pelo sair. */
+/* Dropdown (Radix DropdownMenu.Content / ContextMenu.Content): a caixa abre e
+   fecha mudando só a altura visível — `clip-path: inset` revela a partir da
+   aresta ancorada ao trigger (topo em side=bottom, base em side=top, etc.),
+   sem escalar, comprimir nem deslocar o conteúdo. A sombra vive no wrapper do
+   Popper (`filter: drop-shadow`) para acompanhar a forma revelada em vez de ser
+   cortada pelo clip-path, e a animação fica no Content para o Presence esperar
+   a saída. */
+[data-radix-popper-content-wrapper]:has(> .dropdown-popover) {
+  filter: var(--shadow-float-drop);
+}
+
+.dropdown-popover {
+  --dropdown-clip-radius: 16px;
+  --dropdown-clip: inset(0 0 100% 0 round var(--dropdown-clip-radius));
+}
+
+.dropdown-popover[data-side="top"] {
+  --dropdown-clip: inset(100% 0 0 0 round var(--dropdown-clip-radius));
+}
+
+.dropdown-popover[data-side="left"] {
+  --dropdown-clip: inset(0 0 0 100% round var(--dropdown-clip-radius));
+}
+
+.dropdown-popover[data-side="right"] {
+  --dropdown-clip: inset(0 100% 0 0 round var(--dropdown-clip-radius));
+}
+
 @keyframes dropdown-in {
   from {
-    opacity: 0;
-    scale: 1 0.86;
-    filter: blur(3px);
+    clip-path: var(--dropdown-clip);
   }
   to {
-    opacity: 1;
-    scale: 1 1;
-    filter: blur(0px);
+    clip-path: inset(0 0 0 0 round var(--dropdown-clip-radius));
   }
 }
 
 @keyframes dropdown-out {
   from {
-    opacity: 1;
-    scale: 1 1;
-    filter: blur(0px);
+    clip-path: inset(0 0 0 0 round var(--dropdown-clip-radius));
   }
   to {
-    opacity: 0;
-    scale: 0.98 0.82;
-    filter: blur(2px);
+    clip-path: var(--dropdown-clip);
   }
-}
-
-.dropdown-popover {
-  transform-origin: var(
-    --radix-popper-transform-origin,
-    var(--radix-dropdown-menu-content-transform-origin, center)
-  );
 }
 
 .dropdown-popover[data-state="open"] {
-  animation: dropdown-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dropdown-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .dropdown-popover[data-state="closed"] {
   animation: dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
+/* Conteúdo entra em cascata, um item de cada vez, por `opacity` pura (sem
+   translate, scale nem blur) enquanto a altura se abre; na saída desvanecem
+   juntos sem atrasar o unmount. O tray de anexos mantém a sua própria cascata
+   `.attach-option` e fica excluído. */
+@keyframes dropdown-item-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dropdown-item-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.dropdown-popover:not(.attach-tray) > :not([role="group"]),
+.dropdown-popover:not(.attach-tray) [role="group"] > * {
+  animation: dropdown-item-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--dropdown-item-i, 0) * 24ms + 20ms);
+}
+
+.dropdown-popover:not(.attach-tray)[data-state="closed"] > :not([role="group"]),
+.dropdown-popover:not(.attach-tray)[data-state="closed"] [role="group"] > * {
+  animation: dropdown-item-out 90ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation-delay: 0ms;
+}
+
+.dropdown-popover > :nth-child(1),
+.dropdown-popover [role="group"] > :nth-child(1) {
+  --dropdown-item-i: 0;
+}
+.dropdown-popover > :nth-child(2),
+.dropdown-popover [role="group"] > :nth-child(2) {
+  --dropdown-item-i: 1;
+}
+.dropdown-popover > :nth-child(3),
+.dropdown-popover [role="group"] > :nth-child(3) {
+  --dropdown-item-i: 2;
+}
+.dropdown-popover > :nth-child(4),
+.dropdown-popover [role="group"] > :nth-child(4) {
+  --dropdown-item-i: 3;
+}
+.dropdown-popover > :nth-child(5),
+.dropdown-popover [role="group"] > :nth-child(5) {
+  --dropdown-item-i: 4;
+}
+.dropdown-popover > :nth-child(6),
+.dropdown-popover [role="group"] > :nth-child(6) {
+  --dropdown-item-i: 5;
+}
+.dropdown-popover > :nth-child(7),
+.dropdown-popover [role="group"] > :nth-child(7) {
+  --dropdown-item-i: 6;
+}
+.dropdown-popover > :nth-child(8),
+.dropdown-popover [role="group"] > :nth-child(8) {
+  --dropdown-item-i: 7;
+}
+.dropdown-popover > :nth-child(9),
+.dropdown-popover [role="group"] > :nth-child(9) {
+  --dropdown-item-i: 8;
+}
+.dropdown-popover > :nth-child(10),
+.dropdown-popover [role="group"] > :nth-child(10) {
+  --dropdown-item-i: 9;
+}
+.dropdown-popover > :nth-child(11),
+.dropdown-popover [role="group"] > :nth-child(11) {
+  --dropdown-item-i: 10;
+}
+.dropdown-popover > :nth-child(12),
+.dropdown-popover [role="group"] > :nth-child(12) {
+  --dropdown-item-i: 11;
+}
+
+/* Reduced motion: sem corte nem cascata — tudo visível de imediato. */
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-popover,
+  .dropdown-popover > *,
+  .dropdown-popover [role="group"] > * {
+    animation: none !important;
+    animation-delay: 0ms !important;
+    clip-path: none !important;
+    opacity: 1;
+  }
+}
+
 /* Attachment tray (composer paperclip menu): grelha 2×3 (6 opções) de
    `DropdownItem` da plataforma (ui/Dropdown) dentro do `DropdownContent`, que
-   mantém `.dropdown-popover` para a entrada/saída do contentor. Cada item é
+   mantém `.dropdown-popover` para a entrada/saída do contentor (com raio 20 px
+   no corte da abertura). Cada item é
    embrulhado em `.attach-option` dentro de `.attach-tray` e entra em cascata
    row-major (fade + blur + subida/escala curtas, expo-out), com `--i` por
    opção no style. Stagger de 32 ms com 20 ms de arranque: o último item começa
@@ -1838,6 +1946,10 @@
     opacity: 0;
     filter: blur(3px);
   }
+}
+
+.attach-tray {
+  --dropdown-clip-radius: 20px;
 }
 
 .attach-tray .attach-option {

@@ -55,8 +55,14 @@ export function SidebarWireframe({
 
           <span aria-hidden className="my-[1px] h-px w-full bg-white/[0.12]" />
 
-          {/* Mensagens / Recent */}
-          <span className="h-[2.5px] w-[42%] rounded-pill bg-white/35" />
+          {/* Mensagens / Filtro + contador de não-lidas */}
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-[2px]">
+              <span className="h-[2.5px] w-[36%] rounded-pill bg-white/35" />
+              <span className="size-[2px] rotate-45 border-b border-r border-white/35" />
+            </span>
+            <span className="size-[2.5px] shrink-0 rounded-full bg-berry" />
+          </div>
           <div className="flex flex-col gap-[2.5px]">
             {[0, 1].map((row) => (
               <div key={row} className="flex h-[5px] items-center gap-[3px]">

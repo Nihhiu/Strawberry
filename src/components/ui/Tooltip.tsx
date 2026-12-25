@@ -14,6 +14,8 @@ export type TooltipProps = {
   align?: TooltipAlign;
   sideOffset?: number;
   delayDuration?: number;
+  /** Desativa o reposicionamento por colisão (ex.: tooltip ancorado junto ao fim de um painel). */
+  avoidCollisions?: boolean;
   className?: string;
 };
 
@@ -32,6 +34,7 @@ export function Tooltip({
   align = "center",
   sideOffset = 8,
   delayDuration = 220,
+  avoidCollisions = true,
   className,
 }: TooltipProps) {
   return (
@@ -42,6 +45,7 @@ export function Tooltip({
           side={side}
           align={align}
           sideOffset={sideOffset}
+          avoidCollisions={avoidCollisions}
           collisionPadding={8}
           className={cn(
             "z-[100] inline-flex h-6 select-none items-center whitespace-nowrap rounded-[7px] bg-panel px-2 font-sans text-[10.5px] font-semibold leading-none tracking-[0.005em] text-ink shadow-float outline-none",

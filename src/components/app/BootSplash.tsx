@@ -4,6 +4,7 @@ import { useI18n } from "../../lib/i18n";
 import { effectiveRemote, useAppStore } from "../../lib/store";
 import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
+import { ExtensionIcon } from "../ui/ExtensionIcon";
 
 /** Tempo máximo de splash: as ligações continuam em segundo plano. */
 const BOOT_SPLASH_TIMEOUT_MS = 10_000;
@@ -18,32 +19,33 @@ const BOOT_SPLASH_TIMEOUT_MS = 10_000;
 export function BootSplash() {
   const { t } = useI18n();
   const extensions = useAppStore((s) => s.extensions);
-  const connectingByExtension = useAppStore((s) => s.connectingByExtension);
-  const connectEnabledExtensionsOnBoot = useAppStore(
-    (s) => s.connectEnabledExtensionsOnBoot,
+  const accounts = useAppStore((s) => s.accounts);
+  const connectingByAccount = useAppStore((s) => s.connectingByAccount);
+  const connectEnabledAccountsOnBoot = useAppStore(
+    (s) => s.connectEnabledAccountsOnBoot,
   );
   // Candidatas fixadas no mount: o conjunto não muda com o estado das ligações.
   const [candidateIds] = useState(() =>
     useAppStore
       .getState()
-      .extensions.filter((e) => e.enabled && !effectiveRemote(e))
-      .map((e) => e.manifest.id),
+      .accounts.filter((a) => a.enabled && !effectiveRemote(a))
+      .map((a) => a.id),
   );
   const [hidden, setHidden] = useState(candidateIds.length === 0);
 
   useEffect(() => {
     if (candidateIds.length === 0) return;
-    void connectEnabledExtensionsOnBoot();
-  }, [candidateIds, connectEnabledExtensionsOnBoot]);
+    void connectEnabledAccountsOnBoot();
+  }, [candidateIds, connectEnabledAccountsOnBoot]);
 
   const candidates = candidateIds
-    .map((id) => extensions.find((e) => e.manifest.id === id))
-    .filter((e) => e !== undefined);
+    .map((id) => accounts.find((a) => a.id === id))
+    .filter((a) => a !== undefined);
   const settled =
     candidates.length > 0 &&
     candidates.every(
-      (e) =>
-        !connectingByExtension[e.manifest.id] && (e.connected || e.error !== undefined),
+      (a) =>
+        !connectingByAccount[a.id] && (a.connected || a.error !== undefined),
     );
 
   useEffect(() => {
@@ -70,23 +72,24 @@ export function BootSplash() {
         <p className="max-w-sm text-sm text-ink-secondary">{t("boot.subtitle")}</p>
       </div>
       <ul className="flex w-full max-w-xs flex-col gap-2">
-        {candidates.map((ext) => {
-          const id = ext.manifest.id;
-          const failed = !connectingByExtension[id] && !ext.connected && ext.error !== undefined;
+        {candidates.map((account) => {
+          const ext = extensions.find((e) => e.manifest.id === account.extensionId);
+          if (!ext) return null;
+          const id = account.id;
+          const failed = !connectingByAccount[id] && !account.connected && account.error !== undefined;
           return (
             <li
               key={id}
               className="flex items-center gap-3 rounded-panel border border-line-soft bg-panel px-3.5 py-2.5 text-left shadow-[0_1px_0_var(--glass-highlight)]"
             >
-              <span
-                aria-hidden="true"
-                className="size-2.5 shrink-0 rounded-full"
-                style={{ background: ext.manifest.platform.color }}
-              />
+              <ExtensionIcon manifest={ext.manifest} size={22} />
               <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {ext.manifest.platform.name}
+                {account.label}
+                <span className="ml-1.5 text-xs font-normal text-ink-muted">
+                  {ext.manifest.platform.name}
+                </span>
               </span>
-              {ext.connected ? (
+              {account.connected ? (
                 <span className="text-xs font-medium text-success">
                   {t("ext.connected")}
                 </span>

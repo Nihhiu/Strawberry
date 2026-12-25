@@ -11,8 +11,12 @@ import { ALL_CAPABILITIES, type Capability } from "../providers/types.ts";
 
 export type ExtensionTransport = "bridge" | "sidecar";
 export type ExtensionAuthType = "none" | "apiKey" | "oauth2" | "qr" | "cookies" | "usernamePassword";
+/** Tipo de extensão: providers criam contas/servidores; theme/ui ficam para o futuro. */
+export type ExtensionKind = "provider" | "theme" | "ui";
 
 const AUTH_TYPES: ExtensionAuthType[] = ["none", "apiKey", "oauth2", "qr", "cookies", "usernamePassword"];
+const EXTENSION_KINDS: ExtensionKind[] = ["provider", "theme", "ui"];
+const DEFAULT_ENDPOINT = "http://127.0.0.1:8787";
 
 export interface AuthField {
   key: string;
@@ -26,7 +30,18 @@ export interface ExtensionManifest {
   name: string;
   version: string;
   description?: string;
-  platform: { name: string; color: string };
+  /** Ausente = "provider" (extensão que disponibiliza contas/servidor). */
+  kind?: ExtensionKind;
+  platform: {
+    name: string;
+    color: string;
+    /**
+     * Logotipo incluído na extensão: caminho relativo (ex.: "icon.svg") ou
+     * data URL / URL https para catálogos remotos. Sem isto a UI usa um
+     * círculo na cor da plataforma com as iniciais.
+     */
+    icon?: string;
+  };
   transport: ExtensionTransport;
   /**
    * URL base HTTP. Bridge externa: é o único transporte. Sidecar gerido:
@@ -80,6 +95,29 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
   const platform = (typeof m.platform === "object" && m.platform !== null ? m.platform : {}) as Record<string, unknown>;
   const platformName = typeof platform.name === "string" && platform.name ? platform.name : "";
   if (!platformName) errors.push("platform.name em falta.");
+  if (m.kind !== undefined && !EXTENSION_KINDS.includes(m.kind as ExtensionKind)) {
+    errors.push("kind inválido (provider|theme|ui).");
+  }
+  let platformIcon: string | undefined;
+  if (platform.icon !== undefined) {
+    if (typeof platform.icon !== "string") {
+      errors.push("platform.icon tem de ser texto (ex.: \"icon.svg\").");
+    } else {
+      const icon = platform.icon.trim();
+      if (icon.length > 200_000) {
+        errors.push("platform.icon demasiado grande (máx. 200 KB).");
+      } else if (icon) {
+        const isData = /^data:image\/(svg\+xml|png|jpeg|webp);base64,/i.test(icon);
+        const isHttp = /^https?:\/\//i.test(icon);
+        const isRelativeFile = /^[a-z0-9][a-z0-9._-]*\.(svg|png|jpe?g|webp)$/i.test(icon) && !icon.includes("..");
+        if (!isData && !isHttp && !isRelativeFile) {
+          errors.push("platform.icon inválido (icon.svg/png ou data URL de imagem).");
+        } else {
+          platformIcon = icon;
+        }
+      }
+    }
+  }
 
   const capsRaw = Array.isArray(m.capabilities) ? (m.capabilities as unknown[]) : [];
   const capabilities = capsRaw.filter((c): c is Capability =>
@@ -155,9 +193,11 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
       name: str("name"),
       version: str("version"),
       description: str("description") || undefined,
+      kind: (m.kind as ExtensionKind | undefined) ?? "provider",
       platform: {
         name: platformName,
         color: typeof platform.color === "string" ? platform.color : "#FF2D55",
+        ...(platformIcon ? { icon: platformIcon } : {}),
       },
       transport: transport as ExtensionTransport,
       endpoint: endpoint || undefined,
@@ -176,116 +216,36 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
   };
 }
 
+/**
+ * Extensão instalada: só a definição (manifesto). As contas — instâncias de
+ * uma extensão provider, com sessão/processo/endpoint próprios — vivem no
+ * store (`accounts`). `endpoint`/`enabled` do formato antigo são migrados
+ * para uma conta com o mesmo id da extensão.
+ */
 export interface InstalledExtension {
   manifest: ExtensionManifest;
-  endpoint: string;
-  enabled: boolean;
-  connected: boolean;
-  error?: string;
-  /**
-   * Ligação remota (M3b): endpoint fora de localhost — a bridge não corre
-   * como processo local (sem stdio/hub); fala-se HTTP+token com o endpoint
-   * tal como está (PC/VPS/LAN do utilizador). Definido automaticamente ao
-   * trocar o endpoint para um host não-local (ver setExtensionEndpoint).
-   * O token associado NÃO é persistido (só em memória — ver store.ts).
-   */
-  remote?: boolean;
 }
 
+/** Extensões provider são as que disponibilizam contas/servidor. */
+export function isProviderExtension(manifest: ExtensionManifest): boolean {
+  return (manifest.kind ?? "provider") === "provider";
+}
+
+/** Verdadeiro por omissão quando o manifesto não traz endpoint. */
+export const DEFAULT_EXTENSION_ENDPOINT = DEFAULT_ENDPOINT;
+
 /**
- * Bridges reais da Fase 2 (correm como processos externos do utilizador;
- * os segredos vivem apenas no ambiente do processo da bridge — nunca
- * no manifesto nem no localStorage da app). Manter em sincronia com
- * bridges/<plataforma>/manifest.json.
+ * Extensões provider pré-instaladas (instaladas pelo utilizador via
+ * "Adicionar extensão"). Manter em sincronia com bridges/<plataforma>/manifest.json.
  */
-export const TELEGRAM_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.telegram",
-  name: "Telegram (bot)",
-  version: "1.0.0",
-  description:
-    "Bot API oficial. Corre bridges/telegram-bot com TELEGRAM_BOT_TOKEN=<token do @BotFather>. Fala como bot, não como a tua conta pessoal.",
-  platform: { name: "Telegram", color: "#2AABEE" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8788",
-  localBridgeDir: "bridges/telegram-bot",
-  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "groups"],
-  auth: {
-    type: "apiKey",
-    fields: [{ key: "token", label: "Token do bot (@BotFather)", secret: true, placeholder: "123456:ABC-DEF..." }],
-  },
-  permissions: ["network:127.0.0.1", "network:api.telegram.org"],
-};
-
-export const MATRIX_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.matrix",
-  name: "Matrix",
-  version: "1.0.0",
-  description:
-    "Client-Server API v3. Corre bridges/matrix com MATRIX_USER_ID e MATRIX_ACCESS_TOKEN (ou MATRIX_PASSWORD).",
-  platform: { name: "Matrix", color: "#0DBD8B" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8789",
-  localBridgeDir: "bridges/matrix",
-  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups"],
-  auth: {
-    type: "usernamePassword",
-    fields: [
-      { key: "homeserver", label: "Homeserver", placeholder: "https://matrix.org" },
-      { key: "userId", label: "User ID", placeholder: "@marina:matrix.org" },
-      { key: "accessToken", label: "Access token", secret: true, placeholder: "syt_..." },
-      { key: "password", label: "Password (alternativa ao token)", secret: true },
-    ],
-  },
-  permissions: ["network:127.0.0.1", "network:matrix.org"],
-};
-
-export const EMAIL_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.email",
-  name: "Email (IMAP)",
-  version: "1.0.0",
-  description:
-    "IMAP/SMTP da tua conta. Corre bridges/email (npm install) com IMAP_HOST, IMAP_USER e IMAP_PASS. Segredos vivem só no processo da bridge.",
-  platform: { name: "Email", color: "#E8A33D" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8790",
-  localBridgeDir: "bridges/email",
-  capabilities: ["sendText", "media", "reply"],
-  auth: {
-    type: "usernamePassword",
-    fields: [
-      { key: "imapHost", label: "Servidor IMAP", placeholder: "imap.gmail.com" },
-      { key: "imapUser", label: "Email", placeholder: "voce@gmail.com" },
-      { key: "imapPass", label: "Password / app-password", secret: true },
-    ],
-  },
-  permissions: ["network:127.0.0.1", "network:imap (configurado na bridge)"],
-};
-
-/** Exemplo pronto a copiar/importar (bridge incluída em samples/echo-bridge). */
-export const ECHO_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.echo",
-  name: "Echo Bridge (exemplo)",
-  version: "1.0.0",
-  description: "Bridge de referência: ecoa cada mensagem. Corre samples/echo-bridge e liga aqui.",
-  platform: { name: "Echo", color: "#FF8FA3" },
-  transport: "bridge",
-  endpoint: "http://127.0.0.1:8787",
-  localBridgeDir: "samples/echo-bridge",
-  capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "search"],
-  auth: { type: "none", fields: [] },
-  permissions: ["network:127.0.0.1"],
-};
-
 export const WHATSAPP_MANIFEST: ExtensionManifest = {
   id: "com.strawberry.whatsapp",
-  name: "WhatsApp (experimental)",
+  name: "WhatsApp",
   version: "0.1.0",
   description:
-    "Sessão pessoal via Baileys (protocolo WhatsApp Web). Login por QR na app. Corre bridges/whatsapp (npm install). Risco de banimento por automação não-oficial —experimental.",
-  platform: { name: "WhatsApp", color: "#25D366" },
+    "Chat with your personal WhatsApp account by scanning a QR code in the app. Experimental — unofficial automation may put your account at risk.",
+  kind: "provider",
+  platform: { name: "WhatsApp", color: "#25D366", icon: "icon.svg" },
   transport: "sidecar",
   entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8791",
@@ -294,36 +254,38 @@ export const WHATSAPP_MANIFEST: ExtensionManifest = {
   auth: { type: "qr", fields: [] },
   permissions: ["network:127.0.0.1", "network:web.whatsapp.com"],
   protocol: "bridge/1.1",
-  sessionDirHint: "bridges/whatsapp/session/",
+  sessionDirHint: ".strawberry-bridges/sessions/",
 };
 
 export const SIGNAL_MANIFEST: ExtensionManifest = {
   id: "com.strawberry.signal",
-  name: "Signal (experimental)",
+  name: "Signal",
   version: "0.1.0",
   description:
-    "Via signal-cli >= 0.14 local (modo jsonRpc). Login por QR de dispositivo na app. Experimental.",
-  platform: { name: "Signal", color: "#3A76F0" },
+    "Connect your Signal account by scanning a QR code in the app. Experimental — needs a small local Signal helper installed on your computer.",
+  kind: "provider",
+  platform: { name: "Signal", color: "#3A76F0", icon: "icon.svg" },
   transport: "sidecar",
   entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8792",
   localBridgeDir: "bridges/signal",
   capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
   auth: { type: "qr", fields: [] },
-  permissions: ["network:127.0.0.1", "network:signal daemon local"],
+  permissions: ["network:127.0.0.1"],
   protocol: "bridge/1.1",
-  sessionDirHint: "pasta de dados do signal-cli",
+  sessionDirHint: ".strawberry-bridges/sessions/",
   // Coincide com o MAX_IMAGE_BYTES de bridges/signal/server.mjs.
   limits: { imageBytes: 10 * 1024 * 1024 },
 };
 
 export const INSTAGRAM_MANIFEST: ExtensionManifest = {
   id: "com.strawberry.instagram",
-  name: "Instagram (experimental)",
+  name: "Instagram",
   version: "0.1.0",
   description:
-    "DMs via API web não-oficial com cookie de sessão. Corre bridges/instagram e cola o cookie na app. Pode partir com mudanças da Meta; risco de checkpoint/banimento.",
-  platform: { name: "Instagram", color: "#E1306C" },
+    "Connect your Instagram DMs by signing in from the app. Unofficial and experimental — it may break when Instagram changes, and could put your account at risk.",
+  kind: "provider",
+  platform: { name: "Instagram", color: "#E1306C", icon: "icon.svg" },
   transport: "sidecar",
   entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8793",
@@ -332,16 +294,17 @@ export const INSTAGRAM_MANIFEST: ExtensionManifest = {
   auth: { type: "cookies", fields: [{ key: "cookie", label: "Cookie de sessão (instagram.com)", secret: true }] },
   permissions: ["network:127.0.0.1", "network:www.instagram.com"],
   protocol: "bridge/1.1",
-  sessionDirHint: "bridges/instagram/session/",
+  sessionDirHint: ".strawberry-bridges/sessions/",
 };
 
 export const MESSENGER_MANIFEST: ExtensionManifest = {
   id: "com.strawberry.messenger",
-  name: "Messenger (spike)",
+  name: "Messenger",
   version: "0.1.0",
   description:
-    "Spike experimental: sessão por cookie guardada localmente, mas o upstream do Messenger ainda não está validado — envio/resposta devolvem 501. Corre bridges/messenger.",
-  platform: { name: "Messenger", color: "#E1306C" },
+    "A work in progress for Messenger. You can sign in, but chats and sending messages are not available yet.",
+  kind: "provider",
+  platform: { name: "Messenger", color: "#0084FF", icon: "icon.svg" },
   transport: "sidecar",
   entrypoint: "server.mjs",
   endpoint: "http://127.0.0.1:8794",
@@ -350,26 +313,17 @@ export const MESSENGER_MANIFEST: ExtensionManifest = {
   auth: { type: "cookies", fields: [{ key: "cookie", label: "Cookie de sessão (messenger.com)", secret: true }] },
   permissions: ["network:127.0.0.1", "network:www.messenger.com"],
   protocol: "bridge/1.1",
-  sessionDirHint: "bridges/messenger/session/",
+  sessionDirHint: ".strawberry-bridges/sessions/",
 };
 
-/** Extensões pré-instaladas (desligadas por defeito; o utilizador liga cada bridge). */
+/** Extensões disponíveis para instalar (Signal, WhatsApp, Instagram, Messenger). */
 export const BUILTIN_MANIFESTS: ExtensionManifest[] = [
-  TELEGRAM_MANIFEST,
-  MATRIX_MANIFEST,
-  EMAIL_MANIFEST,
   WHATSAPP_MANIFEST,
   SIGNAL_MANIFEST,
   INSTAGRAM_MANIFEST,
   MESSENGER_MANIFEST,
-  ECHO_MANIFEST,
 ];
 
 export function builtinInstalled(manifest: ExtensionManifest): InstalledExtension {
-  return {
-    manifest,
-    endpoint: manifest.endpoint ?? "http://127.0.0.1:8787",
-    enabled: false,
-    connected: false,
-  };
+  return { manifest };
 }

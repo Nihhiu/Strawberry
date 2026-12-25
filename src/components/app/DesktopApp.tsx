@@ -17,7 +17,7 @@ import { usePendingSender } from "../../lib/usePendingSender";
  */
 export function DesktopApp() {
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
-  const syncConnectedExtensions = useAppStore((s) => s.syncConnectedExtensions);
+  const syncConnectedAccounts = useAppStore((s) => s.syncConnectedAccounts);
 
   // Entrega local dos agendados enquanto a app está aberta (e recupera os
   // que ficaram dentro da janela de tolerância durante o fecho).
@@ -30,16 +30,16 @@ export function DesktopApp() {
   // o push pode ter perdido. Debounced/coalescido na store.
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === "visible") syncConnectedExtensions();
+      if (document.visibilityState === "visible") syncConnectedAccounts();
     };
-    const onFocus = () => syncConnectedExtensions();
+    const onFocus = () => syncConnectedAccounts();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
     };
-  }, [syncConnectedExtensions]);
+  }, [syncConnectedAccounts]);
 
   // Clique numa notificação do SO: trazer a janela à frente e abrir a conversa.
   useEffect(() => {

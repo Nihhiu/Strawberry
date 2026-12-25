@@ -65,6 +65,8 @@ export function ConversationPane({
   const selfLabel =
     profileName?.trim() && !["You", "Você", "Eu"].includes(profileName.trim()) ? profileName.trim() : t("chat.you");
   const typing = useAppStore((s) => !!s.typingByConversation[conversation.id]);
+  const contactInfoRequest = useAppStore((s) => s.contactInfoRequest);
+  const clearContactInfoRequest = useAppStore((s) => s.clearContactInfoRequest);
   const setDraft = useAppStore((s) => s.setDraft);
   const sendMessage = useAppStore((s) => s.sendMessage);
   const reactToMessage = useAppStore((s) => s.reactToMessage);
@@ -85,9 +87,20 @@ export function ConversationPane({
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const dragCounterRef = useRef(0);
+  const lastContactInfoSeqRef = useRef<number | null>(null);
 
   const conversationId = conversation.id;
   const caps = extensionCaps ?? conversation.capabilities;
+
+  // «Info do contacto» no menu de contexto da sidebar: abre o drawer uma vez
+  // por pedido (seq) e consome o pedido para não reabrir ao voltar à conversa.
+  useEffect(() => {
+    if (!contactInfoRequest || contactInfoRequest.conversationId !== conversationId) return;
+    if (lastContactInfoSeqRef.current === contactInfoRequest.seq) return;
+    lastContactInfoSeqRef.current = contactInfoRequest.seq;
+    setContactOpen(true);
+    clearContactInfoRequest();
+  }, [contactInfoRequest, conversationId, clearContactInfoRequest]);
 
   // Utilizador subido na conversa (longe do fundo) + mensagens de entrada
   // por ler em baixo: alimentam o botão de salto e o vapor no fundo do

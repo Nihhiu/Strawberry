@@ -72,7 +72,7 @@ export function ThemeThumbnail({
   active?: boolean;
 }) {
   return (
-    <AuroraFrame active={active} className="h-[62px] w-[112px]">
+    <AuroraFrame active={active} className="h-[62px] w-full max-w-[112px] min-w-0">
       {mode === "system" ? (
         <div className="flex h-full w-full" style={{ backgroundColor: MINI.canvasDark }}>
           <div className="w-[22%] shrink-0" style={{ backgroundColor: MINI.sidebarLight }} />

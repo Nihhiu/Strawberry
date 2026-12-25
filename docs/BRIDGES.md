@@ -25,6 +25,16 @@ capability `delete` **não** é declarada. As replies resolvem-se por
 `replyTo.id` (fallback autor/texto só para clientes antigos) e os anexos de
 áudio carregam `kind: "audio"|"voice"` + `durationMs`.
 
+**Confirmação de leitura (v1.4):** `POST /messages/read` (dispatch `read`)
+confirma no provider que as mensagens foram lidas na app. Handlers reais:
+WhatsApp via `readMessages(keys)` do Baileys, Signal via `sendReceipt` do
+signal-cli (recibo ao autor de cada mensagem; em grupo, uma chamada por
+autor), Matrix via recibo cumulativo `m.read` (só o último id). Email,
+Telegram (Node e o nativo Rust), Instagram e Messenger continuam **sem**
+handler: 501 honesto do harness e capability `readReceipts` **não**
+declarada. A app só chama com a definição ligada (por omissão) e só com ids
+recém-lidos — sem reenvio retroativo.
+
 **Envio de media (M1b) + stdio (M2):** Telegram envia media por multipart
 (`sendPhoto`/`sendAudio`/`sendVoice`/`sendVideo`/`sendDocument`) e o Matrix
 faz upload `mxc://` + eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
@@ -93,9 +103,11 @@ em stdio (WhatsApp/Signal/Instagram/Messenger).
   `MATRIX_ACCESS_TOKEN` (recomendado) ou `MATRIX_PASSWORD` (a bridge faz
   login e guarda o token só em memória). `MATRIX_HOMESERVER_URL` opcional
   (default `https://matrix.org`).
-- **Capabilities**: `sendText media reactions reply edit delete typing groups`.
+- **Capabilities**: `sendText media reactions reply edit delete typing readReceipts groups`.
   `/sync` contínuo (30 s) alimenta mensagens, typing (`m.typing`) e
   não-lidas (`notification_count`); backfill via `/rooms/:id/messages`.
+  A confirmação de leitura (v1.4) é o recibo **cumulativo** do Matrix: a
+  bridge usa só o último id e faz `POST /_matrix/client/v3/rooms/{roomId}/receipt/m.read/{eventId}`.
 - Edições são `m.replace` (a bridge normaliza para o id do evento
   original → `message.updated`); reações são `m.annotation`; reply usa
   `m.in_reply_to`.

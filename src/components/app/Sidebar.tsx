@@ -1,7 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import {
   Archive,
+  BellOff,
   Calendar,
+  ChevronDown,
   Inbox,
   PanelLeftClose,
   Plus,
@@ -10,23 +12,45 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { useI18n } from "../../lib/i18n";
+import { selectVisibleConversations, type ConversationFilter } from "../../lib/conversationList";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
 import { nameInitials, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownRadioGroup,
+  DropdownRadioItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from "../ui/Dropdown";
+import { providerIconSrc } from "../../lib/extensions/icons";
 import { formatScheduleCompact } from "../../lib/scheduleTime";
 import { useAppStore, type InboxView } from "../../lib/store";
 import { useNow } from "../../lib/useNow";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { ConversationContextMenu, type ConversationMenuLabels } from "../ui/ContextMenu";
 import { Input } from "../ui/Input";
 import { Keycap } from "../ui/Keycap";
+import { ProviderIcon } from "../ui/ProviderIcon";
 import { Tooltip } from "../ui/Tooltip";
 
 /** Plataforma atual: define o modificador mostrado no atalho de pesquisa. */
 const IS_MAC =
   typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
+
+type GroupLabel = Conversation["groupLabel"] | "Archived";
+
+const GROUP_LABEL_KEY: Record<GroupLabel, TranslationKey> = {
+  Today: "sidebar.group.Today",
+  Yesterday: "sidebar.group.Yesterday",
+  Earlier: "sidebar.group.Earlier",
+  Archived: "sidebar.group.archived",
+};
 
 /** Kitchen Sink: exactamente 4 vistas, ícones Lucide (Calendar, não Clock). */
 const NAV: {
@@ -93,26 +117,41 @@ function platformGlyph(id: string, name: string) {
 /**
  * Avatar 32px da sidebar com o glifo da plataforma no canto inferior direito
  * (W / T / S / I / E / SL…). O glifo é decorativo: a plataforma também está
- * acessível no botão de nova mensagem e no cabeçalho da conversa.
+ * acessível no botão de nova mensagem e em «Plataforma ligada» no drawer de
+ * informações do contacto.
  */
 function ConversationAvatar({ conversation }: { conversation: Conversation }) {
   const glyph = platformGlyph(conversation.platformId, conversation.platformName);
+  const iconSrc = providerIconSrc(conversation.providerId, conversation.platformId);
   return (
     <span className="relative inline-flex shrink-0">
       <Avatar initials={conversation.initials} size="row" tone={conversation.tone} src={conversation.avatarUrl} />
-      <span
-        aria-hidden
-        className={cn(
-          "absolute -bottom-px -right-px flex size-[14px] items-center justify-center rounded-full border-[1.6px] border-sidebar font-mono font-bold uppercase leading-none tracking-[-0.02em]",
-          glyph.length > 1 ? "text-[6.2px]" : "text-[7.2px]",
-        )}
-        style={{
-          backgroundColor: platformColor(conversation.platformId),
-          color: platformGlyphInk(conversation.platformId),
-        }}
-      >
-        {glyph}
-      </span>
+      {iconSrc ? (
+        <ProviderIcon
+          providerId={conversation.providerId}
+          platformId={conversation.platformId}
+          platformName={conversation.platformName}
+          platformColor={platformColor(conversation.platformId)}
+          size={14}
+          rounded="soft"
+          background="platform"
+          className="absolute -bottom-px -right-px border-[1.6px] border-sidebar"
+        />
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "absolute -bottom-px -right-px flex size-[14px] items-center justify-center rounded-full border-[1.6px] border-sidebar font-mono font-bold uppercase leading-none tracking-[-0.02em]",
+            glyph.length > 1 ? "text-[6.2px]" : "text-[7.2px]",
+          )}
+          style={{
+            backgroundColor: platformColor(conversation.platformId),
+            color: platformGlyphInk(conversation.platformId),
+          }}
+        >
+          {glyph}
+        </span>
+      )}
     </span>
   );
 }
@@ -122,23 +161,32 @@ function ConversationRow({
   active,
   onPick,
   timeLabel,
+  muted = false,
+  className,
+  "aria-label": ariaLabel,
+  ...rest
 }: {
   conversation: Conversation;
   active: boolean;
   onPick: () => void;
   /** Substitui o timestamp da última mensagem (vista Agendadas). */
   timeLabel?: string;
-}) {
+  /** Indicador de conversa silenciada (suprimido no Arquivo). */
+  muted?: boolean;
+} & Omit<ComponentProps<"div">, "children">) {
+  const { t } = useI18n();
   return (
-    <button
-      type="button"
-      aria-current={active ? "true" : undefined}
-      onClick={onPick}
+    <div
+      // Reenvia as props do Radix `ContextMenu.Trigger asChild`: sem isto, o
+      // `onContextMenu` e `data-state` não chegam ao DOM e o botão direito
+      // não abre o menu. O rótulo acessível vai para o botão principal.
+      {...rest}
       className={cn(
-        "group focus-aura relative flex min-h-[52px] w-full items-center gap-2.5 rounded-[16px] px-2.5 py-1.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
+        "group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
         active
           ? "bg-sidebar-raised shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),inset_0_1px_0_rgba(255,255,255,0.07)]"
           : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0),inset_0_1px_0_rgba(255,255,255,0)] hover:bg-white/[0.05]",
+        className,
       )}
     >
       <span
@@ -148,38 +196,60 @@ function ConversationRow({
           active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0",
         )}
       />
-      <ConversationAvatar conversation={conversation} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-2">
-          <span
-            className={cn(
-              "nav-fluid-text row-fluid-text min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.25] transition-colors duration-250",
-              active ? "text-transparent" : "text-sidebar-ink",
-            )}
-          >
-            {conversation.title}
-          </span>
-          <span className="shrink-0 font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
-            {timeLabel ?? conversation.lastAtLabel}
-          </span>
-        </span>
-        <span className="mt-[5px] flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
-            {conversation.lastPreview}
-          </span>
-          {conversation.unread > 0 && (
-            <Badge
-              variant="count"
-              className="h-5 w-7 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
+      <button
+        type="button"
+        aria-current={active ? "true" : undefined}
+        aria-label={ariaLabel}
+        onClick={onPick}
+        className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
+      >
+        <ConversationAvatar conversation={conversation} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span
+              className={cn(
+                "nav-fluid-text row-fluid-text min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.25] transition-colors duration-250",
+                active ? "text-transparent" : "text-sidebar-ink",
+              )}
             >
-              {conversation.unread}
-            </Badge>
-          )}
+              {conversation.title}
+            </span>
+            <span className="flex shrink-0 items-center gap-1">
+              {muted && (
+                <>
+                  <BellOff className="size-3 shrink-0 text-sidebar-ink-muted" aria-hidden />
+                  <span className="sr-only">{t("sidebar.menu.mute")}</span>
+                </>
+              )}
+              <span className="font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
+                {timeLabel ?? conversation.lastAtLabel}
+              </span>
+            </span>
+          </span>
+          <span className="mt-[5px] flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
+              {conversation.lastPreview}
+            </span>
+            {conversation.unread > 0 && (
+              <Badge
+                variant="count"
+                className="h-5 w-7 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
+              >
+                {conversation.unread}
+              </Badge>
+            )}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }
+
+/** Seleção única: «Todos», «Não lidos» ou um provedor (nunca dois eixos ao mesmo tempo). */
+type FilterChoice =
+  | { kind: "all" }
+  | { kind: "unread" }
+  | { kind: "provider"; platformId: string };
 
 export function Sidebar({
   onCloseMobile,
@@ -191,24 +261,51 @@ export function Sidebar({
   const { t, language } = useI18n();
   const now = useNow();
   const name = useProfileStore((s) => s.name);
-  const authByExtension = useAppStore((s) => s.authByExtension);
+  const accounts = useAppStore((s) => s.accounts);
+  const authByAccount = useAppStore((s) => s.authByAccount);
   const conversations = useAppStore((s) => s.conversations);
   const scheduledMessages = useAppStore((s) => s.scheduledMessages);
   const selectedId = useAppStore((s) => s.selectedId);
   const view = useAppStore((s) => s.view);
   const query = useAppStore((s) => s.query);
   const settingsOpen = useAppStore((s) => s.extensionsOpen);
+  const mutedConversationIds = useAppStore((s) => s.mutedConversationIds);
+  const hiddenConversationIds = useAppStore((s) => s.hiddenConversationIds);
+  const conversationArchiveOverrides = useAppStore((s) => s.conversationArchiveOverrides);
+  const unreadConversationIds = useAppStore((s) => s.unreadConversationIds);
   const selectConversation = useAppStore((s) => s.selectConversation);
   const closeConversation = useAppStore((s) => s.closeConversation);
   const setView = useAppStore((s) => s.setView);
   const setQuery = useAppStore((s) => s.setQuery);
   const setSettingsOpen = useAppStore((s) => s.setExtensionsOpen);
+  const setConversationUnread = useAppStore((s) => s.setConversationUnread);
+  const setConversationArchived = useAppStore((s) => s.setConversationArchived);
+  const setConversationMuted = useAppStore((s) => s.setConversationMuted);
+  const hideConversation = useAppStore((s) => s.hideConversation);
+  const unhideConversation = useAppStore((s) => s.unhideConversation);
+  const requestContactInfo = useAppStore((s) => s.requestContactInfo);
 
   const [showNewList, setShowNewList] = useState(false);
+  const [filterChoice, setFilterChoice] = useState<FilterChoice>({ kind: "all" });
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
   const ctaRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const fluidId = `nav-fluid-${useId().replace(/:/g, "")}`;
+
+  // Conversas efetivas: exclui as removidas localmente e aplica os overrides
+  // do utilizador (arquivo / não lidas) antes de passar ao helper puro.
+  const effectiveConversations = useMemo(
+    () =>
+      conversations
+        .filter((c) => !hiddenConversationIds.includes(c.id))
+        .map((c) => ({
+          ...c,
+          archived: conversationArchiveOverrides[c.id] ?? c.archived,
+          unread: unreadConversationIds.includes(c.id) && c.unread === 0 ? 1 : c.unread,
+        })),
+    [conversations, hiddenConversationIds, conversationArchiveOverrides, unreadConversationIds],
+  );
 
   // Próximo envio agendado por conversa (para filtrar, contar e mostrar a hora).
   const scheduledByConversation = useMemo(() => {
@@ -223,7 +320,7 @@ export function Sidebar({
   }, [scheduledMessages]);
 
   const counts = useMemo(() => {
-    const active = conversations.filter((c) => !c.archived);
+    const active = effectiveConversations.filter((c) => !c.archived);
     const activeIds = new Set(active.map((c) => c.id));
     return {
       // Inbox: total de mensagens não lidas (não o nº de chats com não-lidas).
@@ -231,38 +328,58 @@ export function Sidebar({
       people: active.filter((c) => c.kind === "dm").length,
       // Agendadas: total de mensagens agendadas (várias por conversa contam todas).
       scheduled: scheduledMessages.filter((m) => activeIds.has(m.conversationId)).length,
-      archive: conversations.filter((c) => c.archived).length,
+      archive: effectiveConversations.filter((c) => c.archived).length,
     };
-  }, [conversations, scheduledMessages]);
+  }, [effectiveConversations, scheduledMessages]);
 
-  const visible = useMemo(() => {
-    let list = [...conversations].sort((a, b) => b.sortKey - a.sortKey);
-    if (view === "archive") list = list.filter((c) => c.archived);
-    else if (view === "scheduled") list = list.filter((c) => scheduledByConversation.has(c.id) && !c.archived);
-    else if (view === "people") list = list.filter((c) => !c.archived && c.kind === "dm");
-    else list = list.filter((c) => !c.archived);
-    // platformFilter ignorado de propósito: o controlo saiu da sidebar e um
-    // filtro antigo não pode esconder conversas sem o utilizador ver porquê.
-    const seen = new Set<string>();
-    list = list.filter((c) => {
-      if (seen.has(c.id)) return false;
-      seen.add(c.id);
-      return true;
-    });
-    const q = query.trim().toLowerCase();
-    if (q) list = list.filter((c) => `${c.title} ${c.lastPreview}`.toLowerCase().includes(q));
-    return list;
-  }, [conversations, view, query, scheduledByConversation]);
-
-  const grouped = useMemo(() => {
-    const groups: Record<Conversation["groupLabel"], Conversation[]> = {
-      Today: [],
-      Yesterday: [],
-      Earlier: [],
+  const filterCounts = useMemo(() => {
+    const active = effectiveConversations.filter((c) => !c.archived);
+    const providers = new Map<string, { id: string; name: string; color: string; count: number }>();
+    for (const c of active) {
+      const meta = PLATFORMS[c.platformId];
+      const name = meta?.name ?? c.platformName ?? c.platformId;
+      const color = meta?.color ?? "currentColor";
+      const entry = providers.get(c.platformId);
+      if (entry) entry.count += 1;
+      else providers.set(c.platformId, { id: c.platformId, name, color, count: 1 });
+    }
+    return {
+      all: active.length,
+      unread: active.filter((c) => c.unread > 0).length,
+      providers: [...providers.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
     };
-    for (const c of visible) (groups[c.groupLabel] ?? groups.Earlier).push(c);
-    return groups;
-  }, [visible]);
+  }, [effectiveConversations]);
+
+  const filter: ConversationFilter = filterChoice.kind === "unread" ? "unread" : "all";
+  const providerId = filterChoice.kind === "provider" ? filterChoice.platformId : null;
+  const filterValue =
+    filterChoice.kind === "provider" ? `provider:${filterChoice.platformId}` : filterChoice.kind;
+
+  const filterTriggerLabel =
+    filterChoice.kind === "provider"
+      ? (PLATFORMS[filterChoice.platformId]?.name ??
+        effectiveConversations.find((c) => c.platformId === filterChoice.platformId)
+          ?.platformName ??
+        filterChoice.platformId)
+      : t(filterChoice.kind === "unread" ? "sidebar.filter.unread" : "sidebar.filter.all");
+
+  const { groups: grouped } = useMemo(
+    () =>
+      selectVisibleConversations({
+        conversations: effectiveConversations,
+        view,
+        query,
+        filter,
+        providerId,
+        scheduledIds: new Set(scheduledByConversation.keys()),
+      }),
+    [effectiveConversations, view, query, filter, providerId, scheduledByConversation],
+  );
+
+  // Fecha o menu de filtro quando a lista muda de vista, pesquisa ou filtro.
+  useEffect(() => {
+    setFilterMenuOpen(false);
+  }, [view, query, filterChoice]);
 
   // Atalhos: ⌘K/⌃K foca a pesquisa; N abre/fecha o menu de nova mensagem
   // quando o foco não está num campo de texto (e a sidebar está visível).
@@ -320,6 +437,59 @@ export function Sidebar({
     onCloseMobile?.();
   }
 
+  function handleArchive(id: string, archived: boolean) {
+    setConversationArchived(id, archived);
+    toast(archived ? t("sidebar.toast.archived") : t("sidebar.toast.unarchived"), {
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          setConversationArchived(id, !archived);
+        },
+      },
+    });
+  }
+
+  function handleInfo(id: string) {
+    selectConversation(id);
+    requestContactInfo(id);
+    onCloseMobile?.();
+  }
+
+  function handleRemove(id: string) {
+    hideConversation(id);
+    toast(t("sidebar.toast.removed"), {
+      description: t("sidebar.toast.removedDesc"),
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          unhideConversation(id);
+        },
+      },
+    });
+  }
+
+  function handleFilterChange(value: string) {
+    if (value === "all" || value === "unread") setFilterChoice({ kind: value });
+    else if (value.startsWith("provider:")) {
+      setFilterChoice({ kind: "provider", platformId: value.slice("provider:".length) });
+    }
+  }
+
+  const menuLabels: ConversationMenuLabels = {
+    markUnread: t("sidebar.menu.markUnread"),
+    markRead: t("sidebar.menu.markRead"),
+    mute: t("sidebar.menu.mute"),
+    unmute: t("sidebar.menu.unmute"),
+    archive: t("sidebar.menu.archive"),
+    unarchive: t("sidebar.menu.unarchive"),
+    info: t("sidebar.menu.info"),
+    remove: t("sidebar.menu.remove"),
+    removeConfirm: t("sidebar.menu.removeConfirm"),
+    targetAria: (title: string) => t("sidebar.menu.targetAria", { title }),
+  };
+
   const emptyMessage = query.trim()
     ? t("sidebar.emptyQuery")
     : view === "scheduled"
@@ -329,7 +499,9 @@ export function Sidebar({
         : view === "people"
           ? t("sidebar.emptyPeople")
           : t("sidebar.emptyDefault");
-  const linkedAccounts = Object.values(authByExtension).filter((a) => a.state === "logged_in").length;
+  const linkedAccounts = accounts.filter(
+    (a) => a.connected || authByAccount[a.id]?.state === "logged_in",
+  ).length;
   const accountMeta =
     linkedAccounts === 0
       ? t("sidebar.noAccounts")
@@ -416,7 +588,7 @@ export function Sidebar({
             <p className="px-2 pb-1.5 pt-1 font-mono text-[8.5px] font-medium uppercase tracking-[0.14em] text-sidebar-ink-muted">
               {t("sidebar.existingConversations")}
             </p>
-            {conversations
+            {effectiveConversations
               .filter((c) => !c.archived)
               .filter((c, index, all) => all.findIndex((x) => x.id === c.id) === index)
               .map((c) => (
@@ -469,7 +641,7 @@ export function Sidebar({
         {NAV.map(({ id, label: labelKey, icon: Icon }) => {
           const active = view === id;
           const count = counts[id];
-          const showCount = count > 0 && id !== "archive";
+          const showCount = count > 0;
           return (
             <button
               key={id}
@@ -547,40 +719,125 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Recent conversations */}
-      <div className="mt-4 px-3 font-mono text-[9px] font-medium uppercase leading-none tracking-[0.08em] text-sidebar-ink-muted">
-        {t("sidebar.recent")}
-      </div>
+      {/* Uma única linha no lugar dos pills e do título «Recentes»: filtro
+          de seleção única. Escondida no Arquivo, onde todas as linhas estão
+          arquivadas. */}
+      {view !== "archive" && (
+        <div className="mt-3 flex h-8 items-center justify-between gap-2 px-3">
+          <Dropdown open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
+            <DropdownTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "focus-aura group -ml-2 inline-flex h-8 min-w-0 items-center gap-1 rounded-sm px-2 font-mono text-[9px] font-medium uppercase leading-none tracking-[0.08em] text-sidebar-ink-muted transition-colors duration-150 hover:bg-white/[0.06] hover:text-sidebar-ink data-[state=open]:bg-sidebar-raised data-[state=open]:text-sidebar-ink",
+                  filterChoice.kind !== "all" && "text-sidebar-ink",
+                )}
+              >
+                <span className="truncate">{filterTriggerLabel}</span>
+                <span className="sr-only"> · {t("sidebar.filterAria")}</span>
+                <ChevronDown
+                  className="size-3 shrink-0 text-sidebar-ink-muted transition-transform duration-200 group-data-[state=open]:rotate-180"
+                  strokeWidth={2}
+                  aria-hidden
+                />
+              </button>
+            </DropdownTrigger>
+            <DropdownContent align="start" sideOffset={6} className="min-w-[216px]">
+              <DropdownRadioGroup value={filterValue} onValueChange={handleFilterChange}>
+                {(
+                  [
+                    { value: "all", label: t("sidebar.filter.all"), count: filterCounts.all },
+                    {
+                      value: "unread",
+                      label: t("sidebar.filter.unread"),
+                      count: filterCounts.unread,
+                    },
+                  ] as const
+                ).map(({ value, label, count }) => (
+                  <DropdownRadioItem key={value} value={value}>
+                    <span className="flex w-full items-center gap-2">
+                      <span className="min-w-0 flex-1">{label}</span>
+                      <span className="font-mono text-[10px] font-medium tabular-nums text-ink-muted">
+                        {count}
+                      </span>
+                    </span>
+                  </DropdownRadioItem>
+                ))}
+                {filterCounts.providers.length > 0 && (
+                  <>
+                    <DropdownSeparator />
+                    {filterCounts.providers.map((p) => (
+                      <DropdownRadioItem key={p.id} value={`provider:${p.id}`}>
+                        <span className="flex w-full items-center gap-2">
+                          <span
+                            aria-hidden
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: p.color }}
+                          />
+                          <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                          <span className="font-mono text-[10px] font-medium tabular-nums text-ink-muted">
+                            {p.count}
+                          </span>
+                        </span>
+                      </DropdownRadioItem>
+                    ))}
+                  </>
+                )}
+              </DropdownRadioGroup>
+            </DropdownContent>
+          </Dropdown>
+
+        </div>
+      )}
       <div className="mt-1.5 flex-1 overflow-y-auto scrollbar-none pb-2">
-        {visible.length === 0 ? (
+        {Object.values(grouped).every((items) => items.length === 0) ? (
           <p className="px-3 py-4 text-[11px] leading-relaxed text-sidebar-ink-muted">
             {emptyMessage}
           </p>
         ) : (
-          (Object.keys(grouped) as (keyof typeof grouped)[]).map((label) =>
+          (Object.keys(grouped) as GroupLabel[]).map((label) =>
             grouped[label].length > 0 ? (
               <div key={label}>
                 <div className="px-3 pb-1 pt-2 font-mono text-[8px] font-medium uppercase leading-none tracking-[0.13em] text-sidebar-ink-muted">
-                  {t(`sidebar.group.${label}`)}
+                  {t(GROUP_LABEL_KEY[label])}
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  {grouped[label].map((c) => (
-                    <ConversationRow
-                      key={c.id}
-                      conversation={c}
-                      active={selectedId === c.id}
-                      onPick={() => pick(c, true)}
-                      timeLabel={
-                        view === "scheduled" && scheduledByConversation.has(c.id)
-                          ? formatScheduleCompact(
-                              scheduledByConversation.get(c.id)!,
-                              now,
-                              language,
-                            )
-                          : undefined
-                      }
-                    />
-                  ))}
+                  {grouped[label].map((c) => {
+                    const rowMuted = mutedConversationIds.includes(c.id);
+                    const rowUnread = c.unread > 0;
+                    const rowArchived = c.archived;
+                    return (
+                      <ConversationContextMenu
+                        key={c.id}
+                        conversation={c}
+                        muted={rowMuted}
+                        archived={rowArchived}
+                        unread={rowUnread}
+                        labels={menuLabels}
+                        onMarkUnread={(id, unread) => setConversationUnread(id, unread)}
+                        onMute={(id, muted) => setConversationMuted(id, muted)}
+                        onArchive={handleArchive}
+                        onInfo={handleInfo}
+                        onRemove={handleRemove}
+                      >
+                        <ConversationRow
+                          conversation={c}
+                          active={selectedId === c.id}
+                          onPick={() => pick(c, true)}
+                          muted={rowMuted && view !== "archive"}
+                          timeLabel={
+                            view === "scheduled" && scheduledByConversation.has(c.id)
+                              ? formatScheduleCompact(
+                                  scheduledByConversation.get(c.id)!,
+                                  now,
+                                  language,
+                                )
+                              : undefined
+                          }
+                        />
+                      </ConversationContextMenu>
+                    );
+                  })}
                 </div>
               </div>
             ) : null,
@@ -600,7 +857,14 @@ export function Sidebar({
               {accountMeta}
             </div>
           </div>
-          <Tooltip content={t("sidebar.settings")} side="top" align="end">
+          {/* Centro do botão, sem desvio para dentro da sidebar: o tooltip é
+              portaled e pode ultrapassar ligeiramente a borda do painel. */}
+          <Tooltip
+            content={t("sidebar.settings")}
+            side="top"
+            align="center"
+            avoidCollisions={false}
+          >
             <button
               type="button"
               aria-label={t("sidebar.settings")}

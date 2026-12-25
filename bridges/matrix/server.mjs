@@ -18,7 +18,7 @@ const PROVIDER_ID = "com.strawberry.matrix";
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8789;
 const HOMESERVER = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/$/, "");
 const USER_ID = process.env.MATRIX_USER_ID ?? "";
-const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "groups"];
+const CAPABILITIES = ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"];
 
 if (!USER_ID) {
   console.error("Em falta MATRIX_USER_ID (ex.: @marina:matrix.org).");
@@ -460,6 +460,19 @@ const bridge = createBridgeServer({
         `/rooms/${encodeURIComponent(ref.roomId)}/redact/${encodeURIComponent(ref.eventId)}/${encodeURIComponent(txnId("redact"))}`,
         { method: "PUT", body: {} },
       );
+    },
+    async read(body) {
+      // Bridge v1.4: recibo CUMULATIVO do Matrix — só interessa o último id:
+      // POST /_matrix/client/v3/rooms/{roomId}/receipt/m.read/{eventId}.
+      const ids = Array.isArray(body?.messageIds) ? body.messageIds : [];
+      if (!ids.length) return { ok: true };
+      const ref = lookup().get(String(ids[ids.length - 1]));
+      if (!ref) throw new BridgeError("Mensagem desconhecida nesta sessão da bridge.", 404);
+      await matrix(
+        `/_matrix/client/v3/rooms/${encodeURIComponent(ref.roomId)}/receipt/m.read/${encodeURIComponent(ref.eventId)}`,
+        { method: "POST", body: {} },
+      );
+      return { ok: true };
     },
     async react(body) {
       const ref = lookup().get(String(body.messageId));
