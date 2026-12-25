@@ -41,6 +41,17 @@ let finishLinkPromise = null;
 let linkGeneration = 0;
 let syncRequestedFor = "";
 let syncRequestedAt = 0;
+// Watchdog do signal-cli: se o processo cair a meio de uma sessão ligada,
+// ninguém relançava — a bridge servia a store antiga para sempre e as
+// mensagens só apareciam ao desligar/ligar a extensão (que relança tudo e
+// descarrega a fila de envelopes do servidor Signal). Com isto, a queda é
+// detetada (onExit do rpc) ou no próximo pedido (ensureLoggedIn) e o
+// processo é relançado com backoff; ao religar, a fila descarrega sozinha.
+let cliStopping = false; // paragem intencional (logout/shutdown): não relançar
+let reconnectTimer = null;
+let reconnectPromise = null;
+const RECONNECT_BASE_MS = Number(process.env.SIGNAL_RECONNECT_BASE_MS ?? 2000) || 2000;
+let reconnectDelay = RECONNECT_BASE_MS;
 
 const contacts = new Map(); // canonical id (number??uuid??aci) -> nome
 const contactAliases = new Map(); // qualquer id do contacto -> id canónico (número<->uuid)
@@ -250,6 +261,7 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
     stored = norm.message;
     list.push(stored);
     messagesByConv.set(norm.externalId, list.slice(-100));
+    const hadChat = chats.has(norm.externalId);
     rememberChat(
       norm.externalId,
       norm.title,
@@ -260,6 +272,9 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
     );
     if (broadcastIt) {
       broadcast("message.created", { conversationId: norm.message.conversationId, message: presentMessage(stored, norm.externalId) });
+      // Conversa que não existia: avisar a app para ressincronizar a lista
+      // (título/grupo/avatar certos) em vez de só apanhar a mensagem.
+      if (!hadChat) broadcast("conversation.updated", { conversationId: norm.message.conversationId });
     }
   }
   records.set(stored.id, {
@@ -334,15 +349,22 @@ const cli = createSignalCli({
   onNotify(params) {
     // Sincronização inicial do telemóvel (contactos/grupos) após um link novo.
     for (const c of syncContactsOf(params)) {
+      const canonical = contactIdOf(c);
+      const isNewContact = Boolean(canonical && !contacts.has(canonical));
       const id = rememberContact(c);
       if (id) {
         avatarTried.delete(id);
         void cacheContactAvatar(id, c).catch(() => {});
+        if (isNewContact) broadcast("conversation.updated", { conversationId: `${PROVIDER_ID}:${id}` });
       }
     }
     for (const g of syncGroupsOf(params)) {
       const id = g?.id ?? g?.groupId;
-      if (id) groups.set(id, g.name ?? g.title ?? "Grupo Signal");
+      if (id) {
+        const isNewGroup = !groups.has(id);
+        groups.set(id, g.name ?? g.title ?? "Grupo Signal");
+        if (isNewGroup) broadcast("conversation.updated", { conversationId: `${PROVIDER_ID}:${id}` });
+      }
     }
     const typing = typingOf(params);
     if (typing) {
@@ -411,6 +433,10 @@ const cli = createSignalCli({
       return;
     }
     applyNormalized(norm);
+  },
+  onExit(info) {
+    console.error(`[signal] signal-cli caiu: ${info}`);
+    scheduleSignalReconnect(info);
   },
 });
 
@@ -577,10 +603,62 @@ async function fetchContactsGroups({ syncIfEmpty = false } = {}) {
   }
 }
 
+function cancelSignalReconnect() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+/** Agenda o relançamento do signal-cli após uma queda (backoff 2s→30s).
+ *  Só com sessão já estabelecida: durante o QR quem manda é finishLink. */
+function scheduleSignalReconnect(reason) {
+  if (cliStopping || shuttingDown || reconnectTimer || reconnectPromise) return;
+  if (auth.state !== "logged_in") return;
+  const wait = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+  console.error(`[signal] a relançar o signal-cli em ${wait}ms (${reason ?? "queda"})`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void reviveSignalCli();
+  }, wait);
+  reconnectTimer.unref?.();
+}
+
+/** Relança o signal-cli (se morreu), refresca listas e reanuncia o login —
+ *  a app ressincroniza no login.updated e a fila de envelopes do servidor
+ *  Signal descarrega no novo processo. Falhas reagendam com backoff. */
+async function reviveSignalCli() {
+  if (reconnectPromise) return reconnectPromise;
+  if (cliStopping || shuttingDown) return auth;
+  reconnectPromise = (async () => {
+    try {
+      await cli.listAccounts(); // força ensureProc: relança se tiver morrido
+      if (cliStopping || shuttingDown) return auth;
+      if (!cli.isRunning()) throw new Error("signal-cli não arrancou");
+      await fetchContactsGroups({ syncIfEmpty: true });
+      reconnectDelay = RECONNECT_BASE_MS;
+      setAuth("logged_in", "conta ligada via signal-cli");
+      broadcastLogin();
+      console.error("[signal] signal-cli relançado — a receber envelopes em fila");
+    } catch (err) {
+      console.error("[signal] relançar o signal-cli falhou:", err?.message ?? err);
+      reconnectPromise = null; // scheduleSignalReconnect recusa com promise em curso
+      scheduleSignalReconnect(err?.message ?? err);
+    } finally {
+      reconnectPromise = null;
+    }
+    return auth;
+  })();
+  return reconnectPromise;
+}
+
 /** Completa a verificação pós-link: contactos/grupos + estado logged_in. */
 async function verifyAfterLink() {
   await cli.resolveAccount();
   await fetchContactsGroups({ syncIfEmpty: true });
+  cliStopping = false;
+  cancelSignalReconnect();
   setAuth("logged_in", "conta ligada via signal-cli");
   broadcastLogin();
   scheduleSave();
@@ -589,9 +667,17 @@ async function verifyAfterLink() {
 
 async function ensureLoggedIn() {
   if (auth.state === "logged_in") {
-    // Sessão restaurada do store: fetchListsOnce (que busca o nome do
-    // perfil) não corre neste arranque — dispara-o em segundo plano.
-    void ensureOwnProfileName();
+    if (!cli.isRunning() && !cliStopping && !shuttingDown && !finishLinkPromise && !linkStarting) {
+      // O push morreu com o processo (a app chama-nos a cada sync): relançar
+      // já, em vez de servir a store velha para sempre. Se falhar, o watchdog
+      // reagenda e esta chamada continua a servir o que há em memória.
+      cancelSignalReconnect();
+      await reviveSignalCli();
+    } else {
+      // Sessão restaurada do store: fetchListsOnce (que busca o nome do
+      // perfil) não corre neste arranque — dispara-o em segundo plano.
+      void ensureOwnProfileName();
+    }
     return auth;
   }
   // Durante o aprovisionamento por QR não sondamos o RPC: o estado é waiting_qr.
@@ -605,6 +691,8 @@ async function ensureLoggedIn() {
         return auth;
       }
       await fetchContactsGroups({ syncIfEmpty: true });
+      cliStopping = false;
+      cancelSignalReconnect();
       setAuth("logged_in", "conta ligada via signal-cli");
       broadcastLogin();
     } catch (err) {
@@ -778,6 +866,8 @@ const server = createBridgeServer({
         linkUri = null;
         linkStarting = null;
         finishLinkPromise = null;
+        cliStopping = true;
+        cancelSignalReconnect();
         cli.stop();
         setAuth("logged_out", "sessão terminada nesta bridge (a conta signal-cli nesta máquina mantém-se; para desligar de vez, remove o dispositivo no telemóvel)");
         ownProfileName = null; ownProfilePromise = null;
@@ -1059,12 +1149,21 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  cliStopping = true;
+  cancelSignalReconnect();
   saveStoreNow();
   cli.stop();
-  setTimeout(() => process.exit(0), 150).unref?.();
+  // Mantém o timer ref para dar tempo ao taskkill do signal-cli antes de sair.
+  setTimeout(() => process.exit(0), 250);
 }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+// O supervisor Rust mantém o stdin aberto enquanto a app está viva. Se o pai
+// morrer (crash/kill forçado), o EOF no stdin fecha a bridge e o tree-kill do
+// cli.stop() liberta o lock do signal-cli em vez de deixar um órfão preso.
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+process.stdin.on("error", shutdown);
 
 server.listen();
 console.log(`[signal] bridge experimental em http://127.0.0.1:${PORT} (requer signal-cli >= 0.14; sessão em ${SESSION_DIR}; pid=${process.pid} caps=${CAPABILITIES.join(",")})`);

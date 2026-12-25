@@ -244,7 +244,7 @@ export const ECHO_MANIFEST: ExtensionManifest = {
   transport: "bridge",
   endpoint: "http://127.0.0.1:8787",
   localBridgeDir: "samples/echo-bridge",
-  capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"],
+  capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "search"],
   auth: { type: "none", fields: [] },
   permissions: ["network:127.0.0.1"],
 };

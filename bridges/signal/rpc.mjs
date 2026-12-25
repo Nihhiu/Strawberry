@@ -77,7 +77,11 @@ function probeJava25() {
 const BIN = process.env.SIGNAL_CLI_BIN || probeSignalCliBin() || "signal-cli";
 const PROBED_JAVA = probeJava25();
 const ACCOUNT_FILTER = process.env.SIGNAL_ACCOUNT ?? "";
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS_TUNED = Number(process.env.SIGNAL_REQUEST_TIMEOUT_MS);
+const REQUEST_TIMEOUT_MS =
+  Number.isFinite(REQUEST_TIMEOUT_MS_TUNED) && REQUEST_TIMEOUT_MS_TUNED > 0
+    ? REQUEST_TIMEOUT_MS_TUNED
+    : 30_000;
 const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
 
 function javaExecutable() {
@@ -116,21 +120,41 @@ function commandAndArgs(args) {
   return { cmd: BIN, args, shell: false };
 }
 
-export function createSignalCli({ onNotify } = {}) {
+export function createSignalCli({ onNotify, onExit } = {}) {
   let child = null;
+  // Paragem pedida pela bridge (logout/shutdown): NÃO é uma queda — o
+  // watchdog do servidor não deve relançar o processo. Um novo spawn
+  // (ensureProc, ex.: login outra vez) repõe a flag.
+  let intentionalStop = false;
   let seq = 0;
   let lastError = "";
   let account = ""; // número ou ACI da conta escolhida (multi-conta)
   let accountInfo = null;
-  const pending = new Map(); // id -> {method, resolve, reject, timer}
-  let buffer = "";
+  const pending = new Map(); // id -> {method, resolve, reject, timer, proc}
 
-  function rejectAll(error) {
-    for (const entry of pending.values()) {
+  function rejectAll(error, onlyProc = null) {
+    for (const [id, entry] of Array.from(pending.entries())) {
+      if (onlyProc && entry.proc !== onlyProc) continue;
+      pending.delete(id);
       clearTimeout(entry.timer);
       entry.reject(error);
     }
-    pending.clear();
+  }
+
+  /** Mata o processo (e a árvore no Windows) sem deixar pedidos pendentes.
+   *  O handler de exit do processo antigo só rejeita pedidos dele próprio,
+   *  para não derrubar pedidos já feitos ao processo novo. */
+  function killProc(proc) {
+    if (!proc) return;
+    if (child === proc) child = null;
+    if (proc.exitCode !== null || proc.signalCode) return;
+    try { proc.stdin?.end(); } catch { /* noop */ }
+    if (IS_WIN) {
+      try {
+        spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+      } catch { /* noop */ }
+    }
+    try { proc.kill(); } catch { /* noop */ }
   }
 
   function handleLine(line) {
@@ -166,21 +190,29 @@ export function createSignalCli({ onNotify } = {}) {
 
   function ensureProc() {
     if (child && !child.killed) return child;
+    intentionalStop = false;
     const { cmd, args, shell } = commandAndArgs(["jsonRpc"]);
+    let exitNotified = false;
+    const notifyExit = (info) => {
+      if (exitNotified || intentionalStop || !onExit) return;
+      exitNotified = true;
+      try { onExit(info); } catch { /* o watchdog trata disto */ }
+    };
     const proc = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], shell });
     child = proc;
+    let procBuffer = "";
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {
-      buffer += chunk;
+      procBuffer += chunk;
       let idx;
-      while ((idx = buffer.indexOf("\n")) >= 0) {
-        handleLine(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 1);
+      while ((idx = procBuffer.indexOf("\n")) >= 0) {
+        handleLine(procBuffer.slice(0, idx));
+        procBuffer = procBuffer.slice(idx + 1);
       }
     });
     proc.stderr.setEncoding("utf8");
     proc.stderr.on("data", (c) => {
-      lastError = (lastError + c).slice(-2000);
+      if (child === proc) lastError = (lastError + c).slice(-2000);
     });
     proc.stdin?.on("error", () => { /* escrita após saída do processo: o exit trata disto */ });
     proc.on("error", (err) => {
@@ -188,31 +220,41 @@ export function createSignalCli({ onNotify } = {}) {
         err.code === "ENOENT"
           ? `signal-cli não encontrado (${cmd}). Instala o signal-cli >= 0.14 e mete-o no PATH (ou define SIGNAL_CLI_BIN; ~/.strawberry-tools/signal-cli-*/bin também é sondado) — ver README desta bridge.`
           : `signal-cli falhou ao arrancar: ${err.message}`;
-      lastError = hint;
+      if (child === proc) lastError = hint;
       if (child === proc) child = null;
-      rejectAll(new Error(hint));
+      rejectAll(new Error(hint), proc);
+      notifyExit(hint);
     });
     proc.on("exit", (code) => {
       if (child === proc) child = null;
       if (pending.size > 0) {
         const tail = lastError.trim().split("\n").pop() ?? "";
-        rejectAll(new Error(`signal-cli terminou (código ${code})${tail ? ` — ${tail}` : ""}`));
+        rejectAll(new Error(`signal-cli terminou (código ${code})${tail ? ` — ${tail}` : ""}`), proc);
       }
+      notifyExit(`signal-cli terminou (código ${code})`);
     });
     return proc;
   }
 
-  function request(method, params = {}, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  function request(method, params = {}, { timeoutMs = REQUEST_TIMEOUT_MS, killOnTimeout = true } = {}) {
     const proc = ensureProc();
+    // `lastError` acumula stderr entre pedidos; limpa-o quando não há mais
+    // nenhum em voo para um timeout não citar uma mensagem antiga (ex.: o
+    // aviso de lock de configuração de outro arranque).
+    if (pending.size === 0) lastError = "";
     const id = ++seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (pending.delete(id)) {
-          const tail = lastError.trim().split("\n").pop();
-          reject(new Error(`timeout do signal-cli em ${method}${tail ? ` — ${tail}` : ""}`));
-        }
+        if (!pending.delete(id)) return;
+        const tail = lastError.trim().split("\n").pop();
+        reject(new Error(`timeout do signal-cli em ${method}${tail ? ` — ${tail}` : ""}`));
+        // Processo vivo mas bloqueado (ex.: à espera do lock do ficheiro de
+        // configuração de outra instância): sem o matar, todos os send/edit
+        // seguintes ficam presos até timeout. Matar aqui permite ao
+        // ensureProc/watchdog relançar um processo saudável.
+        if (killOnTimeout) killProc(proc);
       }, timeoutMs);
-      pending.set(id, { method, resolve, reject, timer });
+      pending.set(id, { method, resolve, reject, timer, proc });
       try {
         proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
       } catch (err) {
@@ -269,7 +311,7 @@ export function createSignalCli({ onNotify } = {}) {
     const result = await request(
       "finishLink",
       { deviceLinkUri, deviceName },
-      { timeoutMs: FINISH_LINK_TIMEOUT_MS },
+      { timeoutMs: FINISH_LINK_TIMEOUT_MS, killOnTimeout: false },
     );
     setAccount(result && typeof result === "object" ? result : null);
     return result;
@@ -403,20 +445,13 @@ export function createSignalCli({ onNotify } = {}) {
     },
     request,
     stop() {
+      intentionalStop = true;
       account = "";
       accountInfo = null;
+      lastError = "";
       rejectAll(new Error("signal-cli terminado pela bridge"));
       const proc = child;
-      child = null;
-      if (!proc) return;
-      try { proc.stdin?.end(); } catch { /* noop */ }
-      if (process.platform === "win32") {
-        // Mata a árvore inteira (ex.: shell -> JVM -> processos nativos filhos).
-        try {
-          spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-        } catch { /* noop */ }
-      }
-      try { proc.kill(); } catch { /* noop */ }
+      if (proc) killProc(proc);
     },
   };
 }

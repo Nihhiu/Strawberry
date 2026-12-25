@@ -665,7 +665,7 @@ pub fn poll_loop(app: AppHandle, state: Arc<Mutex<BotState>>, stop: Arc<AtomicBo
             return;
         }
     };
-    let event_name = format!("bridge-event-{PROVIDER_ID}");
+    let event_name = crate::bridge_event_name(PROVIDER_ID);
     let mut offset: i64 = 0;
     let mut backoff = Duration::from_secs(3);
     while !stop.load(Ordering::SeqCst) {
@@ -903,6 +903,7 @@ pub fn dispatch(state: &Arc<Mutex<BotState>>, method: &str, params: Value) -> Re
             )?;
             Ok(json!({ "ok": true }))
         }
+        "search" => Err("search não implementado nesta bridge".to_string()),
         "hide" => Err("hide não implementado nesta bridge".to_string()),
         "getMedia" => Err("media não suportado nesta bridge".to_string()),
         "authStatus" | "authQr" | "authCookie" | "authLogout" => {

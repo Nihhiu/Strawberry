@@ -1,4 +1,4 @@
-# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 aditivo
+# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 + v1.3 aditivo
 
 Uma extensão liga uma plataforma de mensagens à caixa de entrada unificada
 **sem correr dentro do WebView**. É um servidor (bridge) ou, mais tarde, um
@@ -35,6 +35,7 @@ GET  /health                    → { "ok": true }
 GET  /capabilities              → { "capabilities": ["sendText", ...] }
 GET  /conversations             → Conversation[]        (providerId é ignorado; a app usa o id da extensão)
 GET  /conversations/:id/messages→ Message[]
+GET  /conversations/:id/messages/search?q=…&limit=… → { messages: Message[], total?: number } (v1.3, opcional)
 POST /messages/send { conversationId, text, replyTo?, attachments? } → Message
 POST /messages/edit { messageId, text }
 POST /messages/react { messageId, reaction }
@@ -79,6 +80,11 @@ quando o provider a suporta).
   sem `dataBase64` → **501** (nunca fingir envio). Só declarar `media` se o
   envio estiver mesmo implementado.
 
+**Bridge v1.3 (aditivo — manifestos `bridge/1.1` continuam válidos):**
+
+- **`GET /conversations/:id/messages/search?q=…&limit=…` — pesquisa no histórico do provider.** Opcional; devolve `{ "messages": Message[], "total"?: number }` (a bridge pode limitar os resultados devolvidos e declarar o total real). Só declarar a capability `"search"` no manifesto/`capabilities` quando o handler pesquisa mesmo o histórico do provider. Sem handler, o harness responde **501** — a app faz fallback honesto para pesquisa local sobre as mensagens já carregadas e indica isso na interface. Nunca declarar `search` se a bridge apenas filtra a cache local da app.
+- **`search` no stdio:** mesmo contrato, com `params: { conversationId, q, limit? }` → `{ messages, total? }`, e 501 quando não implementado.
+
 **Transporte stdio (M2 — desktop, zero portas):** com `transport: "sidecar"`
 (manifesto) e o harness a correr com `STRAWBERRY_TRANSPORT=stdio`, os mesmos
 handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
@@ -90,12 +96,14 @@ handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
 ← {"method":"event","params":{"type":"message.created", ...}}   (substitui o SSE)
 ```
 
-Métodos: `health`, `capabilities`, `conversations`, `messages`, `send`,
+Métodos: `health`, `capabilities`, `conversations`, `messages`, `search`, `send`,
 `edit`, `react`, `delete`, `hide`, `getMedia` (devolve `{contentType,
 dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout` — mesma
 semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
 supervisiona estes processos e faz a ponte (`bridge_rpc` + eventos Tauri
-`bridge-event-<id>`); nenhuma porta local é aberta. No browser/dev (e para
+`bridge-event-<id sanitizado>` — caracteres fora de `[A-Za-z0-9_\-/:]`,
+como os pontos de `com.strawberry.*`, viram `_` porque o Tauri rejeita esses
+nomes); nenhuma porta local é aberta. No browser/dev (e para
 bridges externas/echo) o transporte continua a ser HTTP+SSE via hub. stdout
 é o canal do protocolo: logs da bridge têm de ir para stderr.
 
@@ -163,7 +171,7 @@ catálogo JSON por URL e importa pacotes `.zip` locais:
 (`src-tauri/src/native_telegram.rs`): thread de polling de `getUpdates`
 (25 s, backoff em erro, offset em memória) + dispatch síncrono dos
 mesmos métodos do harness no `bridge_rpc`, emitindo os mesmos eventos
-`bridge-event-<id>`. O frontend não muda — pede stdio como às outras
+`bridge-event-<id sanitizado>`. O frontend não muda — pede stdio como às outras
 built-ins, e o supervisor interceta no `start_bridge`. Sem processo
 filho nem runtime Node para esta bridge (medido: o bridge Node idle
 ocupa ~71,5 MB; o nativo é uma thread no processo principal).

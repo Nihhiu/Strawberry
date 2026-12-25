@@ -23,6 +23,7 @@ import { BrandMark } from "./components/ui/BrandMark";
 import { Button } from "./components/ui/Button";
 import { Keycap } from "./components/ui/Keycap";
 import { LiquidOpticsDefs } from "./components/ui/RefractiveGlass";
+import { ReceiptDefs } from "./components/app/chat/ReceiptGlyph";
 import { TooltipProvider } from "./components/ui/Tooltip";
 import { cn } from "./lib/cn";
 import { htmlLang, useProfileStore } from "./lib/profile";
@@ -75,6 +76,7 @@ export default function App() {
   return (
     <TooltipProvider delayDuration={220} skipDelayDuration={140}>
       <LiquidOpticsDefs />
+      <ReceiptDefs />
       {designRoute ? (
         <DesignShowcase />
       ) : onboardingCompleted ? (

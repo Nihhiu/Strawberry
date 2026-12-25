@@ -1,0 +1,649 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEventHandler,
+  type MouseEventHandler,
+  type PointerEventHandler,
+  type Ref,
+} from "react";
+import { motion, useAnimationControls, type TargetAndTransition } from "motion/react";
+import { Paperclip } from "lucide-react";
+import { cn } from "../../../lib/cn";
+import type { AttachmentRef, Message } from "../../../lib/providers/types";
+import {
+  MOTION,
+  SPRINGS,
+  fadeTransition,
+  messageMotionKey,
+  reducedTransition,
+  type MessageLiveEvent,
+} from "../../../lib/messageMotion";
+import {
+  releaseAuroraBloom,
+  requestAuroraBloom,
+  useActiveAuroraBloom,
+} from "../../../lib/auroraBloom";
+import { AuroraBurst } from "./AuroraLens";
+import { BubbleImage, type LightboxImage } from "./BubbleImage";
+import { HighlightedMessageText } from "./HighlightedMessageText";
+
+const RECEIVED_BUBBLE_SHADOW =
+  "0 1px 0 var(--glass-highlight),0 6px 18px color-mix(in srgb,#4a1f2a 5%,transparent)";
+
+export function isImageAttachment(a: AttachmentRef) {
+  return a.kind === "image" || !!a.mimeType?.startsWith("image/");
+}
+
+export function isAudioAttachment(a: AttachmentRef) {
+  return a.kind === "audio" || a.kind === "voice" || !!a.mimeType?.startsWith("audio/");
+}
+
+type Entrance = "none" | "send" | "receive" | "receive-next" | "restore";
+
+function resolveEntrance(
+  liveEvent: MessageLiveEvent | undefined,
+  mountSeq: number,
+): Entrance {
+  if (!liveEvent || liveEvent.seq <= mountSeq) return "none";
+  if (liveEvent.kind === "send") return "send";
+  if (liveEvent.kind === "receive") {
+    return liveEvent.burst && liveEvent.burst > 0 ? "receive-next" : "receive";
+  }
+  if (liveEvent.kind === "restore") return "restore";
+  return "none";
+}
+
+/** Props que o MessageToolbar injeta via cloneElement na anchor (bubble). */
+type ToolbarAnchorProps = {
+  ref?: Ref<HTMLDivElement>;
+  tabIndex?: number;
+  onPointerEnter?: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
+  onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  onClick?: MouseEventHandler<HTMLDivElement>;
+};
+
+export function MessageBubble({
+  message,
+  groupedWithPrev,
+  selfLabel,
+  editing,
+  hits,
+  activeOrdinal,
+  liveEvent,
+  mountSeq,
+  reduceMotion,
+  onOpenImage,
+  exitMotion,
+  ...anchorProps
+}: {
+  message: Message;
+  groupedWithPrev: boolean;
+  selfLabel: string;
+  editing: boolean;
+  hits?: Array<[number, number]>;
+  activeOrdinal?: number;
+  liveEvent?: MessageLiveEvent;
+  mountSeq: number;
+  reduceMotion: boolean;
+  onOpenImage: (image: LightboxImage) => void;
+  exitMotion?: TargetAndTransition;
+} & ToolbarAnchorProps) {
+  const { ref: forwardedRef, ...anchorRest } = anchorProps;
+  const motionKey = messageMotionKey(message);
+  const [entrance] = useState<Entrance>(() => resolveEntrance(liveEvent, mountSeq));
+
+  const shellControls = useAnimationControls();
+  const textControls = useAnimationControls();
+  const frameRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const setFrameRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      frameRef.current = node;
+      if (typeof forwardedRef === "function") {
+        forwardedRef(node);
+      } else if (forwardedRef && typeof forwardedRef === "object") {
+        (forwardedRef as { current: HTMLDivElement | null }).current = node;
+      }
+    },
+    [forwardedRef],
+  );
+  const preEditRef = useRef<{ width: number; height: number } | null>(null);
+  const wasEditingRef = useRef(false);
+  const editPhaseSeqRef = useRef(0);
+  const seenLiveSeqRef = useRef(liveEvent?.seq ?? 0);
+  const [glassMoment, setGlassMoment] = useState(
+    () => entrance === "send" && !reduceMotion,
+  );
+  const [editGhost, setEditGhost] = useState<{ seq: number; text: string } | null>(null);
+  const [editPhase, setEditPhase] = useState<"out" | "in" | null>(null);
+  const [sweepSeq, setSweepSeq] = useState(0);
+  const [errorRimSeq, setErrorRimSeq] = useState(0);
+  const timersRef = useRef<number[]>([]);
+
+  const activeSendBloom = useActiveAuroraBloom(motionKey, "send");
+  const activeEditBloom = useActiveAuroraBloom(motionKey, "edit");
+
+  const schedule = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms);
+    timersRef.current.push(id);
+  };
+
+  useEffect(
+    () => () => {
+      for (const id of timersRef.current) window.clearTimeout(id);
+      timersRef.current = [];
+      editPhaseSeqRef.current += 1;
+      const frameEl = frameRef.current;
+      if (frameEl) {
+        frameEl.style.width = "";
+        frameEl.style.height = "";
+      }
+      const bodyEl = bodyRef.current;
+      if (bodyEl) bodyEl.style.height = "";
+    },
+    [],
+  );
+
+  // Medidas do frame no início da edição: o commit faz um hold curto com as
+  // dimensões antigas (ghost no layout original) antes de libertar para o
+  // layout final auto do texto novo.
+  useLayoutEffect(() => {
+    if (editing && !wasEditingRef.current) {
+      const frameEl = frameRef.current;
+      if (frameEl) {
+        const rect = frameEl.getBoundingClientRect();
+        preEditRef.current = { width: rect.width, height: rect.height };
+      }
+    }
+    wasEditingRef.current = editing;
+  }, [editing]);
+
+
+
+  // ── Entrada de envio: droplet compacto → tensão horizontal → spring ────
+  useEffect(() => {
+    if (entrance !== "send") return;
+    if (reduceMotion) {
+      shellControls.set({ scaleX: 1, scaleY: 1, opacity: 0.55 });
+      void shellControls.start({ opacity: 1, transition: reducedTransition() });
+      return;
+    }
+    let cancelled = false;
+    shellControls.set({ scaleX: 0.76, scaleY: 0.66, opacity: 0.58 });
+    void (async () => {
+      await shellControls.start({
+        scaleX: 1.02,
+        scaleY: 0.98,
+        opacity: 0.84,
+        transition: SPRINGS.sendOpen,
+      });
+      if (cancelled) return;
+      await shellControls.start({
+        scaleX: 1,
+        scaleY: 1,
+        opacity: 1,
+        transition: SPRINGS.sendSettle,
+      });
+    })();
+    return () => {
+      cancelled = true;
+      shellControls.stop();
+    };
+  }, [entrance, reduceMotion, shellControls]);
+
+  // ── Momento Aurora-glass do envio (~380 ms) + bloom/lens único ──────────
+  useEffect(() => {
+    if (entrance !== "send") return;
+    if (reduceMotion) {
+      setGlassMoment(false);
+      return;
+    }
+    requestAuroraBloom({
+      key: motionKey,
+      kind: "send",
+      lens: true,
+      durationMs: MOTION.sendGlassMs,
+    });
+    const timer = window.setTimeout(() => setGlassMoment(false), MOTION.sendGlassMs);
+    return () => {
+      window.clearTimeout(timer);
+      releaseAuroraBloom(motionKey, "send");
+    };
+  }, [entrance, motionKey, reduceMotion]);
+
+  // Liberta a lens/bloom de edição se a bubble desmontar a meio do gesto.
+  useEffect(
+    () => () => {
+      releaseAuroraBloom(motionKey, "edit");
+    },
+    [motionKey],
+  );
+
+  function clearEditHoldStyles() {
+    const frameEl = frameRef.current;
+    if (frameEl) {
+      frameEl.style.width = "";
+      frameEl.style.height = "";
+    }
+    const bodyEl = bodyRef.current;
+    if (bodyEl) bodyEl.style.height = "";
+  }
+
+  function startEditReveal(seq: number, delay: number) {
+    setEditPhase("in");
+    setEditGhost(null);
+    shellControls.set({ scaleX: 1.018, scaleY: 0.97, opacity: 1 });
+    void shellControls.start({ scaleX: 1, scaleY: 1, transition: SPRINGS.editSquash });
+    setSweepSeq(seq);
+    schedule(
+      () => setSweepSeq(0),
+      Math.round((delay + MOTION.editSweep + 0.08) * 1000),
+    );
+    requestAuroraBloom({
+      key: motionKey,
+      kind: "edit",
+      lens: false,
+      durationMs: MOTION.editBloomMs,
+    });
+    schedule(
+      () => releaseAuroraBloom(motionKey, "edit"),
+      Math.round((delay + MOTION.editBloomMs) * 1000) + 20,
+    );
+    textControls.set({ opacity: 0, y: 4, filter: "blur(2px)" });
+    void textControls.start({
+      opacity: 1,
+      y: 0,
+      filter: "blur(0px)",
+      transition: {
+        duration: MOTION.editNewDuration,
+        delay,
+        ease: "easeOut",
+      },
+    });
+    schedule(
+      () => {
+        if (editPhaseSeqRef.current === seq) setEditPhase(null);
+      },
+      Math.round((delay + MOTION.editNewDuration) * 1000) + 120,
+    );
+  }
+
+  function finishEditHold(seq: number) {
+    if (editPhaseSeqRef.current !== seq) return;
+    clearEditHoldStyles();
+    startEditReveal(seq, 0);
+  }
+
+  // ── Eventos live posteriores ao mount (edição, falhas) ──────────────────
+  // Layout effect: o hold de dimensões/ghost tem de ficar aplicado antes do
+  // primeiro paint do commit (sem frame de texto novo fora do sítio).
+  useLayoutEffect(() => {
+    if (!liveEvent) return;
+    if (liveEvent.seq === seenLiveSeqRef.current) return;
+    if (liveEvent.seq <= mountSeq) {
+      seenLiveSeqRef.current = liveEvent.seq;
+      return;
+    }
+    seenLiveSeqRef.current = liveEvent.seq;
+
+    if (liveEvent.kind === "edit-commit") {
+      editPhaseSeqRef.current = liveEvent.seq;
+      const previousText = liveEvent.previousText ?? message.text;
+      if (reduceMotion) {
+        clearEditHoldStyles();
+        setEditPhase(null);
+        setEditGhost(null);
+        textControls.set({ opacity: 0.35 });
+        void textControls.start({ opacity: 1, transition: reducedTransition() });
+        return;
+      }
+      const pre = preEditRef.current;
+      const frameEl = frameRef.current;
+      const bodyEl = bodyRef.current;
+      if (pre && frameEl && bodyEl) {
+        // Fase 1 (~170 ms): segura as dimensões antigas; ghost antigo no
+        // layout original (mesma largura/padding) esvanece; texto novo fica
+        // fora de vista (data-edit-hold). Sem overflow hidden nem reflow.
+        frameEl.style.width = `${pre.width}px`;
+        frameEl.style.height = `${pre.height}px`;
+        bodyEl.style.height = `${pre.height}px`;
+        setEditPhase("out");
+        setEditGhost({ seq: liveEvent.seq, text: previousText });
+        textControls.set({ opacity: 0, y: 0, filter: "blur(0px)" });
+        schedule(
+          () => finishEditHold(liveEvent.seq),
+          Math.round(MOTION.editOldOut * 1000) + 20,
+        );
+      } else {
+        // Fallback (sem medidas): crossfade no sítio, sem hold.
+        setEditGhost({ seq: liveEvent.seq, text: previousText });
+        startEditReveal(liveEvent.seq, MOTION.editNewDelay);
+        schedule(
+          () => setEditGhost(null),
+          Math.round((MOTION.editOldOut + MOTION.editNewDelay) * 1000) + 80,
+        );
+      }
+    } else if (liveEvent.kind === "edit-failed") {
+      // Rewind curto: cancela o momento de celebração (sweep/lens/squash) e
+      // devolve o texto antigo com um pequeno assentamento, sem segundo gesto.
+      editPhaseSeqRef.current += 1;
+      clearEditHoldStyles();
+      setEditPhase(null);
+      setEditGhost(null);
+      setSweepSeq(0);
+      releaseAuroraBloom(motionKey, "edit");
+      if (reduceMotion) {
+        textControls.set({ opacity: 0.4, y: 0, filter: "blur(0px)" });
+        void textControls.start({ opacity: 1, transition: reducedTransition() });
+        void shellControls.start({
+          scaleX: 1,
+          scaleY: 1,
+          opacity: 1,
+          transition: reducedTransition(),
+        });
+      } else {
+        textControls.set({ opacity: 0.65, y: -2, filter: "blur(2px)" });
+        void textControls.start({
+          opacity: 1,
+          y: 0,
+          filter: "blur(0px)",
+          transition: { duration: MOTION.editFailure, ease: "easeOut" },
+        });
+        void shellControls.start({
+          scaleX: 1,
+          scaleY: 1,
+          opacity: 1,
+          transition: { duration: MOTION.editFailure, ease: "easeOut" },
+        });
+        setErrorRimSeq(liveEvent.seq);
+      }
+    } else if (liveEvent.kind === "send-failed") {
+      if (!reduceMotion) setErrorRimSeq(liveEvent.seq);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    liveEvent,
+    mountSeq,
+    reduceMotion,
+    motionKey,
+    message.text,
+    shellControls,
+    textControls,
+  ]);
+
+  const isOutgoing = message.side === "out";
+  const isImage = (message.attachments ?? []).some((a) => isImageAttachment(a));
+  const receivedShadow = isOutgoing ? undefined : { boxShadow: RECEIVED_BUBBLE_SHADOW };
+
+  // Frame: receção assenta de baixo-esquerda (11px, .935→1, ~440 ms); bursts
+  // seguintes deslizam 6px em ~280 ms; restore é um fade calmo de ~260 ms.
+  const frameInitial =
+    entrance === "receive" && !reduceMotion
+      ? { opacity: 0, y: 11, scale: 0.935 }
+      : entrance === "receive-next" && !reduceMotion
+        ? { opacity: 0, y: 6 }
+        : entrance === "receive" || entrance === "receive-next" || entrance === "restore"
+          ? { opacity: 0 }
+          : false;
+  const frameAnimate =
+    entrance === "restore"
+      ? { opacity: 1 }
+      : { opacity: 1, y: 0, scale: 1 };
+  const frameTransition =
+    entrance === "receive" && !reduceMotion
+      ? {
+          opacity: { duration: 0.22, ease: "easeOut" as const },
+          y: SPRINGS.receive,
+          scale: SPRINGS.receive,
+        }
+      : entrance === "receive-next" && !reduceMotion
+        ? {
+            opacity: { duration: 0.24, ease: "easeOut" as const },
+            y: { duration: MOTION.receiveNext, ease: [0.22, 1, 0.36, 1] as const },
+          }
+        : entrance === "receive" || entrance === "receive-next" || entrance === "restore"
+          ? reduceMotion
+            ? reducedTransition()
+            : { duration: MOTION.restore, ease: "easeOut" as const }
+          : undefined;
+
+  const sendContentTransition = reduceMotion
+    ? reducedTransition()
+    : fadeTransition(MOTION.sendContentDuration, MOTION.sendContentDelay);
+
+  return (
+    <motion.div
+      {...anchorRest}
+      ref={setFrameRef}
+      data-editing={editing && editPhase === null ? "true" : undefined}
+      initial={frameInitial}
+      animate={frameAnimate}
+      exit={exitMotion}
+      transition={frameTransition}
+      style={{ transformOrigin: isOutgoing ? "100% 100%" : "0% 100%" }}
+      className={cn(
+        "message-frame relative isolate max-w-[min(432px,88%)] rounded-[18px] text-[14px] leading-[1.52] sm:text-[14.5px]",
+        isOutgoing
+          ? cn(
+              "message-bubble-out-frame rounded-br-[6px]",
+              groupedWithPrev && "rounded-tr-[6px]",
+            )
+          : cn(
+              "rounded-bl-[6px]",
+              groupedWithPrev && "rounded-tl-[6px]",
+            ),
+      )}
+    >
+      {activeSendBloom && <AuroraBurst kind="send" lens reduceMotion={reduceMotion} />}
+      {activeEditBloom && <AuroraBurst kind="edit" lens={false} reduceMotion={reduceMotion} />}
+
+      <div ref={bodyRef} className="message-bubble-body relative z-0 rounded-[inherit]">
+      <motion.div
+        aria-hidden="true"
+        data-glass-moment={glassMoment ? "true" : "false"}
+        initial={
+          entrance === "send"
+            ? reduceMotion
+              ? { opacity: 0.55 }
+              : { scaleX: 0.76, scaleY: 0.66, opacity: 0.58 }
+            : false
+        }
+        animate={shellControls}
+        style={{
+          transformOrigin: isOutgoing ? "100% 100%" : "0% 100%",
+          ...receivedShadow,
+        }}
+        className={cn(
+          "message-shell pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]",
+          isOutgoing
+            ? "message-bubble-out"
+            : "border border-line bg-panel",
+        )}
+      >
+        {sweepSeq > 0 && !reduceMotion && (
+          <motion.span
+            key={sweepSeq}
+            aria-hidden="true"
+            className="message-sweep"
+            initial={{ x: "-120%", opacity: 0 }}
+            animate={{ x: "120%", opacity: [0, 1, 0.85, 0] }}
+            transition={{
+              duration: MOTION.editSweep,
+              ease: [0.22, 1, 0.36, 1],
+              opacity: { duration: MOTION.editSweep, times: [0, 0.22, 0.62, 1], ease: "easeOut" },
+            }}
+          />
+        )}
+      </motion.div>
+
+      {errorRimSeq > 0 && !reduceMotion && (
+        <motion.span
+          key={errorRimSeq}
+          aria-hidden="true"
+          className="message-error-rim pointer-events-none absolute inset-0 rounded-[inherit]"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: [0, 1, 0] }}
+          transition={{ duration: 0.34, times: [0, 0.25, 1], ease: "easeOut" }}
+        />
+      )}
+
+      {entrance === "receive" && (
+        <motion.span
+          aria-hidden="true"
+          className="message-dew pointer-events-none absolute inset-0 rounded-[inherit]"
+          initial={{ opacity: 1 }}
+          animate={{ opacity: 0 }}
+          transition={
+            reduceMotion
+              ? reducedTransition()
+              : { duration: MOTION.receiveDew, ease: "easeOut" }
+          }
+        />
+      )}
+
+      <motion.div
+        initial={entrance === "send" ? { opacity: 0 } : false}
+        animate={{ opacity: 1 }}
+        transition={entrance === "send" ? sendContentTransition : undefined}
+        data-edit-hold={editPhase === "out" ? "true" : undefined}
+        className={cn(
+          "message-bubble-content relative z-10 px-4 py-3",
+          isOutgoing ? "text-[#fbf7f4]" : "text-ink",
+        )}
+      >
+        {message.replyTo && (
+          <div
+            title={message.replyTo.text}
+            className={cn(
+              "mb-2 flex gap-2 rounded-[10px] px-2.5 py-2",
+              isOutgoing ? "bg-white/[0.12]" : "bg-berry/[0.08]",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "w-[3px] shrink-0 rounded-full",
+                isOutgoing ? "bg-white/70" : "bg-berry",
+              )}
+            />
+            <span className="min-w-0">
+              <span
+                className={cn(
+                  "block truncate text-[12px] font-semibold leading-tight",
+                  isOutgoing ? "text-white" : "text-berry",
+                )}
+              >
+                {message.replyTo.authorIsYou ? selfLabel : message.replyTo.author}
+              </span>
+              <span
+                className={cn(
+                  "mt-0.5 block text-[12.5px] leading-snug line-clamp-2",
+                  isOutgoing ? "text-white/85" : "text-ink-secondary",
+                )}
+              >
+                {message.replyTo.text}
+              </span>
+            </span>
+          </div>
+        )}
+        {isImage && (
+          <div className="mt-2 flex flex-col gap-1.5">
+            {(message.attachments ?? [])
+              .filter((a) => isImageAttachment(a))
+              .map((a, attachIndex) => (
+                <BubbleImage
+                  key={`${a.name}-${attachIndex}`}
+                  attachment={a}
+                  caption={message.text || undefined}
+                  onOpen={onOpenImage}
+                />
+              ))}
+          </div>
+        )}
+        {message.text && (
+          <div
+            className={cn(
+              "relative",
+              isImage && "mt-2",
+            )}
+          >
+            <motion.span
+              animate={textControls}
+              className="block whitespace-pre-wrap break-words"
+            >
+              <HighlightedMessageText
+                text={message.text}
+                ranges={hits}
+                activeOrdinal={activeOrdinal}
+              />
+            </motion.span>
+          </div>
+        )}
+        {(message.attachments ?? [])
+          .filter((a) => !isImageAttachment(a))
+          .map((a, attachIndex) =>
+            isAudioAttachment(a) && a.url ? (
+              // Áudio/voz recebido ou otimista: player nativo;
+              // sem URL (bytes perdidos ao persistir) cai no chip.
+              <span key={`${a.name}-${attachIndex}`} className="mt-2 block w-[min(320px,62vw)] max-w-full">
+                <audio
+                  controls
+                  preload="metadata"
+                  src={a.url}
+                  aria-label={a.name}
+                  className="w-full"
+                />
+                <span className="mt-1 block truncate text-[11px] opacity-70">
+                  {a.name}
+                  {a.durationMs != null ? ` · ${Math.round(a.durationMs / 1000)}s` : ""}
+                </span>
+              </span>
+            ) : (
+              <span
+                key={`${a.name}-${attachIndex}`}
+                className={cn(
+                  "mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
+                  isOutgoing
+                    ? "bg-white/[0.12] text-inherit"
+                    : "bg-inset text-ink-secondary",
+                )}
+              >
+                <Paperclip className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
+                <span className="shrink-0 opacity-70">{a.meta}</span>
+              </span>
+            ),
+          )}
+      </motion.div>
+      {editGhost && editGhost.text !== message.text && (
+        <span
+          aria-hidden="true"
+          className="edit-ghost pointer-events-none absolute inset-0 z-20 block rounded-[inherit]"
+        >
+          <motion.span
+            key={`${editGhost.seq}-${editGhost.text}`}
+            className={cn(
+              "block whitespace-pre-wrap break-words px-4 py-3 text-[14px] leading-[1.52] sm:text-[14.5px]",
+              isOutgoing ? "text-[#fbf7f4]" : "text-ink",
+            )}
+            initial={reduceMotion ? { opacity: 1 } : { opacity: 1, filter: "blur(0px)" }}
+            animate={reduceMotion ? { opacity: 0 } : { opacity: 0, filter: "blur(4px)" }}
+            transition={
+              reduceMotion
+                ? reducedTransition()
+                : { duration: MOTION.editOldOut, ease: "easeOut" }
+            }
+          >
+            {editGhost.text}
+          </motion.span>
+        </span>
+      )}
+      </div>
+    </motion.div>
+  );
+}

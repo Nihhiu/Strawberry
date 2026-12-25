@@ -67,7 +67,13 @@ several linked on this machine. Without it, the bridge uses the first one.
   `GET /media/:id` (cached in `session/media/`). Video and other
   files remain metadata-only (name/type/size chip) until there is
   validated download for them.
-- Editing messages is not supported by Signal (501).
+- **Editing** own messages is supported through signal-cli's `send` with
+  `editTimestamp` (the original timestamp); edited messages show an "edited"
+  marker. Only outgoing messages can be edited.
+- If a signal-cli JSON-RPC request times out (e.g. the process is stuck waiting
+  for another instance's config lock), the bridge terminates that process and
+  relaunches it for the next request, so sending/editing recovers without
+  restarting the extension.
 - If signal-cli or Java 25 are missing, `/auth/status` returns `error`
   with the reason — the bridge never pretends to be connected.
 - Requires a recent signal-cli (0.14+): the multi-account `jsonRpc` mode with
@@ -76,7 +82,7 @@ several linked on this machine. Without it, the bridge uses the first one.
 ## Test
 
 ```powershell
-node test.mjs   # fake RPC: login, reusable QR, messages, reactions, send (501 on edit)
+node test.mjs   # fake RPC: login, reusable QR, messages, reactions, send, reply, edit, delete, media, timeout recovery
 ```
 
 ## Complete removal

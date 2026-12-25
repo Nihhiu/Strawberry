@@ -63,6 +63,9 @@ export class BridgeError extends Error {
  *  - delete(body: {conversationId,messageId}) (opcional, Bridge v1.2):
  *    apaga a mensagem NO provider (≠ hide, que só oculta localmente na
  *    bridge). Sem handler → 501 (a app degrada para remoção local honesta).
+ *  - search({conversationId,q,limit}) (opcional, Bridge v1.3):
+ *    devolve { messages: Message[], total?: number } do histórico do provider.
+ *    Sem handler → 501 (a app degrada para pesquisa local honesta).
  *  - react(body): Promise<void>
  *  - getMedia(id, req) (opcional): { buffer|dataBase64, contentType } | null
  *    → servido em GET /media/:id (a app resolve `attachments[].url` =
@@ -129,6 +132,9 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
         if (!handlers.delete) throw new BridgeError("delete não implementado nesta bridge", 501);
         await handlers.delete(params);
         return { ok: true };
+      case "search":
+        if (!handlers.search) throw new BridgeError("search não implementado nesta bridge", 501);
+        return handlers.search(params);
       case "hide":
         if (!handlers.hide) throw new BridgeError("hide não implementado nesta bridge", 404);
         return handlers.hide(params);
@@ -187,6 +193,26 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
       if (messagesMatch && req.method === "GET")
         return sendJson(res, 200, await handlers.messages(decodeURIComponent(messagesMatch[1])));
 
+      const searchMatch = path.match(/^\/conversations\/([^/]+)\/messages\/search$/);
+      if (searchMatch && req.method === "GET") {
+        // Bridge v1.3 (opcional): sem handler → 501, para a app fazer fallback
+        // local honesto em vez de fingir que pesquisou o histórico remoto.
+        if (!handlers.search)
+          return sendJson(res, 501, { error: "search não implementado nesta bridge" });
+        const q = url.searchParams.get("q") ?? "";
+        const limitRaw = url.searchParams.get("limit");
+        const limit = limitRaw != null && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+        return sendJson(
+          res,
+          200,
+          await handlers.search({
+            conversationId: decodeURIComponent(searchMatch[1]),
+            q,
+            ...(limit != null ? { limit } : {}),
+          }),
+        );
+      }
+
       if (path === "/events" && req.method === "GET") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
@@ -196,7 +222,17 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
         });
         res.write(": strawberry-bridge\n\n");
         sseClients.add(res);
-        req.on("close", () => sseClients.delete(res));
+        // Heartbeat: comentários SSE a cada 15s mantêm proxies/browsers de
+        // fechar a ligação em silêncio (a app só detetaria na reconexão do
+        // EventSource — e os eventos desse intervalo perder-se-iam).
+        const heartbeat = setInterval(() => {
+          try { res.write(": ping\n\n"); } catch { /* cliente caído: close limpa */ }
+        }, 15_000);
+        heartbeat.unref?.();
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          sseClients.delete(res);
+        });
         return;
       }
 
@@ -296,7 +332,8 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
             try {
               const req = JSON.parse(line);
               id = req.id ?? null;
-              const result = await dispatch(String(req.method ?? ""), req.params ?? {});
+              const method = String(req.method ?? "");
+              const result = await dispatch(method, req.params ?? {});
               process.stdout.write(`${JSON.stringify({ id, result })}\n`);
             } catch (err) {
               const status = err instanceof BridgeError ? err.status : 500;

@@ -226,10 +226,28 @@ fn open_bridge_log(root: &Path, id: &str) -> Option<std::fs::File> {
         .ok()
 }
 
+/// Nome de evento Tauri para eventos de uma bridge. O Tauri só aceita
+/// alfanuméricos, `-`, `/`, `:` e `_`; ids como `com.strawberry.signal` têm
+/// pontos, por isso são sanitizados (`.` → `_`) de forma idêntica no frontend
+/// (`bridgeEventName` em `src/lib/extensions/bridge.ts`).
+pub(crate) fn bridge_event_name(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | ':' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("bridge-event-{safe}")
+}
+
 /// Arranque em modo stdio (M2): sem porta. stdout da bridge é o canal
 /// NDJSON do protocolo — uma thread lê linhas, resolve os pedidos
 /// pendentes por id e reemite as notificações `event` como eventos Tauri
-/// `bridge-event-<id>` para o frontend. stderr continua no ficheiro de log.
+/// `bridge-event-<id sanitizado>` para o frontend. stderr continua no ficheiro de log.
 fn spawn_bridge_stdio(id: &str, dir: Option<String>, app: AppHandle) -> Result<BridgeProc, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
@@ -267,7 +285,7 @@ fn spawn_bridge_stdio(id: &str, dir: Option<String>, app: AppHandle) -> Result<B
 
     if let Some(stdout) = child.stdout.take() {
         let pending_thread = Arc::clone(&pending);
-        let event_name = format!("bridge-event-{id}");
+        let event_name = bridge_event_name(id);
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -354,7 +372,18 @@ fn start_bridge(
     if let Some(msg) = already {
         return Ok(msg);
     }
-    map.remove(&id); // fecha o stdin de um eventual processo morto anterior
+    if let Some(old) = map.remove(&id) {
+        // Se a entrada era um processo Node que já morreu (ou um nativo parado),
+        // garante que a árvore inteira (ex.: signal-cli neto) não fica órfã.
+        match old {
+            BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
+            BridgeProc::NativeTelegram { stop, .. }
+            | BridgeProc::NativeMatrix { stop, .. }
+            | BridgeProc::NativeEmail { stop, .. } => {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+    }
 
     // M5a: Telegram nativo Rust in-process (sem processo Node). O frontend
     // pede stdio como para as outras bridges do harness; aqui intercetamos
@@ -509,8 +538,21 @@ async fn bridge_rpc(
         .insert(rpc_id, tx);
     let req = json!({ "id": rpc_id, "method": method, "params": params.unwrap_or(Value::Null) });
     {
-        let mut w = stdin.lock().map_err(|_| "stdin da bridge bloqueado".to_string())?;
-        writeln!(w, "{req}").map_err(|e| format!("falha a escrever para a bridge: {e}"))?;
+        let mut w = match stdin.lock() {
+            Ok(w) => w,
+            Err(_) => {
+                if let Ok(mut m) = pending.lock() {
+                    m.remove(&rpc_id);
+                }
+                return Err("stdin da bridge bloqueado".to_string());
+            }
+        };
+        if let Err(e) = writeln!(w, "{req}") {
+            if let Ok(mut m) = pending.lock() {
+                m.remove(&rpc_id);
+            }
+            return Err(format!("falha a escrever para a bridge: {e}"));
+        }
         let _ = w.flush();
     }
     // Espera bloqueante fora do executor async (mpsc + timeout de 180s).
@@ -730,6 +772,7 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Bridges(Mutex::new(HashMap::new())))
         .invoke_handler(tauri::generate_handler![
             start_bridge,

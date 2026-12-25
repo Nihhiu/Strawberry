@@ -5,8 +5,16 @@ import type {
   Message,
   ProviderAdapter,
   ProviderEvent,
+  SearchResult,
   SendInput,
 } from "../providers/types";
+
+/** Nome de evento Tauri para eventos de uma bridge. O Tauri só aceita
+ *  alfanuméricos, `-`, `/`, `:` e `_`; ids como `com.strawberry.signal` têm
+ *  pontos, por isso são sanitizados (`.` → `_`) de forma idêntica no Rust. */
+export function bridgeEventName(providerId: string): string {
+  return `bridge-event-${providerId.replace(/[^a-zA-Z0-9_\-/:]/g, "_")}`;
+}
 
 /** Resolve URLs relativas de anexos (`/media/:id`) contra a origem da bridge. */
 function absolutizeUrl(baseUrl: string, url?: string): string | undefined {
@@ -42,6 +50,7 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *   POST /messages/send { conversationId, text, replyTo?, attachments? } → Message
  *   POST /messages/edit { messageId, text }
  *   POST /messages/delete { conversationId, messageId }  (v1.2, opcional; 501 sem handler)
+ *   GET  /conversations/:id/messages/search?q=…         (v1.3, opcional; 501 sem handler)
  *   POST /messages/react { messageId, reaction }
  *   GET  /events  (SSE: ProviderEvent em JSON, campo `data`)
  *
@@ -56,7 +65,7 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *
  * Transporte stdio (M2, desktop): os mesmos métodos vão por JSON-RPC
  * NDJSON para o núcleo Rust (`bridge_rpc`), sem porta nenhuma; eventos
- * chegam pelo evento Tauri `bridge-event-<id>` e media `/media/:id` vem
+ * chegam pelo evento Tauri `bridge-event-<id sanitizado>` e media `/media/:id` vem
  * como data URL via `getMedia`. Browser/dev continua em HTTP+SSE.
  *
  * Token de bridge remota (M3a, só HTTP): se a bridge corre com
@@ -80,8 +89,8 @@ export class BridgeAdapter implements ProviderAdapter {
   }
 
   private async rpc<T>(method: string, params?: unknown): Promise<T> {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return invoke<T>("bridge_rpc", { id: this.providerId, method, params: params ?? null });
+    const mod = await import("@tauri-apps/api/core");
+    return mod.invoke<T>("bridge_rpc", { id: this.providerId, method, params: params ?? null });
   }
 
   private externalId(conversationId: string): string {
@@ -188,6 +197,35 @@ export class BridgeAdapter implements ProviderAdapter {
     return list.map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m));
   }
 
+  /** Bridge v1.3 (opcional): pesquisa no histórico do provider. Rejeita com
+   *  erro HTTP 501/404 (ou `BridgeError` no stdio) quando sem handler — quem
+   *  chama decide o fallback para pesquisa local. */
+  async searchMessages(conversationId: string, query: string, limit?: number): Promise<SearchResult> {
+    const externalId = this.externalId(conversationId);
+    const params = new URLSearchParams({ q: query });
+    if (limit != null) params.set("limit", String(limit));
+    if (this.stdio) {
+      const data = await this.rpc<SearchResult | Message[]>("search", {
+        conversationId: externalId,
+        q: query,
+        ...(limit != null ? { limit } : {}),
+      });
+      const list = Array.isArray(data) ? data : data.messages;
+      return {
+        messages: await this.resolveMediaUrls(list ?? []),
+        ...(!Array.isArray(data) && data.total != null ? { total: data.total } : {}),
+      };
+    }
+    const data = await this.get<SearchResult | Message[]>(
+      `/conversations/${encodeURIComponent(externalId)}/messages/search?${params.toString()}`,
+    );
+    const list = Array.isArray(data) ? data : data.messages;
+    return {
+      messages: (list ?? []).map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m)),
+      ...(!Array.isArray(data) && data.total != null ? { total: data.total } : {}),
+    };
+  }
+
   async sendMessage(conversationId: string, input: SendInput): Promise<Message> {
     const externalId = this.externalId(conversationId);
     const body = {
@@ -275,14 +313,17 @@ export class BridgeAdapter implements ProviderAdapter {
     await this.post("/auth/logout", {});
   }
 
-  subscribe(handler: (event: ProviderEvent) => void): () => void {
+  subscribe(
+    handler: (event: ProviderEvent) => void,
+    options?: { onReconnect?: () => void },
+  ): () => void {
     if (this.stdio) {
-      // Eventos via Tauri (`bridge-event-<id>`), reemitidos pelo supervisor Rust.
+      // Eventos via Tauri (`bridge-event-<id sanitizado>`), reemitidos pelo supervisor Rust.
       let unlisten: (() => void) | undefined;
       let cancelled = false;
       void import("@tauri-apps/api/event")
         .then(({ listen }) =>
-          listen<ProviderEvent>(`bridge-event-${this.providerId}`, (e) => {
+          listen<ProviderEvent>(bridgeEventName(this.providerId), (e) => {
             const event = e.payload;
             if (event.type === "message.created" || event.type === "message.updated") {
               void this.resolveMediaUrls([event.message]).then(([message]) =>
@@ -295,7 +336,13 @@ export class BridgeAdapter implements ProviderAdapter {
         )
         .then((fn) => {
           if (cancelled) fn();
-          else unlisten = fn;
+          else {
+            unlisten = fn;
+            // Ligação de eventos (re)estabelecida: eventos emitidos entre o
+            // arranque da bridge e este listen() perderam-se. Quem chama
+            // decide se ressincroniza (guardado pelo estado `connected`).
+            options?.onReconnect?.();
+          }
         })
         .catch(() => {
           /* sem Tauri: nenhuma subscrição */
@@ -312,6 +359,14 @@ export class BridgeAdapter implements ProviderAdapter {
       ? `${this.baseUrl}/events?token=${encodeURIComponent(this.token)}`
       : `${this.baseUrl}/events`;
     this.source = new EventSource(eventsUrl);
+    // EventSource reconecta sozinho após uma queda, mas os eventos desse
+    // intervalo não são repetidos: avisar na 2.ª abertura em diante (a 1.ª
+    // é coberta pelo sync do connectExtension).
+    let opened = false;
+    this.source.onopen = () => {
+      if (opened) options?.onReconnect?.();
+      opened = true;
+    };
     this.source.onmessage = (ev) => {
       try {
         const event = JSON.parse(ev.data) as ProviderEvent;

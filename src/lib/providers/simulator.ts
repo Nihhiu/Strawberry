@@ -303,7 +303,7 @@ export class SimulatorAdapter implements ProviderAdapter {
     return message;
   }
 
-  async editMessage(): Promise<void> {}
+  async editMessage(_messageId: string, _text: string): Promise<void> {}
   async deleteMessage(): Promise<void> {}
   async reactToMessage(): Promise<void> {}
 
@@ -311,6 +311,7 @@ export class SimulatorAdapter implements ProviderAdapter {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
   }
+  // (sem onReconnect: o simulador nunca perde a ligação)
 
   private emit(event: ProviderEvent) {
     this.handlers.forEach((h) => h(event));

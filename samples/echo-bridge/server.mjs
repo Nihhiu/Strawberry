@@ -2,7 +2,7 @@
 // Corre com: node samples/echo-bridge/server.mjs   (porta 8787)
 //
 // Implementa o protocolo Bridge v1 (+ v1.2 aditivo: /messages/delete,
-// replyTo.id): REST + SSE em /events.
+// replyTo.id; + v1.3 aditivo: /conversations/:id/messages/search): REST + SSE em /events.
 // Na app: abre Extensões (ícone do puzzle na sidebar) → "Ligar" em
 // "Echo Bridge (exemplo)".
 
@@ -87,12 +87,29 @@ const server = createServer(async (req, res) => {
 
   if (path === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true });
   if (path === "/capabilities" && req.method === "GET")
-    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete"] });
+    return sendJson(res, 200, { capabilities: ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "search"] });
   if (path === "/conversations" && req.method === "GET") return sendJson(res, 200, conversations);
 
   const messagesMatch = path.match(/^\/conversations\/([^/]+)\/messages$/);
   if (messagesMatch && req.method === "GET") {
     return sendJson(res, 200, messages[decodeURIComponent(messagesMatch[1])] ?? []);
+  }
+
+  // Bridge v1.3 (opcional): pesquisa no histórico mantido pela bridge.
+  const searchMatch = path.match(/^\/conversations\/([^/]+)\/messages\/search$/);
+  if (searchMatch && req.method === "GET") {
+    const normalize = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const q = normalize(url.searchParams.get("q") ?? "").trim();
+    const limitRaw = url.searchParams.get("limit");
+    const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+    const list = messages[decodeURIComponent(searchMatch[1])] ?? [];
+    const hits = q
+      ? list.filter((m) => !m.deleted && normalize(m.text ?? "").includes(q))
+      : [];
+    return sendJson(res, 200, {
+      messages: limit ? hits.slice(0, limit) : hits,
+      total: hits.length,
+    });
   }
 
   if (path === "/events" && req.method === "GET") {

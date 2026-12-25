@@ -48,7 +48,9 @@ export type Capability =
   | "groups"
   | "calls"
   | "videoCalls"
-  | "schedule";
+  | "schedule"
+  /** Bridge v1.3 (opcional): pesquisa de mensagens no histórico do provider. */
+  | "search";
 
 export const ALL_CAPABILITIES: Capability[] = [
   "sendText",
@@ -63,6 +65,7 @@ export const ALL_CAPABILITIES: Capability[] = [
   "calls",
   "videoCalls",
   "schedule",
+  "search",
 ];
 
 export interface Conversation {
@@ -125,6 +128,10 @@ export interface AttachmentRef {
 
 export interface Message {
   id: string;
+  /** Identidade estável de motion/cliente: sobrevive à reconciliação
+   *  otimista → bridge id para o React não remontar a linha nem repetir a
+   *  entrada. Transitória; nunca é persistida (ver partialize da store). */
+  clientId?: string;
   conversationId: string;
   side: "in" | "out";
   authorName: string;
@@ -153,6 +160,13 @@ export interface SendInput {
   attachments?: AttachmentRef[];
 }
 
+/** Resposta de `searchMessages` (Bridge v1.3, opcional). `total` permite à
+ *  UI ser honesta quando a bridge devolve só um subconjunto do histórico. */
+export interface SearchResult {
+  messages: Message[];
+  total?: number;
+}
+
 /** Estado de login de uma extensão com sessão pessoal (Bridge v1.1). */
 export type AuthState = "logged_out" | "waiting_qr" | "logged_in" | "error";
 
@@ -167,6 +181,10 @@ export type ProviderEvent =
   | { type: "message.updated"; conversationId: string; message: Message }
   /** Mensagem apagada/remota (por outro cliente ou por esta app noutra sessão). */
   | { type: "message.deleted"; conversationId: string; messageId: string }
+  /** A conversa é nova ou mudou (título/membro/presença) — a app deve
+   *  ressincronizar a lista em vez de procurar a conversa em memória.
+   *  Opcional no protocolo: quem o recebe trata-o como "faz sync debounced". */
+  | { type: "conversation.updated"; conversationId: string }
   | { type: "typing"; conversationId: string; typing: boolean }
   | { type: "login.updated"; state: AuthState; detail?: string };
 
@@ -181,5 +199,14 @@ export interface ProviderAdapter {
    *  só localmente — esse comportamento vive na app/store, não no adapter. */
   deleteMessage(conversationId: string, messageId: string): Promise<void>;
   reactToMessage(messageId: string, reaction: string): Promise<void>;
-  subscribe(handler: (event: ProviderEvent) => void): () => void;
+  /** Bridge v1.3 (opcional): pesquisa no histórico do provider; rejeita
+   *  com 404/501 quando a bridge não implementa o handler. */
+  searchMessages?(conversationId: string, query: string, limit?: number): Promise<SearchResult>;
+  /** `onReconnect`: a ligação de eventos caiu e voltou (SSE) — eventos
+   *  emitidos nesse intervalo perderam-se, por isso quem chama deve
+   *  ressincronizar. Na primeira ligação não dispara (o connect já sincroniza). */
+  subscribe(
+    handler: (event: ProviderEvent) => void,
+    options?: { onReconnect?: () => void },
+  ): () => void;
 }

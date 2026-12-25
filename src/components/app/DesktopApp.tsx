@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { useAppStore } from "../../lib/store";
+import { BootSplash } from "./BootSplash";
 import { ConversationView } from "./ConversationView";
 import { SettingsDialog } from "./ExtensionsPanel";
 import { Sidebar } from "./Sidebar";
+import { initOsNotificationClicks } from "../../lib/notifications";
 
 /**
  * App real (Kitchen Sink): sidebar escura 288px + conversa.
@@ -14,6 +16,37 @@ import { Sidebar } from "./Sidebar";
 export function DesktopApp() {
   const selectedId = useAppStore((s) => s.selectedId);
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
+  const syncConnectedExtensions = useAppStore((s) => s.syncConnectedExtensions);
+
+  // Voltar à app (foco ou visibilidade) = ressincronizar as bridges ligadas:
+  // cobre o tempo em que a janela esteve minimizada/atrás, com eventos que
+  // o push pode ter perdido. Debounced/coalescido na store.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") syncConnectedExtensions();
+    };
+    const onFocus = () => syncConnectedExtensions();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [syncConnectedExtensions]);
+
+  // Clique numa notificação do SO: trazer a janela à frente e abrir a conversa.
+  useEffect(() => {
+    initOsNotificationClicks((cid) => {
+      void import("@tauri-apps/api/window")
+        .then(async (m) => {
+          const w = m.getCurrentWindow();
+          await w.show().catch(() => undefined);
+          await w.setFocus().catch(() => undefined);
+        })
+        .catch(() => undefined);
+      useAppStore.getState().selectConversation(cid);
+    });
+  }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const prevCollapsedRef = useRef(sidebarCollapsed);
@@ -86,6 +119,7 @@ export function DesktopApp() {
           }}
         />
         <SettingsDialog />
+        <BootSplash />
       </div>
   );
 }

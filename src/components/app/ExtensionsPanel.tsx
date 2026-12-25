@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
 import {
   AtSign,
+  Bell,
   ChevronDown,
+  Play,
   Plus,
   Puzzle,
   RotateCcw,
@@ -25,6 +27,18 @@ import {
 } from "../../lib/extensions/manifest";
 import { useProfileStore } from "../../lib/profile";
 import { useAppStore } from "../../lib/store";
+import {
+  CUSTOM_SOUNDS,
+  CUSTOM_SOUND_NAMES,
+  getOsPermissionStatus,
+  isNotificationToastTarget,
+  previewCustomSound,
+  requestOsPermission,
+  supportsOsNotifications,
+  testNotification,
+  useNotificationsStore,
+  type NotificationSound,
+} from "../../lib/notifications";
 import { ExtensionLogin } from "../preferences/AccountConnectCard";
 import { RemoteBridgePairing } from "./RemoteBridgePairing";
 import { ExtensionCatalog } from "./ExtensionCatalog";
@@ -34,12 +48,21 @@ import { NameField } from "../preferences/NameField";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
 import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownLabel,
+  DropdownRadioGroup,
+  DropdownRadioItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from "../ui/Dropdown";
 import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
 
-const TAB_ORDER = ["profile", "appearance", "accounts", "extensions", "features"] as const;
+const TAB_ORDER = ["profile", "appearance", "notifications", "accounts", "extensions", "features"] as const;
 
 type SearchEntry = {
   id: string;
@@ -383,6 +406,157 @@ function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void }) {
   );
 }
 
+/** Notificações: lista única e convencional (mensagens, SO, pré-visualização, som). */
+function NotificationsTab() {
+  const { t } = useI18n();
+  const enabled = useNotificationsStore((s) => s.enabled);
+  const setEnabled = useNotificationsStore((s) => s.setEnabled);
+  const osEnabled = useNotificationsStore((s) => s.osEnabled);
+  const setOsEnabled = useNotificationsStore((s) => s.setOsEnabled);
+  const showPreview = useNotificationsStore((s) => s.showPreview);
+  const setShowPreview = useNotificationsStore((s) => s.setShowPreview);
+  const sound = useNotificationsStore((s) => s.sound);
+  const setSound = useNotificationsStore((s) => s.setSound);
+  const osSupported = supportsOsNotifications();
+  const [osDenied, setOsDenied] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getOsPermissionStatus().then((status) => {
+      if (active) setOsDenied(status === "denied");
+    });
+    return () => {
+      active = false;
+    };
+  }, [osSupported, osEnabled]);
+
+  const customN = sound.startsWith("strawberry-") ? Number(sound.slice(-1)) : null;
+  const soundLabel =
+    customN !== null
+      ? CUSTOM_SOUND_NAMES[customN]
+      : sound === "none"
+        ? t("settings.notifSoundNone")
+        : t("settings.notifSoundSystem");
+
+  return (
+    <section data-setting-id="setting-notifications" className="scroll-mt-4">
+      <TabHeader>{t("settings.tabNotifications")}</TabHeader>
+
+      <div className="flex items-start justify-between gap-4 py-4">
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-ink">{t("settings.notifMaster")}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifMasterDesc")}</p>
+        </div>
+        <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={t("settings.notifMaster")} />
+      </div>
+
+      <div
+        data-setting-id="setting-notifications-os"
+        className="flex items-start justify-between gap-4 border-t border-line py-4"
+      >
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-ink">{t("settings.notifOs")}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifOsDesc")}</p>
+          {!osSupported ? (
+            <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifOsBrowser")}</p>
+          ) : osDenied ? (
+            <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifOsBlocked")}</p>
+          ) : null}
+        </div>
+        <Switch
+          checked={osEnabled}
+          disabled={!osSupported}
+          aria-label={t("settings.notifOs")}
+          onCheckedChange={(v) => {
+            if (!v) {
+              setOsEnabled(false);
+              return;
+            }
+            void requestOsPermission().then((p) => {
+              if (p === "granted") {
+                setOsDenied(false);
+                setOsEnabled(true);
+                toast.success(t("settings.notifPermissionGranted"));
+              } else {
+                setOsDenied(true);
+                toast.error(t("settings.notifPermissionDenied"));
+              }
+            });
+          }}
+        />
+      </div>
+
+      <div
+        data-setting-id="setting-notifications-preview"
+        className="flex items-start justify-between gap-4 border-t border-line py-4"
+      >
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-ink">{t("settings.notifPreview")}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifPreviewDesc")}</p>
+        </div>
+        <Switch
+          checked={showPreview}
+          onCheckedChange={setShowPreview}
+          aria-label={t("settings.notifPreview")}
+        />
+      </div>
+
+      <div data-setting-id="setting-notifications-sound" className="border-t border-line py-4">
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-ink">{t("settings.notifSound")}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifSoundDesc")}</p>
+        </div>
+        <div className="mt-3 flex items-center gap-2">
+          <Dropdown>
+            <DropdownTrigger aria-label={t("settings.notifSound")} className="min-w-0 flex-1">
+              <span className="truncate">{soundLabel}</span>
+            </DropdownTrigger>
+            <DropdownContent aria-label={t("settings.notifSound")}>
+              <DropdownRadioGroup
+                value={sound}
+                onValueChange={(value) => setSound(value as NotificationSound)}
+              >
+                <DropdownRadioItem value="none">{t("settings.notifSoundNone")}</DropdownRadioItem>
+                <DropdownRadioItem value="system">{t("settings.notifSoundSystem")}</DropdownRadioItem>
+                <DropdownSeparator />
+                <DropdownLabel>{t("settings.notifSoundStrawberry")}</DropdownLabel>
+                {CUSTOM_SOUNDS.map((n) => (
+                  <DropdownRadioItem key={n} value={`strawberry-${n}`}>
+                    {CUSTOM_SOUND_NAMES[n]}
+                  </DropdownRadioItem>
+                ))}
+              </DropdownRadioGroup>
+            </DropdownContent>
+          </Dropdown>
+          <IconButton
+            variant="panel"
+            aria-label={t("settings.notifPlay", { name: soundLabel })}
+            tooltip={customN !== null ? t("settings.notifPlay", { name: soundLabel }) : undefined}
+            disabled={customN === null}
+            onClick={() => {
+              if (customN !== null) previewCustomSound(customN);
+            }}
+            className="size-[42px] rounded-xl [&_svg]:size-3.5"
+          >
+            <Play aria-hidden />
+          </IconButton>
+        </div>
+      </div>
+
+      <div className="border-t border-line py-4">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => void testNotification(t("settings.notifTestTitle"), t("settings.notifTestBody"))}
+        >
+          {t("settings.notifTest")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 /** Funcionalidades: espaço reservado, sem controlos inventados. */
 function FeaturesTab() {
   const { t } = useI18n();
@@ -425,6 +599,7 @@ export function SettingsDialog() {
     () => [
       { value: "profile", label: t("settings.tabProfile"), icon: User },
       { value: "appearance", label: t("settings.tabAppearance"), icon: SunMoon },
+      { value: "notifications", label: t("settings.tabNotifications"), icon: Bell },
       { value: "accounts", label: t("settings.tabAccounts"), icon: AtSign },
       { value: "extensions", label: t("settings.tabExtensions"), icon: Puzzle },
       { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
@@ -486,6 +661,34 @@ export function SettingsDialog() {
         targetId: "setting-sidebar-layout",
       },
       {
+        id: "notifications",
+        tab: "notifications",
+        title: t("settings.tabNotifications"),
+        keywords: "notificacoes notifications mensagens messages som sound",
+        targetId: "setting-notifications",
+      },
+      {
+        id: "notifications-os",
+        tab: "notifications",
+        title: t("settings.notifOs"),
+        keywords: "notificacoes notifications sistema os permissao permission bloqueado blocked",
+        targetId: "setting-notifications-os",
+      },
+      {
+        id: "notifications-preview",
+        tab: "notifications",
+        title: t("settings.notifPreview"),
+        keywords: "previsualizacao preview mensagem message texto privacidade privacy",
+        targetId: "setting-notifications-preview",
+      },
+      {
+        id: "notifications-sound",
+        tab: "notifications",
+        title: t("settings.notifSound"),
+        keywords: "som sound strawberry none nenhum system sistema silencioso silent classico classic thorns discoberry aetherberry",
+        targetId: "setting-notifications-sound",
+      },
+      {
         id: "accounts",
         tab: "accounts",
         title: t("settings.tabAccounts"),
@@ -537,6 +740,7 @@ export function SettingsDialog() {
     const bilingualTabLabels: Record<string, string> = {
       profile: "perfil profile",
       appearance: "aparencia appearance",
+      notifications: "notificacoes notifications som sound",
       accounts: "contas accounts",
       extensions: "extensoes extensions",
       features: "funcionalidades features",
@@ -699,6 +903,12 @@ export function SettingsDialog() {
           <Dialog.Content
             ref={dialogRef}
             tabIndex={-1}
+            onInteractOutside={(event) => {
+              if (isNotificationToastTarget(event.target)) event.preventDefault();
+            }}
+            onFocusOutside={(event) => {
+              if (isNotificationToastTarget(event.target)) event.preventDefault();
+            }}
             onEscapeKeyDown={(event) => {
               if (query.trim()) {
                 event.preventDefault();
@@ -823,6 +1033,11 @@ export function SettingsDialog() {
                       {/* ------------------------------ Appearance --------------------------- */}
                       <TabsContent value="appearance" className="min-w-0 p-4 outline-none sm:p-5">
                         <AppearanceTab />
+                      </TabsContent>
+
+                      {/* ------------------------------ Notifications ------------------------------ */}
+                      <TabsContent value="notifications" className="min-w-0 p-4 outline-none sm:p-5">
+                        <NotificationsTab />
                       </TabsContent>
 
                       {/* ------------------------------ Accounts ----------------------------- */}

@@ -41,6 +41,7 @@ const fixture = JSON.parse(readFileSync(process.env.SIGNAL_FAKE_FIXTURE, "utf8")
 const readState = () => { try { return JSON.parse(readFileSync(process.env.SIGNAL_FAKE_STATE, "utf8")); } catch { return { linked: true }; } };
 const writeState = (s) => writeFileSync(process.env.SIGNAL_FAKE_STATE, JSON.stringify(s));
 let seq = 1890000000000;
+try { appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ spawnPid: process.pid }) + "\\n"); } catch {}
 setTimeout(() => {
   for (const env of fixture.events) {
     console.log(JSON.stringify({ jsonrpc: "2.0", method: "receive", params: { envelope: env } }));
@@ -76,7 +77,12 @@ process.stdin.on("data", (chunk) => {
       reply(readState().linked ? fixture.groups : []);
     } else if (req.method === "send") {
       appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify(req.params) + "\\n");
-      reply({ timestamp: (seq += 1000) });
+      if (req.params?.message === "__HANG__") {
+        // Simula signal-cli vivo mas bloqueado (ex.: lock de configuração):
+        // não responde para forçar o timeout e a recuperação do rpc.
+      } else {
+        reply({ timestamp: (seq += 1000) });
+      }
     } else if (req.method === "sendReaction") {
       appendFileSync(process.env.SIGNAL_FAKE_LOG, JSON.stringify({ sendReaction: req.params }) + "\\n");
       reply({ timestamp: (seq += 1000) });
@@ -231,6 +237,12 @@ writeFileSync(fixturePath, JSON.stringify({
         editMessage: { targetSentTimestamp: 1790000006000, message: "para editar (editado)" },
       },
     },
+    {
+      // Contacto NOVO via syncMessage (sync do telemóvel): deve gerar
+      // conversation.updated e aparecer na lista sem restart da bridge.
+      timestamp: 1790000009500,
+      syncMessage: { contacts: [{ number: "+351910000003", uuid: "uuid-carla", name: "Carla Nova" }] },
+    },
   ],
 }));
 
@@ -250,6 +262,8 @@ function startServer() {
       SIGNAL_FAKE_STATE: statePath,
       SIGNAL_SESSION_DIR: sessionDir,
       SIGNAL_CLI_DATA_DIR: dataDir,
+      SIGNAL_RECONNECT_BASE_MS: "300",
+      SIGNAL_REQUEST_TIMEOUT_MS: "500",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -279,6 +293,11 @@ async function waitFor(fn, timeoutMs = 10000) {
 }
 
 const getJson = async (path) => (await fetch(`${BASE}${path}`)).json();
+const spawnPids = () => {
+  try {
+    return (readFileSync(logPath, "utf8").match(/"spawnPid":(\d+)/g) ?? []).map((s) => Number(s.match(/\d+/)[0]));
+  } catch { return []; }
+};
 
 // Store pré-semeado: citações HISTÓRICAS guardadas pela bridge antiga com o
 // número cru como autor — ao servir, têm de aparecer resolvidas para nome.
@@ -339,6 +358,11 @@ try {
   assert.match(anaConv?.avatarUrl ?? "", /^\/media\/avatar-/, "avatar do contacto servido via /media");
   const brunoConv = convs.find((c) => c.title === "Bruno Profile");
   assert.match(brunoConv?.avatarUrl ?? "", /^\/media\/avatar-/, "avatar só-profile (profile-*) também é servido");
+  const withCarla = await waitFor(async () => {
+    const list = await getJson("/conversations");
+    return list.some((c) => c.title === "Carla Nova") ? list : null;
+  });
+  assert.ok(withCarla.some((c) => c.title === "Carla Nova"), "contacto novo via syncMessage aparece sem restart");
 
   const msgs = await waitFor(async () => {
     const list = await getJson(`/conversations/${encodeURIComponent("+351910000001")}/messages`);
@@ -412,6 +436,29 @@ try {
   const log1 = readFileSync(logPath, "utf8");
   assert.ok(log1.includes("olá de volta"), "daemon falso recebeu o envio");
   assert.ok(log1.includes('"recipient":["+351910000001"]'), `send usa recipient em array: ${log1}`);
+
+  // ---- signal-cli vivo mas bloqueado: timeout mata e o pedido seguinte recupera ----
+  // Sem recuperação, um processo preso (ex.: à espera do lock do ficheiro de
+  // configuração) deixava todos os send/edit seguintes em timeout para sempre.
+  const pidsBeforeHang = spawnPids();
+  const hangRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", text: "__HANG__" }),
+  });
+  assert.equal(hangRes.status, 500, "processo bloqueado devolve erro (não 200)");
+  const hangBody = await hangRes.json();
+  assert.match(hangBody.error ?? "", /timeout do signal-cli em send/, `erro de timeout claro: ${JSON.stringify(hangBody)}`);
+  await waitFor(
+    async () => (spawnPids().length > pidsBeforeHang.length ? spawnPids() : null),
+    10000,
+  );
+  const afterHangRes = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversationId: "+351910000001", text: "depois do timeout" }),
+  });
+  assert.equal(afterHangRes.status, 200, `envio seguinte recupera: ${await afterHangRes.clone().text()}`);
 
   // ---- Reply: quoteTimestamp + quoteAuthor(identificador) + quoteMessage ----
   const replyRes = await fetch(`${BASE}/messages/send`, {
@@ -611,6 +658,42 @@ try {
   const editedMsg = editedList.find((m) => m.id.endsWith(":1790000006000"));
   assert.equal(editedMsg.edited, true, "mensagem editada recebida fica marcada edited");
   assert.equal(editedList.filter((m) => m.id.endsWith(":1790000006000")).length, 1, "edição recebida não cria mensagem nova");
+
+  // ---- Watchdog: o signal-cli falso morre a meio da sessão ----
+  // Antes disto a bridge servia a store velha para sempre (só desligar/ligar
+  // a extensão recuperava). Agora: onExit → relançamento com backoff →
+  // login.updated logged_in por SSE, sem reiniciar a bridge.
+  const beforePid = spawnPids().at(-1);
+  assert.ok(beforePid, "fake registou o pid ao arrancar");
+  const sseCtrl = new AbortController();
+  let sseText = "";
+  const ssePromise = fetch(`${BASE}/events`, { signal: sseCtrl.signal })
+    .then(async (r) => {
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseText += dec.decode(value, { stream: true });
+      }
+    })
+    .catch(() => {});
+  assert.ok(await waitFor(async () => (sseText.includes("strawberry-bridge") ? true : null), 5000), "SSE ligado antes da queda");
+  process.kill(beforePid); // SIGTERM ao fake — simula queda do signal-cli real
+  await waitFor(
+    async () => (spawnPids().length >= 2 && spawnPids().at(-1) !== beforePid ? spawnPids() : null),
+    15000,
+  );
+  await waitFor(
+    async () => (sseText.includes('"type":"login.updated"') && sseText.includes('"state":"logged_in"') ? true : null),
+    10000,
+  );
+  const afterRevive = await getJson("/auth/status");
+  assert.equal(afterRevive.state, "logged_in", "após relançamento, volta a logged_in sem restart da bridge");
+  const convsAfter = await getJson("/conversations");
+  assert.ok(convsAfter.some((c) => c.title === "Ana Martins"), "conversas continuam a ser servidas após a queda");
+  sseCtrl.abort();
+  await ssePromise;
 
   await stopServer();
 

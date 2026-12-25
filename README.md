@@ -40,5 +40,5 @@ Mobile goes through Tauri as well, once the SDK (or Xcode) and the matching Rust
 
 - Move the P0 components from the docs into `src/components/ui`.
 - Build the real conversation flow, the inbox list and the contact drawer.
-- Fill the gaps: date picker, command palette, dropdown, tooltip, dialog.
+- Fill the gaps: date picker, command palette, tooltip, dialog.
 - Run the mobile builds on a machine with the SDK and test on a device.

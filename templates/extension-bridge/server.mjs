@@ -104,6 +104,16 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, messagesByConversation.get(externalId) ?? []); return;
     }
 
+    // Bridge v1.3 (opcional): pesquisa no histórico do provider.
+    // Só declara "search" em CAPABILITIES quando implementares esta rota
+    // (e o método `search` no transporte stdio) a sério; devolve
+    // { messages: Message[], total?: number }. Sem handler, 501 → a app
+    // faz fallback honesto para pesquisa local.
+    const searchMatch = path.match(/^\/conversations\/(.+)\/messages\/search$/);
+    if (searchMatch && req.method === "GET") {
+      sendJson(res, 501, { error: "search não implementado nesta extensão" }); return;
+    }
+
     if (path === "/messages/send" && req.method === "POST") {
       const body = await readBody(req);
       const externalId = String(body.conversationId ?? "demo").split(":").pop();

@@ -193,6 +193,7 @@ export function Sidebar({
   const query = useAppStore((s) => s.query);
   const settingsOpen = useAppStore((s) => s.extensionsOpen);
   const selectConversation = useAppStore((s) => s.selectConversation);
+  const closeConversation = useAppStore((s) => s.closeConversation);
   const setView = useAppStore((s) => s.setView);
   const setQuery = useAppStore((s) => s.setQuery);
   const setSettingsOpen = useAppStore((s) => s.setExtensionsOpen);
@@ -290,8 +291,11 @@ export function Sidebar({
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [showNewList]);
 
-  function pick(c: Conversation) {
-    selectConversation(c.id);
+  function pick(c: Conversation, toggle = false) {
+    // Clicar na conversa já aberta na lista fecha-a; o menu de nova mensagem
+    // apenas abre/abre de novo a conversa escolhida.
+    if (toggle && selectedId === c.id) closeConversation();
+    else selectConversation(c.id);
     setShowNewList(false);
     onCloseMobile?.();
   }
@@ -545,7 +549,7 @@ export function Sidebar({
                       key={c.id}
                       conversation={c}
                       active={selectedId === c.id}
-                      onPick={() => pick(c)}
+                      onPick={() => pick(c, true)}
                     />
                   ))}
                 </div>

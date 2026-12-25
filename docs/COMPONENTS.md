@@ -55,7 +55,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Switch / Toggle** | Ligado/desligado; knob; “Focus mode”, “Mute notifications”; `Toggle` no drawer | `Toggle`, `Knob` (fundo de `Contact info drawer example`); `Account Card`/sidebars (estado IA) | ✅ `Switch` (Radix; `tooltip`, `tooltipSide`, `tooltipAlign`, `tooltipDelayDuration` opcionais) |
 | **Tabs / FilterTab** | Conjunto nativo `Tab`: State (Active/Default) × Size (Sm 68 / Md 84); filtros All · 6 / Unread · 3 / Scheduled · 2; variantes de sidebar | `Tab` (4 variantes), `Tab / All · 6`, `Tab / Unread · 3`, `Tab / Scheduled · 2`, `Tab / Scheduled · 2`; `Tabs` na sidebar Traditional | ✅ `Tabs` (Radix, pill); filtro de inbox 🧩 |
 | **Search field (inbox list)** | Campo da coluna Inbox list / filtros `Filter / Priority`, `Filter / Unread`, `Filter / Scheduled`, `Filter / All` | Boards `Inbox - Light (Email)` / `(Traditional)` | ⬜ variante `FilterChip` |
-| **Select / Dropdown** | Não existe como controlo nativo; o menu de anexos é um painel de opções; “tabs”/menus implícitos em filtros | `Panel / Attachment tray`, `Option / Photos & files`, `Option / Document`, `Option / Voice note`, `Option / Contact card` | ⬜ `Select`, `DropdownMenu` (Radix) |
+| **Select / Dropdown** | Não existe como controlo nativo; o menu de anexos é um painel de opções; “tabs”/menus implícitos em filtros | `Panel / Attachment tray`, `Option / Photos & files`, `Option / Document`, `Option / Voice note`, `Option / Contact card` | ✅ `Dropdown` (Radix `DropdownMenu`; trigger, items, radio/checkbox, label, separador) |
 | **Calendar / DatePicker / TimePicker** | Não desenhado; há `Icon / calendar`, `Next send card` (“Today, 20:00 · Ana Martins”), `Scheduled strip` (“Today, 17:30”, Edit), `Edit time` | `Sidebar` kitchen sink (`Card / Next send`), `Schedule & attachments example`, `Contact info drawer example` | ⬜ P1 — usar `react-day-picker` (ou Radix Popover + calendário) |
 | **Checkbox / Radio** | Não aparecem no mockup; necessários para preferências, privacidade, seleção de contas | Lacuna | ⬜ P1 (Radix Checkbox/RadioGroup) |
 | **Slider** | Não aparece; útil para volume, brilho de glass, etc. | Lacuna | ⬜ P2 (Radix Slider) |
@@ -109,7 +109,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 
 | Componente | Variantes / estados | Evidência | Estado |
 | --- | --- | --- | --- |
-| **DropdownMenu / Menu** | Lista de opções, secções, itens com ícone e descrição; usado no menu de anexos e (previsto) em “more” | `Option / *`, `Action / more`, `Panel / Attachment tray` | ⬜ usar `radix-ui` `DropdownMenu` (já instalado) |
+| **DropdownMenu / Menu** | Lista de opções, secções, itens com ícone e descrição; usado no menu de anexos e (previsto) em “more” | `Option / *`, `Action / more`, `Panel / Attachment tray` | ✅ `Dropdown` (`radix-ui` `DropdownMenu`; aplicado no seletor de som em Settings → Notificações) |
 | **Popover** | Painel flutuante não-modal; previsto para agendar, preview de contacto, pickers | `Panel / Schedule above composer` (mais um painel ancorado), `Tooltip / Reply` | ✅ primitivo Radix usado pelo `MessageToolbar`; pickers/agendamento ⬜ |
 | **Dialog / Modal** | Não há nenhum modal explícito; necessário para “Preferences”, partilhar contacto, confirmar “Delete”/“Block”, preview de anexo | `Button / Preferences`; `Option / Contact card`; ações destrutivas | ⬜ P1 (`radix-ui` `Dialog`/`AlertDialog`) |
 | **Drawer / Sheet** | Painel lateral do contacto; overlays em mobile | `Contact info drawer` | ⬜ P0/P1 (Radix Dialog estilizado como sheet; `vaul` é opção mobile) |
@@ -202,6 +202,7 @@ src/components/ui/
   Badge.tsx        ✅ Badge (count Aurora em camadas + gloss Berry Bubble, soft, outline, semantic)
   BrandMark.tsx    ✅ Berry Bubble SVG (gradiente ligado aos tokens)
   Button.tsx       ✅ Button + IconButton (Aurora/secondary/ghost/destructive/glass; tooltip opcional)
+  Dropdown.tsx     ✅ Dropdown (Radix DropdownMenu: trigger, content, item, radio/checkbox, label, separator, group)
   GlassPanel.tsx   ✅ GlassPanel (plain + 7 materiais glass; liquid = suavizado)
   RefractiveGlass.tsx ✅ RefractiveGlass/RefractiveButton + LiquidOpticsDefs (lente suavizada)
   Input.tsx        ✅ Input (leading/trailing, foco `.focus-gradient` animado + glow ao escrever)
@@ -234,6 +235,6 @@ src/lib/
 
 **Próximos componentes a extrair por ordem sugerida:** `Composer`, `ConversationRow`,
 `NavItem`, `Sidebar`, `MessageBubble`/`MessageGroup`, `CatchUpStrip`,
-`ScheduledStrip`, `AttachmentTray`, `DropdownMenu`, `Drawer/Sheet`,
+`ScheduledStrip`, `AttachmentTray`, `Drawer/Sheet`,
 `Dialog/AlertDialog`, `Calendar/DatePicker`, `CommandPalette`, `EmptyState`,
 `Spinner/Skeleton`, `Progress`, `Checkbox/Radio/Slider`.

@@ -745,7 +745,7 @@ fn sync_now(state: &Arc<Mutex<EmailState>>, app: Option<&AppHandle>) -> Result<(
     if let Some(app) = app {
         for (external_id, message) in new_incoming {
             let _ = app.emit(
-                &format!("bridge-event-{PROVIDER_ID}"),
+                &crate::bridge_event_name(PROVIDER_ID),
                 json!({
                     "type": "message.created",
                     "conversationId": external_id,
@@ -1026,6 +1026,7 @@ pub fn dispatch(state: &Arc<Mutex<EmailState>>, method: &str, params: Value) -> 
         "edit" => Err("Email não suporta editar mensagens enviadas.".to_string()),
         "react" => Err("Email não suporta reações.".to_string()),
         "delete" => Err("delete não implementado nesta bridge".to_string()),
+        "search" => Err("search não implementado nesta bridge".to_string()),
         "hide" => Err("hide não implementado nesta bridge".to_string()),
         "getMedia" => Err("media não suportado nesta bridge".to_string()),
         "authStatus" | "authQr" | "authCookie" | "authLogout" => {

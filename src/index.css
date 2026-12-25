@@ -454,6 +454,787 @@
   filter: brightness(0);
 }
 
+/* =========================== FLUID BRAND MARK ============================ */
+/* The monochrome Berry Bubble masks a living Aurora: a 9-stop current, four
+   soft veils, two defined blobs and a slow SVG turbulence displacement drift
+   like liquid inside the still silhouette, while the seven seed holes stay
+   true punch-outs. Vapour plumes rise outside the mask from the top of the
+   bubble. The outer shape, size and position of the mark never change:
+   - idle: slow liquid + vapour + breathing halo;
+   - hover / focus-visible: only the inside is stirred — a second faster
+     aurora current, stir veils and denser/faster steam fade in, the halo and
+     liquid brighten;
+   - click / Enter / Space: an internal surge (stronger turbulence warp, wave
+     gradient, swirling blobs and an in-mask shimmer sweep) plus a short
+     steam wave and glow flash, then it settles back to idle.
+   Translation / scale / opacity / rotation of inner layers only — the mark
+   itself never rotates, lifts, scales or bounces. */
+
+.fluid-brand-mark {
+  /* overflow visible removes the SVG viewport clip edge that could leak a
+     1px sliver of the masked liquid while layers repaint in Chromium; the
+     Bubble mask already hides everything outside the silhouette. */
+  overflow: visible;
+  filter: drop-shadow(0 12px 28px color-mix(in srgb, var(--aurora-1) 26%, transparent));
+}
+[data-theme="light"] .fluid-brand-mark {
+  filter: drop-shadow(0 8px 24px color-mix(in srgb, var(--aurora-1) 20%, transparent));
+}
+
+.fluid-veil {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.fluid-veil--coral {
+  animation: fluid-veil-1 10.5s ease-in-out -1.2s infinite;
+}
+.fluid-veil--lilac {
+  animation: fluid-veil-2 13.5s ease-in-out -5.4s infinite;
+}
+.fluid-veil--cream {
+  animation: fluid-veil-3 16s ease-in-out -8s infinite;
+}
+.fluid-veil--gold {
+  animation: fluid-veil-4 18.5s ease-in-out -3s infinite;
+}
+.fluid-veil--gloss {
+  animation: fluid-gloss 8.4s ease-in-out -2.4s infinite;
+}
+.fluid-veil--deep {
+  animation: fluid-deep 11.2s ease-in-out -6.1s infinite;
+}
+
+@keyframes fluid-veil-1 {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+  }
+  30% {
+    transform: translate(3.2px, -2.6px) scale(1.09);
+    opacity: 0.86;
+  }
+  64% {
+    transform: translate(-2.2px, 2.8px) scale(0.93);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(0.8px, -0.6px) scale(1.02);
+    opacity: 0.94;
+  }
+}
+
+@keyframes fluid-veil-2 {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.96;
+  }
+  28% {
+    transform: translate(-2.8px, 3.2px) scale(0.92);
+    opacity: 1;
+  }
+  62% {
+    transform: translate(2.6px, -2px) scale(1.1);
+    opacity: 0.84;
+  }
+  100% {
+    transform: translate(-0.6px, 1px) scale(1.01);
+    opacity: 0.94;
+  }
+}
+
+@keyframes fluid-veil-3 {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+  }
+  36% {
+    transform: translate(2px, 2.6px) scale(1.07);
+    opacity: 0.9;
+  }
+  70% {
+    transform: translate(-2.6px, -2px) scale(0.95);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(0.5px, 0.8px) scale(1.01);
+    opacity: 0.92;
+  }
+}
+
+@keyframes fluid-veil-4 {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.94;
+  }
+  32% {
+    transform: translate(-2.6px, -2.6px) scale(1.09);
+    opacity: 1;
+  }
+  66% {
+    transform: translate(2px, 2px) scale(0.92);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-0.5px, 0.5px) scale(1.02);
+    opacity: 0.94;
+  }
+}
+
+@keyframes fluid-gloss {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.9;
+  }
+  28% {
+    transform: translate(3.4px, 2.4px) scale(1.1, 0.94);
+    opacity: 1;
+  }
+  56% {
+    transform: translate(-2.4px, 4.2px) scale(0.9, 1.08);
+    opacity: 0.72;
+  }
+  80% {
+    transform: translate(-3.2px, -1.6px) scale(1.04, 0.98);
+    opacity: 0.95;
+  }
+}
+
+@keyframes fluid-deep {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.85;
+  }
+  34% {
+    transform: translate(-3.8px, -3.2px) scale(1.08, 0.94);
+    opacity: 1;
+  }
+  68% {
+    transform: translate(2.6px, -4.4px) scale(0.92, 1.1);
+    opacity: 0.7;
+  }
+}
+
+/* ---------------- Hover / focus-visible: stirred inside only -------------- */
+/* A second, faster aurora current + two quicker blobs inside the mask, plus
+   denser faster steam and a brighter halo. Nothing moves or scales the mark. */
+.fluid-stir {
+  opacity: 0;
+  transition: opacity 460ms ease;
+}
+.fluid-veil--stir-a {
+  animation: fluid-stir-a 3.6s ease-in-out -0.4s infinite;
+  animation-play-state: paused;
+}
+.fluid-veil--stir-b {
+  animation: fluid-stir-b 4.4s ease-in-out -1.7s infinite;
+  animation-play-state: paused;
+}
+.fluid-mark-btn:focus-visible .fluid-stir {
+  opacity: 1;
+}
+.fluid-mark-btn:focus-visible .fluid-veil--stir-a,
+.fluid-mark-btn:focus-visible .fluid-veil--stir-b,
+.fluid-mark-btn:focus-visible .fluid-mark-steam--stir i {
+  animation-play-state: running;
+}
+.fluid-mark-btn:focus-visible .fluid-mark-steam--stir {
+  opacity: 0.95;
+}
+.fluid-mark-btn:focus-visible .fluid-mark-steam--calm {
+  opacity: 0.85;
+}
+.fluid-mark-btn:focus-visible .fluid-mark-halo {
+  opacity: 1;
+  filter: blur(0.14em) brightness(1.16) saturate(1.2);
+}
+.fluid-mark-btn:focus-visible .fluid-mark-liquid {
+  --fluid-brightness: 1.05;
+  --fluid-saturate: 1.1;
+}
+@media (hover: hover) {
+  .fluid-mark-btn:hover .fluid-stir {
+    opacity: 1;
+  }
+  .fluid-mark-btn:hover .fluid-veil--stir-a,
+  .fluid-mark-btn:hover .fluid-veil--stir-b,
+  .fluid-mark-btn:hover .fluid-mark-steam--stir i {
+    animation-play-state: running;
+  }
+  .fluid-mark-btn:hover .fluid-mark-steam--stir {
+    opacity: 0.95;
+  }
+  .fluid-mark-btn:hover .fluid-mark-steam--calm {
+    opacity: 0.85;
+  }
+  .fluid-mark-btn:hover .fluid-mark-halo {
+    opacity: 1;
+    filter: blur(0.14em) brightness(1.16) saturate(1.2);
+  }
+  .fluid-mark-btn:hover .fluid-mark-liquid {
+    --fluid-brightness: 1.05;
+    --fluid-saturate: 1.1;
+  }
+}
+
+@keyframes fluid-stir-a {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1, 1);
+    opacity: 0.9;
+  }
+  35% {
+    transform: translate(4.8px, -5.2px) scale(1.12, 1.2);
+    opacity: 1;
+  }
+  70% {
+    transform: translate(-3.2px, 3.8px) scale(0.9, 0.88);
+    opacity: 0.7;
+  }
+}
+@keyframes fluid-stir-b {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.85;
+  }
+  40% {
+    transform: translate(-5px, 4.6px) scale(1.15, 1.1);
+    opacity: 0.95;
+  }
+  75% {
+    transform: translate(4.2px, -3.4px) scale(0.86, 0.94);
+    opacity: 0.7;
+  }
+}
+
+/* ---------------- Click / Enter / Space: internal surge ------------------- */
+/* Everything below lives inside the bubble mask (or is a soft glow behind
+   it); no ripple rings, droplets or bursts outside the silhouette. */
+.fluid-surge {
+  animation: fluid-surge-window 1400ms ease-out both;
+}
+@keyframes fluid-surge-window {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  48% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fluid-veil--surge-a {
+  animation: fluid-surge-a 1300ms cubic-bezier(0.22, 0.68, 0.3, 1) both;
+}
+.fluid-veil--surge-b {
+  animation: fluid-surge-b 1300ms cubic-bezier(0.22, 0.68, 0.3, 1) both;
+}
+@keyframes fluid-surge-a {
+  0% {
+    transform: translate(-4px, 6px) scale(0.8, 0.9) rotate(-18deg);
+    opacity: 0.5;
+  }
+  35% {
+    transform: translate(5px, -4px) scale(1.24, 1.1) rotate(48deg);
+    opacity: 1;
+  }
+  70% {
+    transform: translate(-2px, 3px) scale(0.96, 1.06) rotate(14deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    opacity: 0.9;
+  }
+}
+@keyframes fluid-surge-b {
+  0% {
+    transform: translate(5px, -2px) scale(1.12, 1) rotate(20deg);
+    opacity: 0.55;
+  }
+  40% {
+    transform: translate(-5px, 5px) scale(0.86, 1.16) rotate(-52deg);
+    opacity: 0.95;
+  }
+  72% {
+    transform: translate(3px, -2px) scale(1.06, 0.94) rotate(-12deg);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    opacity: 0.85;
+  }
+}
+/* Wave shimmer sweeping diagonally across the masked liquid. */
+.fluid-shimmer {
+  animation: fluid-shimmer 900ms cubic-bezier(0.3, 0.55, 0.35, 1) both;
+}
+.fluid-shimmer--late {
+  animation-delay: 140ms;
+  animation-duration: 980ms;
+}
+@keyframes fluid-shimmer {
+  0% {
+    transform: translateX(-16px);
+    opacity: 0;
+  }
+  26% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(50px);
+    opacity: 0;
+  }
+}
+
+/* Soft glow flash behind the mark while the surge plays (opacity only). */
+.fluid-mark-burst {
+  position: absolute;
+  inset: -44%;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-3) 56%, transparent) 0%,
+    color-mix(in srgb, var(--aurora-4) 30%, transparent) 46%,
+    transparent 72%
+  );
+  filter: blur(0.16em);
+  animation: fluid-burst 1400ms ease-out both;
+}
+[data-theme="dark"] .fluid-mark-burst {
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-2) 58%, transparent) 0%,
+    color-mix(in srgb, var(--accent-berry) 30%, transparent) 46%,
+    transparent 74%
+  );
+}
+@keyframes fluid-burst {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  45% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* --------------------------- Interactive hero --------------------------- */
+/* The button wraps a square stage (em-based internals scale with the mark):
+   breathing halo, vapour plumes out of the mask and the fixed-size body. */
+.fluid-mark-btn {
+  -webkit-tap-highlight-color: transparent;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.625rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.fluid-mark-stage {
+  position: relative;
+  display: block;
+  flex: none;
+}
+.fluid-mark-halo {
+  position: absolute;
+  inset: -32%;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-3) 42%, transparent) 0%,
+    color-mix(in srgb, var(--accent-blush) 24%, transparent) 44%,
+    transparent 72%
+  );
+  filter: blur(0.14em);
+  opacity: 0.8;
+  animation: fluid-halo-breathe 7.5s ease-in-out infinite;
+  transition:
+    opacity 500ms ease,
+    filter 500ms ease;
+  will-change: transform, opacity;
+}
+[data-theme="dark"] .fluid-mark-halo {
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-2) 40%, transparent) 0%,
+    color-mix(in srgb, var(--accent-berry) 22%, transparent) 46%,
+    transparent 74%
+  );
+  opacity: 0.72;
+}
+@keyframes fluid-halo-breathe {
+  0%,
+  100% {
+    transform: scale(0.92);
+  }
+  50% {
+    transform: scale(1.07);
+  }
+}
+
+/* Vapour plumes: origin at the top-centre of the bubble, rising above it. */
+.fluid-mark-steam {
+  position: absolute;
+  left: 50%;
+  top: 10%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transition: opacity 420ms ease;
+}
+.fluid-mark-steam i {
+  position: absolute;
+  bottom: 0;
+  width: var(--w, 0.22em);
+  height: var(--h, 0.44em);
+  border-radius: 50% 50% 44% 44%;
+  background: radial-gradient(
+    58% 56% at 50% 62%,
+    color-mix(in srgb, var(--aurora-4) 78%, transparent) 0%,
+    color-mix(in srgb, var(--aurora-5) 48%, transparent) 46%,
+    transparent 76%
+  );
+  filter: blur(0.038em);
+  opacity: 0;
+  transform-origin: 50% 100%;
+  animation: fluid-steam-rise var(--dur, 7s) cubic-bezier(0.37, 0, 0.63, 1) var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+.fluid-mark-steam--calm i:nth-child(1) {
+  left: -0.26em;
+  --w: 0.22em;
+  --h: 0.4em;
+  --drift: -60%;
+  --dur: 8.4s;
+  --delay: -0.8s;
+  --peak: 0.92;
+}
+.fluid-mark-steam--calm i:nth-child(2) {
+  left: -0.05em;
+  --w: 0.28em;
+  --h: 0.48em;
+  --drift: 44%;
+  --dur: 6.6s;
+  --delay: -3.2s;
+  --peak: 1;
+}
+.fluid-mark-steam--calm i:nth-child(3) {
+  left: 0.13em;
+  --w: 0.2em;
+  --h: 0.36em;
+  --drift: 68%;
+  --dur: 7.5s;
+  --delay: -5.4s;
+  --peak: 0.8;
+}
+.fluid-mark-steam--calm i:nth-child(4) {
+  left: -0.15em;
+  --w: 0.16em;
+  --h: 0.3em;
+  --drift: -74%;
+  --dur: 9.2s;
+  --delay: -2.1s;
+  --peak: 0.68;
+}
+.fluid-mark-steam--stir {
+  opacity: 0;
+}
+.fluid-mark-steam--stir i {
+  animation-name: fluid-steam-rise-stir;
+  animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1);
+  animation-play-state: paused;
+}
+.fluid-mark-steam--stir i:nth-child(1) {
+  left: -0.28em;
+  --w: 0.22em;
+  --h: 0.44em;
+  --drift: -68%;
+  --dur: 3.6s;
+  --delay: -0.5s;
+  --peak: 0.96;
+}
+.fluid-mark-steam--stir i:nth-child(2) {
+  left: -0.03em;
+  --w: 0.28em;
+  --h: 0.52em;
+  --drift: 48%;
+  --dur: 3s;
+  --delay: -1.6s;
+  --peak: 1;
+}
+.fluid-mark-steam--stir i:nth-child(3) {
+  left: 0.15em;
+  --w: 0.2em;
+  --h: 0.38em;
+  --drift: 76%;
+  --dur: 3.4s;
+  --delay: -2.3s;
+  --peak: 0.86;
+}
+/* Click surge wave: fastest, tallest plumes; the container fades in and out
+   over ~1.4s and is unmounted afterwards. */
+.fluid-mark-steam--surge {
+  animation: fluid-steam-window 1400ms ease-out both;
+}
+@keyframes fluid-steam-window {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  55% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fluid-mark-steam--surge i {
+  animation-name: fluid-steam-rise-stir;
+  animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1);
+}
+.fluid-mark-steam--surge i:nth-child(1) {
+  left: -0.3em;
+  --w: 0.24em;
+  --h: 0.46em;
+  --drift: -76%;
+  --dur: 1.9s;
+  --delay: -0.2s;
+  --peak: 1;
+}
+.fluid-mark-steam--surge i:nth-child(2) {
+  left: -0.04em;
+  --w: 0.32em;
+  --h: 0.52em;
+  --drift: 52%;
+  --dur: 1.6s;
+  --delay: -0.6s;
+  --peak: 1;
+}
+.fluid-mark-steam--surge i:nth-child(3) {
+  left: 0.16em;
+  --w: 0.22em;
+  --h: 0.42em;
+  --drift: 82%;
+  --dur: 1.8s;
+  --delay: -1.1s;
+  --peak: 0.92;
+}
+.fluid-mark-steam--surge i:nth-child(4) {
+  left: -0.14em;
+  --w: 0.18em;
+  --h: 0.36em;
+  --drift: -54%;
+  --dur: 2.1s;
+  --delay: -1.4s;
+  --peak: 0.85;
+}
+
+@keyframes fluid-steam-rise {
+  0% {
+    transform: translate3d(0, 10%, 0) scale(0.45, 0.5);
+    opacity: 0;
+  }
+  16% {
+    opacity: var(--peak, 0.8);
+  }
+  55% {
+    transform: translate3d(calc(var(--drift, 40%) * 0.62), -105%, 0) scale(0.9, 1.02);
+    opacity: calc(var(--peak, 0.8) * 0.78);
+  }
+  82% {
+    opacity: calc(var(--peak, 0.8) * 0.3);
+  }
+  100% {
+    transform: translate3d(var(--drift, 40%), -225%, 0) scale(1.35, 1.32);
+    opacity: 0;
+  }
+}
+@keyframes fluid-steam-rise-stir {
+  0% {
+    transform: translate3d(0, 10%, 0) scale(0.45, 0.55);
+    opacity: 0;
+  }
+  14% {
+    opacity: var(--peak, 0.9);
+  }
+  55% {
+    transform: translate3d(calc(var(--drift, 40%) * 0.6), -118%, 0) scale(0.95, 1.06);
+    opacity: calc(var(--peak, 0.9) * 0.8);
+  }
+  82% {
+    opacity: calc(var(--peak, 0.9) * 0.32);
+  }
+  100% {
+    transform: translate3d(var(--drift, 40%), -250%, 0) scale(1.4, 1.4);
+    opacity: 0;
+  }
+}
+
+/* Mark body: fixed geometry. Only the inner liquid's brightness / saturation
+   reacts to hover, focus and the click surge. */
+.fluid-mark-body {
+  position: relative;
+  display: block;
+}
+.fluid-mark-liquid {
+  display: block;
+  filter: brightness(var(--fluid-brightness, 1)) saturate(var(--fluid-saturate, 1));
+  transition: filter 420ms ease;
+}
+.fluid-mark-btn[data-agitating="true"] .fluid-mark-liquid {
+  --fluid-brightness: 1.07;
+  --fluid-saturate: 1.14;
+}
+
+/* Reduced motion: no continuous liquid / steam loops, no surge, no shimmer.
+   Hover / focus / click keep only a gentle brightness change (instant). */
+@media (prefers-reduced-motion: reduce) {
+  .fluid-veil {
+    animation: none !important;
+    transform: none !important;
+  }
+  .fluid-stir,
+  .fluid-mark-steam--stir,
+  .fluid-mark-steam--surge,
+  .fluid-mark-burst,
+  .fluid-surge,
+  .fluid-shimmer {
+    display: none !important;
+  }
+  .fluid-mark-halo {
+    animation: none !important;
+    opacity: 0.8;
+    transition: none;
+  }
+  [data-theme="dark"] .fluid-mark-halo {
+    opacity: 0.72;
+  }
+  .fluid-mark-steam {
+    transition: none;
+  }
+  .fluid-mark-steam--calm i {
+    animation: none !important;
+    transform: none !important;
+  }
+  .fluid-mark-steam--calm i:nth-child(1) {
+    opacity: 0.62;
+    translate: 0 -0.36em;
+  }
+  .fluid-mark-steam--calm i:nth-child(2) {
+    opacity: 0.72;
+    translate: 0.02em -0.56em;
+    scale: 1.06;
+  }
+  .fluid-mark-steam--calm i:nth-child(3) {
+    opacity: 0.46;
+    translate: 0.1em -0.28em;
+  }
+  .fluid-mark-steam--calm i:nth-child(4) {
+    opacity: 0.36;
+    translate: -0.08em -0.22em;
+  }
+  .fluid-mark-liquid {
+    transition: none !important;
+  }
+  .fluid-mark-btn[data-agitating="true"] .fluid-mark-liquid {
+    --fluid-brightness: 1;
+    --fluid-saturate: 1;
+  }
+  .fluid-mark-btn:is(:hover, :focus-visible) .fluid-mark-liquid {
+    --fluid-brightness: 1.04;
+    --fluid-saturate: 1.05;
+  }
+  .fluid-mark-btn[data-pulse="true"] .fluid-mark-liquid {
+    --fluid-brightness: 1.08;
+    --fluid-saturate: 1.07;
+  }
+  .fluid-mark-btn:is(:hover, :focus-visible) .fluid-mark-halo {
+    opacity: 0.94;
+    filter: blur(0.14em);
+  }
+  .fluid-mark-btn:is(:hover, :focus-visible) .fluid-mark-steam--calm {
+    opacity: 1;
+  }
+}
+
+/* ======================== QUIET AURORA — EMPTY STATE ===================== */
+/* Restrained corner bloom + vignette behind the empty-state poster. Colours
+   are semantic / Aurora tokens only; dark theme lowers the pastel strength. */
+.empty-bloom {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.empty-bloom--pink {
+  top: -10rem;
+  right: -9rem;
+  width: 36rem;
+  height: 36rem;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-pink) 26%, transparent), transparent 66%);
+  filter: blur(130px);
+}
+.empty-bloom--peach {
+  bottom: -13rem;
+  left: -10rem;
+  width: 34rem;
+  height: 34rem;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-peach) 48%, transparent), transparent 68%);
+  filter: blur(120px);
+}
+.empty-bloom--berry {
+  top: 52%;
+  left: 62%;
+  width: 24rem;
+  height: 24rem;
+  translate: -50% -50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-berry) 10%, transparent), transparent 66%);
+  filter: blur(110px);
+}
+[data-theme="dark"] .empty-bloom--pink {
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-berry) 24%, transparent), transparent 66%);
+}
+[data-theme="dark"] .empty-bloom--peach {
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-berry) 18%, transparent), transparent 68%);
+}
+[data-theme="dark"] .empty-bloom--berry {
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-pink) 14%, transparent), transparent 66%);
+}
+.empty-vignette {
+  background: radial-gradient(
+    120% 95% at 50% 44%,
+    transparent 54%,
+    color-mix(in srgb, var(--ink-plum) 7%, transparent) 100%
+  );
+}
+[data-theme="dark"] .empty-vignette {
+  background: radial-gradient(
+    120% 95% at 50% 44%,
+    transparent 50%,
+    color-mix(in srgb, #080407 50%, transparent) 100%
+  );
+}
 /* ============================== AURORA ACTION ============================= */
 /* Rose base (9 stops) + 4 blurred veils + glass rims + 3-layer outer bloom */
 
@@ -973,6 +1754,54 @@
 
 .overlay-popover[data-state="closed"] {
   animation: popover-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Two-step delete confirmation: one-shot attention pulse on the armed berry
+   button, plus a thin bottom line that shrinks over the confirm window. The
+   final pulse frame matches the resting berry glow so there is no snap. */
+@keyframes delete-arm-pulse {
+  0% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--accent-berry) 58%, transparent),
+      0 0 0 0 color-mix(in srgb, var(--accent-berry) 0%, transparent);
+  }
+  42% {
+    transform: scale(1.09);
+    box-shadow:
+      0 0 0 5px color-mix(in srgb, var(--accent-berry) 28%, transparent),
+      0 0 22px color-mix(in srgb, var(--accent-berry) 62%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--accent-berry) 55%, transparent),
+      0 0 16px color-mix(in srgb, var(--accent-berry) 48%, transparent);
+  }
+}
+
+.delete-confirm-armed {
+  animation: delete-arm-pulse 420ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@keyframes delete-arm-timer {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.delete-confirm-bar {
+  animation: delete-arm-timer 3000ms linear both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .delete-confirm-bar {
+    transform: none !important;
+    opacity: 0.7;
+  }
 }
 
 /* ============================ SETTINGS DIALOG =========================== */
@@ -1701,4 +2530,549 @@
   pointer-events: none;
   opacity: 0.035;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ========================== CONVERSATION SEARCH ========================== */
+/* Matches highlighted inside bubbles; the active one gets a stronger berry
+   tint and hairline ring so the eye lands on the current hit while scrolling. */
+.search-mark {
+  border-radius: 4px;
+  padding: 0 2px;
+  background: color-mix(in srgb, var(--accent-berry) 24%, transparent);
+  color: inherit;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.search-mark--active {
+  background: color-mix(in srgb, var(--accent-berry) 54%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-berry) 62%, transparent);
+}
+
+/* One-shot glow on the bubble jumped to, without changing layout. */
+.search-hit-active {
+  animation: search-hit-glow 1800ms ease-out 1 both;
+}
+
+@keyframes search-hit-glow {
+  0% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  14% {
+    filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent-berry) 55%, transparent));
+  }
+  60% {
+    filter: drop-shadow(0 0 9px color-mix(in srgb, var(--accent-berry) 32%, transparent));
+  }
+  100% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-hit-active {
+    filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent-berry) 40%, transparent));
+  }
+}
+
+/* ==========================================================================
+   AURORA LÍQUIDA — MESSAGE MOTION
+   O vidro é um verbo, não um material: em repouso as bolhas ficam opacas e
+   legíveis. Reflexos, lentes e blooms são transitórios (≤ ~220 ms), vivem
+   atrás do texto e só existem durante um gesto (enviar / editar / recibo).
+   ========================================================================== */
+
+/* ---------- Message frame / shell / límpid rims ---------- */
+.message-frame {
+  position: relative;
+  isolation: isolate;
+}
+
+/* Quiet berry outline while this message is the edit target (the composer
+   holds the editor). Single hairline, no outer ring; cancel dissolves it. */
+.message-frame::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: 6;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--accent-berry) 46%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+.message-frame[data-editing="true"]::after {
+  opacity: 1;
+}
+
+.message-shell {
+  z-index: 0;
+  transition: box-shadow 260ms ease, border-color 260ms ease;
+  will-change: transform, opacity;
+}
+
+/* Luminous rim during the first ~380 ms of a send; then solidifies into the
+   normal ink (light) / berry gradient (dark) bubble. */
+.message-shell[data-glass-moment="true"] {
+  border-color: color-mix(in srgb, var(--accent-rose) 58%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent-rose) 48%, transparent),
+    0 0 22px color-mix(in srgb, var(--accent-berry) 32%, transparent);
+}
+
+/* Thin Aurora-dew rim for a live incoming message (top-left, fades ~440 ms). */
+.message-dew {
+  z-index: 2;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklab, #b7a6ff 72%, white 10%) 0%,
+    color-mix(in srgb, var(--accent-pink) 58%, transparent) 20%,
+    color-mix(in srgb, var(--accent-peach) 34%, transparent) 38%,
+    transparent 60%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+/* Single Aurora sweep across the bubble on edit commit (~470 ms). */
+.message-sweep {
+  position: absolute;
+  inset: -20% -40%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 32%,
+    color-mix(in srgb, #ffffff 32%, transparent) 44%,
+    color-mix(in srgb, var(--aurora-5) 52%, transparent) 50%,
+    color-mix(in srgb, var(--aurora-9) 46%, transparent) 56%,
+    transparent 68%
+  );
+  will-change: transform, opacity;
+}
+
+/* Meta label sizer: generated content keeps the final label width without
+   duplicating text in the DOM (the visible labels crossfade in one grid cell). */
+.meta-label-sizer::after {
+  content: attr(data-label);
+}
+
+/* Staged edit commit: old-text ghost occupies the exact held old frame box
+   (same padding/width → original line breaks, no reflow/clipping). */
+.edit-ghost {
+  pointer-events: none;
+}
+
+/* During the ~170 ms fade-out hold the new content stays out of sight while
+   the frame keeps the old dimensions; then both are released together. */
+.message-bubble-content[data-edit-hold="true"] {
+  opacity: 0 !important;
+}
+
+/* Short error rim pulse (send/edit failure) — opacity only, no shake. */
+.message-error-rim {
+  z-index: 5;
+  border: 1.5px solid color-mix(in srgb, var(--semantic-error) 68%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--semantic-error) 26%, transparent);
+}
+
+/* ---------- Transient Aurora bloom + Aurora Lens (Phase 2) ---------- */
+/* One soft, heavily feathered bloom behind the bubble. On send, Chromium also
+   gets a feathered elliptical Aurora Lens with real SVG refraction
+   (`url(#sg-liquid)`); the radial mask hides the layer boundary so the
+   displacement cannot read as a hard/echo ring. Fallback keeps the clean
+   gradient + blur without the URL filter. Edit commit intentionally uses the
+   bloom only (no bounded lens) so no outer ring stacks with the outline. */
+.aurora-burst {
+  inset: -12px;
+  z-index: -1;
+  border-radius: 28px;
+  --lens-duration: 380ms;
+}
+.aurora-burst[data-kind="send"] {
+  inset: -14px;
+  border-radius: 32px;
+}
+.aurora-burst[data-kind="edit"] {
+  inset: -10px;
+  border-radius: 30px;
+}
+
+.aurora-bloom {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: blur(11px);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-1) 34%, transparent) 0%,
+    color-mix(in srgb, var(--aurora-3) 20%, transparent) 48%,
+    color-mix(in srgb, var(--aurora-9) 14%, transparent) 68%,
+    transparent 82%
+  );
+  animation: aurora-bloom-moment var(--lens-duration) ease-out both;
+}
+.aurora-burst[data-kind="edit"] .aurora-bloom {
+  filter: blur(16px);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-1) 26%, transparent) 0%,
+    color-mix(in srgb, var(--aurora-3) 15%, transparent) 42%,
+    transparent 72%
+  );
+}
+
+.aurora-lens {
+  pointer-events: none;
+  background: radial-gradient(
+    58% 62% at 50% 52%,
+    color-mix(in srgb, var(--aurora-1) 26%, transparent) 0%,
+    color-mix(in srgb, var(--aurora-3) 20%, transparent) 40%,
+    color-mix(in srgb, var(--aurora-9) 14%, transparent) 60%,
+    transparent 78%
+  );
+  -webkit-mask-image: radial-gradient(
+    ellipse at 50% 52%,
+    #000 28%,
+    rgba(0, 0, 0, 0.72) 50%,
+    transparent 72%
+  );
+  mask-image: radial-gradient(
+    ellipse at 50% 52%,
+    #000 28%,
+    rgba(0, 0, 0, 0.72) 50%,
+    transparent 72%
+  );
+  -webkit-backdrop-filter: blur(9px) saturate(140%);
+  backdrop-filter: blur(9px) saturate(140%);
+  animation: aurora-lens-moment var(--lens-duration) ease-out both;
+}
+.aurora-lens--refract {
+  -webkit-backdrop-filter: blur(10px) saturate(152%);
+  backdrop-filter: blur(10px) saturate(152%);
+}
+/* Chromium / WebView2 only: real displacement refraction on the feathered
+   lens layer. Fallback keeps the clean gradient + blur without the URL. */
+:root[data-refract="on"] .aurora-lens--refract {
+  filter: url(#sg-liquid);
+}
+:root[data-aurora-lens="off"] .aurora-lens {
+  display: none;
+}
+
+@keyframes aurora-bloom-moment {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  30% {
+    opacity: 0.92;
+    transform: scale(1.02);
+  }
+  70% {
+    opacity: 0.62;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes aurora-lens-moment {
+  0% {
+    opacity: 0;
+  }
+  28% {
+    opacity: 0.78;
+  }
+  65% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ---------- Receipt glyph bloom ---------- */
+.receipt-glyph {
+  line-height: 0;
+}
+.receipt-glyph--read svg {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--accent-berry) 38%, transparent));
+}
+.receipt-bloom {
+  inset: -6px;
+  z-index: -1;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--aurora-1) 56%, transparent),
+    color-mix(in srgb, var(--aurora-8) 28%, transparent) 46%,
+    transparent 74%
+  );
+  filter: blur(3px);
+  animation: receipt-bloom-moment 360ms ease-out both;
+}
+@keyframes receipt-bloom-moment {
+  0% {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+  35% {
+    opacity: 0.82;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12);
+  }
+}
+
+/* ---------- Tombstone pill + extinguishing coloured rim ---------- */
+.tombstone-pill {
+  position: relative;
+  isolation: isolate;
+  /* Muted but ≥ 4.5:1 on --surface-inset in both themes. */
+  color: color-mix(in srgb, var(--text-primary) 50%, var(--text-secondary));
+}
+.tombstone-rim {
+  inset: -2px;
+  z-index: -1;
+  padding: 1.5px;
+  background: conic-gradient(
+    from 130deg,
+    color-mix(in srgb, var(--aurora-1) 72%, transparent),
+    color-mix(in srgb, var(--aurora-3) 48%, transparent),
+    color-mix(in srgb, var(--aurora-9) 56%, transparent),
+    transparent 78%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+/* ---------- Typing — respirar ---------- */
+.typing-bubble {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+}
+.typing-halo {
+  position: absolute;
+  inset: -8px -11px;
+  z-index: -1;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--aurora-4) 22%, transparent),
+    color-mix(in srgb, var(--accent-rose) 11%, transparent) 55%,
+    transparent 78%
+  );
+  filter: blur(8px);
+  animation: typing-halo 2.8s ease-in-out infinite;
+}
+.typing-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 13px 16px;
+  border-radius: 18px 18px 18px 6px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 78%, var(--accent-rose) 16%);
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--surface-panel) 90%, transparent),
+    color-mix(in srgb, var(--accent-milk) 42%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 1px 0 var(--glass-highlight),
+    0 6px 18px color-mix(in srgb, #4a1f2a 5%, transparent);
+  animation: typing-pill-in 160ms ease-out both;
+}
+@keyframes typing-pill-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+[data-theme="dark"] .typing-pill {
+  border-color: color-mix(in srgb, #ff8fa3 20%, var(--border-subtle));
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, #231b20 92%, transparent),
+    color-mix(in srgb, var(--accent-berry) 10%, #231b20)
+  );
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 6px 18px #00000030;
+}
+.typing-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-secondary);
+  opacity: 0.45;
+  --typing-lift: -3.4px;
+  --typing-opacity-min: 0.3;
+  --typing-opacity-mid: 0.46;
+  --typing-opacity-max: 1;
+  animation: typing-ripple 1400ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.typing-dot:nth-child(1) {
+  animation-delay: 0ms;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 150ms;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 300ms;
+}
+.typing-bubble[data-calm="true"] .typing-dot {
+  --typing-lift: -1.8px;
+  --typing-opacity-min: 0.42;
+  --typing-opacity-mid: 0.55;
+  --typing-opacity-max: 0.8;
+}
+.typing-bubble[data-calm="true"] .typing-halo {
+  --typing-halo-min: 0.24;
+  --typing-halo-max: 0.46;
+}
+.typing-bubble[data-paused="true"] .typing-dot,
+.typing-bubble[data-paused="true"] .typing-halo {
+  animation-play-state: paused !important;
+}
+
+@keyframes typing-ripple {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: var(--typing-opacity-min);
+  }
+  30% {
+    transform: translateY(var(--typing-lift));
+    opacity: var(--typing-opacity-max);
+  }
+  58% {
+    transform: translateY(0);
+    opacity: var(--typing-opacity-mid);
+  }
+  82% {
+    transform: translateY(0);
+    opacity: var(--typing-opacity-min);
+  }
+}
+
+@keyframes typing-halo {
+  0%,
+  100% {
+    transform: scale(0.98);
+    opacity: var(--typing-halo-min, 0.34);
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: var(--typing-halo-max, 0.72);
+  }
+}
+
+/* ---------- Send button micro feedback (compression + glint) ---------- */
+.send-button {
+  position: relative;
+  overflow: hidden;
+}
+.send-button[data-pulsing="true"] {
+  animation: send-button-press 150ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+.send-button[data-pulsing="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    color-mix(in srgb, #ffffff 58%, transparent) 48%,
+    transparent 64%
+  );
+  transform: translateX(-120%);
+  animation: send-button-glint 180ms ease-out 1;
+}
+
+@keyframes send-button-press {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes send-button-glint {
+  0% {
+    transform: translateX(-120%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(120%);
+    opacity: 0;
+  }
+}
+
+/* ---------- Reduced motion: ~120 ms opacity fades only ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .message-frame::after {
+    transition-duration: 120ms !important;
+  }
+  .message-sweep,
+  .message-error-rim,
+  .aurora-burst,
+  .receipt-bloom,
+  .tombstone-rim {
+    display: none !important;
+  }
+  .send-button[data-pulsing="true"],
+  .send-button[data-pulsing="true"]::after {
+    animation: none !important;
+  }
+  .typing-dot {
+    animation: none !important;
+    transform: none !important;
+    opacity: 0.55;
+  }
+  .typing-dot:nth-child(2) {
+    opacity: 0.7;
+  }
+  .typing-dot:nth-child(3) {
+    opacity: 0.55;
+  }
+  .typing-halo {
+    animation: none !important;
+    transform: none !important;
+    opacity: 0.34;
+  }
 }

@@ -22,6 +22,8 @@ export type ToolbarAction = {
   active?: boolean;
   disabled?: boolean;
   tone?: "default" | "danger";
+  /** First click arms the action (confirm copy + colour), second click runs onSelect. */
+  confirm?: { label: string; durationMs?: number };
 };
 
 export type MessageToolbarTrigger = "hover" | "context-menu" | "click" | "keyboard";
@@ -90,10 +92,13 @@ export function MessageToolbar({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isOpen = isControlled ? open : uncontrolledOpen;
 
+  const [armedId, setArmedId] = useState<string | null>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
   const openReasonRef = useRef<OpenReason>("hover");
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+  const armedIdRef = useRef<string | null>(null);
   const restoreFocusRef = useRef(false);
 
   const clearOpenTimer = () => {
@@ -115,7 +120,32 @@ export function MessageToolbar({
     clearCloseTimer();
   };
 
-  useEffect(() => clearTimers, []);
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+  };
+
+  const disarm = () => {
+    clearConfirmTimer();
+    if (armedIdRef.current !== null) {
+      armedIdRef.current = null;
+      setArmedId(null);
+    }
+  };
+
+  useEffect(
+    () => () => {
+      clearTimers();
+      clearConfirmTimer();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isOpen) disarm();
+  }, [isOpen]);
 
   const setOpenState = (next: boolean) => {
     if (!isControlled) setUncontrolledOpen(next);
@@ -147,15 +177,16 @@ export function MessageToolbar({
 
   const hide = () => {
     clearTimers();
+    disarm();
     setOpenState(false);
   };
 
   const scheduleHoverClose = () => {
-    if (!isOpen || openReasonRef.current !== "hover") return;
+    if (!isOpen || armedIdRef.current !== null || openReasonRef.current !== "hover") return;
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      if (openReasonRef.current === "hover") setOpenState(false);
+      if (openReasonRef.current === "hover" && armedIdRef.current === null) setOpenState(false);
     }, closeDelay);
   };
 
@@ -216,6 +247,7 @@ export function MessageToolbar({
 
   const handlePopoverOpenChange = (next: boolean) => {
     clearTimers();
+    if (!next) disarm();
     if (next) {
       restoreFocusRef.current = openReasonRef.current === "keyboard";
     }
@@ -228,6 +260,28 @@ export function MessageToolbar({
     // If an action deliberately moved focus (e.g. Reply → composer), keep it.
     if (document.activeElement !== focusBefore) restoreFocusRef.current = false;
     hide();
+  };
+
+  const armAction = (action: ToolbarAction) => {
+    const durationMs = action.confirm?.durationMs ?? 3000;
+    clearCloseTimer();
+    clearConfirmTimer();
+    armedIdRef.current = action.id;
+    setArmedId(action.id);
+    confirmTimerRef.current = window.setTimeout(() => {
+      confirmTimerRef.current = null;
+      armedIdRef.current = null;
+      setArmedId(null);
+    }, durationMs);
+  };
+
+  const handleActionClick = (action: ToolbarAction) => {
+    if (action.confirm && armedIdRef.current !== action.id) {
+      armAction(action);
+      return;
+    }
+    disarm();
+    handleAction(action);
   };
 
   const composedAnchor = cloneElement(anchor, {
@@ -294,24 +348,35 @@ export function MessageToolbar({
           >
             {actions.map((action) => {
               const Icon = action.icon;
+              const isArmed = armedId === action.id && Boolean(action.confirm);
+              const actionLabel = (isArmed ? action.confirm?.label : undefined) ?? action.label;
               return (
-                <Tooltip key={action.id} content={action.label} side="top" sideOffset={10}>
+                <Tooltip key={action.id} content={actionLabel} side="top" sideOffset={10}>
                   <button
                     type="button"
-                    aria-label={action.label}
+                    aria-label={actionLabel}
                     aria-pressed={action.active || undefined}
                     disabled={action.disabled}
-                    onClick={() => handleAction(action)}
+                    onClick={() => handleActionClick(action)}
                     className={cn(
-                      "focus-aura inline-flex h-[30px] w-10 shrink-0 items-center justify-center rounded-[9px] outline-none transition-[background-color,color,transform] duration-150 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-35",
-                      action.active
-                        ? "bg-[color-mix(in_srgb,#ff2d55_24%,transparent)] text-[#ff9aaf] hover:bg-[color-mix(in_srgb,#ff2d55_32%,transparent)]"
-                        : action.tone === "danger"
-                          ? "text-[#c9bfc3] hover:bg-[color-mix(in_srgb,#ff2d55_18%,transparent)] hover:text-[#ffb3c0]"
-                          : "text-[#c9bfc3] hover:bg-white/[0.07] hover:text-[#fbf7f4]",
+                      "focus-aura relative inline-flex h-[30px] w-10 shrink-0 items-center justify-center overflow-hidden rounded-[9px] outline-none transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-35",
+                      isArmed
+                        ? "delete-confirm-armed bg-[var(--accent-berry)] text-white shadow-[0_0_0_1.5px_color-mix(in_srgb,var(--accent-berry)_55%,transparent),0_0_16px_color-mix(in_srgb,var(--accent-berry)_48%,transparent)] hover:bg-[var(--accent-berry)]"
+                        : action.active
+                          ? "bg-[color-mix(in_srgb,#ff2d55_24%,transparent)] text-[#ff9aaf] hover:bg-[color-mix(in_srgb,#ff2d55_32%,transparent)]"
+                          : action.tone === "danger"
+                            ? "text-[#c9bfc3] hover:bg-[color-mix(in_srgb,#ff2d55_18%,transparent)] hover:text-[#ffb3c0]"
+                            : "text-[#c9bfc3] hover:bg-white/[0.07] hover:text-[#fbf7f4]",
                     )}
                   >
-                    <Icon className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                    <Icon className="relative z-[1] size-4" strokeWidth={2.2} aria-hidden="true" />
+                    {isArmed && (
+                      <span
+                        aria-hidden="true"
+                        className="delete-confirm-bar pointer-events-none absolute bottom-0 left-0 z-[2] h-[2px] w-full origin-left rounded-full bg-white/90"
+                        style={{ animationDuration: `${action.confirm?.durationMs ?? 3000}ms` }}
+                      />
+                    )}
                   </button>
                 </Tooltip>
               );

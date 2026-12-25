@@ -877,7 +877,7 @@ pub fn poll_loop(app: AppHandle, state: Arc<Mutex<MatrixState>>, stop: Arc<Atomi
             }
         }
     }
-    let event_name = format!("bridge-event-{PROVIDER_ID}");
+    let event_name = crate::bridge_event_name(PROVIDER_ID);
     while !stop.load(Ordering::SeqCst) {
         let was_unset = match state.lock() {
             Ok(st) => st.sync_token.is_none(),
@@ -1235,6 +1235,7 @@ pub fn dispatch(state: &Arc<Mutex<MatrixState>>, method: &str, params: Value) ->
             matrix_req(http_client(), &hs, &token, "PUT", &path, Some(&body))?;
             Ok(json!({ "ok": true }))
         }
+        "search" => Err("search não implementado nesta bridge".to_string()),
         "hide" => Err("hide não implementado nesta bridge".to_string()),
         "getMedia" => Err("media não suportado nesta bridge".to_string()),
         "authStatus" | "authQr" | "authCookie" | "authLogout" => {
