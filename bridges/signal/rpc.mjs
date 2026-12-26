@@ -9,20 +9,29 @@
 //   finishLink -> { number, aci }          (bloqueia até o telemóvel aprovar)
 // Esta camada isola o processo: a bridge só fala connosco por funções, o que
 // permite trocar a implementação sem tocar no servidor da bridge.
-import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { provisioningUriOf } from "./normalize.mjs";
 
-// Instalação manual dedicada em ~/.strawberry-tools (fora do PATH):
+// Instalação dedicada em ~/.strawberry-tools (fora do PATH):
 // SIGNAL_CLI_BIN manda; sem ele sondamos signal-cli-*/bin nessa pasta antes
 // de cair para "signal-cli" no PATH. O JRE 25 daí tem prioridade sobre um
 // JAVA_HOME genérico (ex.: JDK 17) porque o signal-cli >= 0.14 rebenta com
 // UnsupportedClassVersionError em Java < 25.
-const TOOLS_DIR = join(homedir(), ".strawberry-tools");
-const IS_WIN = process.platform === "win32";
-const JAVA_NAME = IS_WIN ? "java.exe" : "java";
+// STRAWBERRY_TOOLS_DIR só serve para testes/instalações isoladas.
+export const TOOLS_DIR = process.env.STRAWBERRY_TOOLS_DIR || join(homedir(), ".strawberry-tools");
+export const IS_WIN = process.platform === "win32";
+export const JAVA_NAME = IS_WIN ? "java.exe" : "java";
+const ACCOUNT_FILTER = process.env.SIGNAL_ACCOUNT ?? "";
+const REQUEST_TIMEOUT_MS_TUNED = Number(process.env.SIGNAL_REQUEST_TIMEOUT_MS);
+const REQUEST_TIMEOUT_MS =
+  Number.isFinite(REQUEST_TIMEOUT_MS_TUNED) && REQUEST_TIMEOUT_MS_TUNED > 0
+    ? REQUEST_TIMEOUT_MS_TUNED
+    : 30_000;
+const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
 
 function byVersionDesc(a, b) {
   const pa = a.match(/\d+/g)?.map(Number) ?? [];
@@ -45,7 +54,7 @@ function listToolDirs(pattern) {
   }
 }
 
-function probeSignalCliBin() {
+export function probeSignalCliBin() {
   const names = IS_WIN ? ["signal-cli.bat", "signal-cli.cmd"] : ["signal-cli"];
   for (const dir of listToolDirs(/^signal-cli-\d/)) {
     for (const name of names) {
@@ -56,7 +65,7 @@ function probeSignalCliBin() {
   return null;
 }
 
-function probeJava25() {
+export function probeJava25() {
   for (const dir of listToolDirs(/25/)) {
     const direct = join(TOOLS_DIR, dir, "bin", JAVA_NAME);
     if (existsSync(direct)) return direct;
@@ -74,50 +83,149 @@ function probeJava25() {
   return null;
 }
 
-const BIN = process.env.SIGNAL_CLI_BIN || probeSignalCliBin() || "signal-cli";
-const PROBED_JAVA = probeJava25();
-const ACCOUNT_FILTER = process.env.SIGNAL_ACCOUNT ?? "";
-const REQUEST_TIMEOUT_MS_TUNED = Number(process.env.SIGNAL_REQUEST_TIMEOUT_MS);
-const REQUEST_TIMEOUT_MS =
-  Number.isFinite(REQUEST_TIMEOUT_MS_TUNED) && REQUEST_TIMEOUT_MS_TUNED > 0
-    ? REQUEST_TIMEOUT_MS_TUNED
-    : 30_000;
-const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
+/** Procura um executável no PATH (com PATHEXT no Windows), sem shell. */
+export function findOnPath(name) {
+  const pathEnv = process.env.PATH ?? process.env.Path ?? "";
+  const dirs = pathEnv.split(delimiter).map((d) => d.replace(/^"|"$/g, "")).filter(Boolean);
+  const hasExt = /\.[^./\\]+$/.test(name);
+  const exts = IS_WIN
+    ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  for (const dir of dirs) {
+    for (const ext of hasExt ? [""] : exts) {
+      const full = join(dir, name + ext);
+      try {
+        if (existsSync(full) && statSync(full).isFile()) return full;
+      } catch { /* entrada inválida do PATH */ }
+    }
+  }
+  return null;
+}
 
-function javaExecutable() {
+/** signal-cli disponível? env > ~/.strawberry-tools > PATH > em falta. */
+export function resolveSignalCli() {
+  const env = process.env.SIGNAL_CLI_BIN;
+  if (env) {
+    if (existsSync(env)) return { ok: true, bin: env, source: "env" };
+    const onPath = findOnPath(env);
+    if (onPath) return { ok: true, bin: onPath, source: "env" };
+    return { ok: false, bin: env, source: "env", broken: true };
+  }
+  const probed = probeSignalCliBin();
+  if (probed) return { ok: true, bin: probed, source: "tools" };
+  const onPath = findOnPath("signal-cli");
+  if (onPath) return { ok: true, bin: onPath, source: "path" };
+  return { ok: false, source: "missing" };
+}
+
+// Versão major de um `java` externo (spawnSync `-version`), em cache. O JRE
+// gerido em ~/.strawberry-tools tem checksum verificado na instalação e não
+// precisa de ser executado para validar.
+const javaMajorCache = new Map();
+
+export function invalidateRuntimeCache() {
+  javaMajorCache.clear();
+}
+
+export function javaMajor(command) {
+  if (javaMajorCache.has(command)) return javaMajorCache.get(command);
+  let major = null;
+  try {
+    const res = spawnSync(command, ["-version"], {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    if (!res.error) {
+      const out = `${res.stderr ?? ""}\n${res.stdout ?? ""}`;
+      const m = out.match(/version\s+"(\d+)(?:\.(\d+))?/i) || out.match(/openjdk\s+(\d+)/i);
+      if (m) major = m[1] === "1" && m[2] ? Number(m[2]) : Number(m[1]);
+    }
+  } catch { /* binário inválido */ }
+  javaMajorCache.set(command, major);
+  return major;
+}
+
+/** Java >= 25 disponível? Devolve o comando validado ou os candidatos antigos. */
+export function resolveJava() {
   const home = process.env.JAVA_HOME;
   const homeExe = home ? join(home, "bin", JAVA_NAME) : null;
-  // JAVA_HOME explicitamente >= 25 (nome da pasta) manda; resto: JRE 25 sondado.
   const homeMajor = Number(home?.match(/(?:jdk|jre|java|temurin)[-_ ]?(\d+)/i)?.[1] ?? NaN);
-  if (homeExe && existsSync(homeExe) && homeMajor >= 25) return homeExe;
-  if (PROBED_JAVA) return PROBED_JAVA;
-  if (homeExe && existsSync(homeExe)) return homeExe;
+  const candidates = [];
+  const add = (candidate) => {
+    if (!candidates.some((c) => c.command === candidate.command)) candidates.push(candidate);
+  };
+  // JAVA_HOME explicitamente >= 25 (nome da pasta) primeiro; depois o JRE 25
+  // gerido; depois JAVA_HOME genérico e, por fim, `java` no PATH.
+  if (homeExe && existsSync(homeExe) && homeMajor >= 25) {
+    add({ command: homeExe, source: "JAVA_HOME" });
+  }
+  const probed = probeJava25();
+  if (probed) add({ command: probed, source: "tools", managed: true });
+  if (homeExe && existsSync(homeExe)) add({ command: homeExe, source: "JAVA_HOME" });
+  const onPath = findOnPath("java");
+  if (onPath) add({ command: onPath, source: "PATH" });
+  else add({ command: "java", source: "PATH" });
+
+  const found = [];
+  for (const candidate of candidates) {
+    if (candidate.managed) return { ok: true, ...candidate, major: 25 };
+    const major = javaMajor(candidate.command);
+    if (major == null) continue;
+    if (major >= 25) return { ok: true, ...candidate, major };
+    found.push({ command: candidate.command, source: candidate.source, major });
+  }
+  return { ok: false, found };
+}
+
+function javaExecutable() {
+  const resolved = resolveJava();
+  if (resolved.ok) return resolved.command;
   return "java";
+}
+
+// Launcher do signal-cli extraído (bin/signal-cli[-*] + lib/signal-cli*.jar):
+// chamar a JVM diretamente, com o JRE sondado, em vez do script/.bat.
+function javaLauncherLib(bin) {
+  if (IS_WIN) {
+    if (!/\.(bat|cmd)$/i.test(bin)) return null;
+  } else if (basename(dirname(bin)) !== "bin") {
+    return null;
+  }
+  const lib = join(dirname(dirname(bin)), "lib");
+  try {
+    if (!existsSync(lib) || !statSync(lib).isDirectory()) return null;
+    if (!readdirSync(lib).some((f) => /^signal-cli.*\.jar$/i.test(f))) return null;
+  } catch {
+    return null;
+  }
+  return lib;
 }
 
 // Resolve como lançar o binário:
 //  - .mjs (fixtures de teste) -> node <path>
 //  - .jar                     -> java -jar <path>
-//  - .bat/.cmd oficial        -> java -cp "<lib>/*" org.asamk.signal.Main
+//  - launcher .bat/.cmd ou bin/signal-cli com lib/ ao lado
+//                             -> java -cp "<lib>/*" org.asamk.signal.Main
 //    (o launcher .bat rebenta com "input line too long" em caminhos longos;
 //    chamar a JVM diretamente com o wildcard da pasta lib evita o .bat)
 //  - resto                    -> binário tal e qual (PATH ou executável nativo)
 function commandAndArgs(args) {
-  if (BIN.endsWith(".mjs")) return { cmd: process.execPath, args: [BIN, ...args], shell: false };
-  if (BIN.endsWith(".jar")) return { cmd: javaExecutable(), args: ["-jar", BIN, ...args], shell: false };
-  if (/\.(bat|cmd)$/i.test(BIN)) {
-    const lib = join(dirname(dirname(BIN)), "lib");
-    if (existsSync(lib)) {
-      const sep = process.platform === "win32" ? "\\" : "/";
-      return {
-        cmd: javaExecutable(),
-        args: ["--enable-native-access=ALL-UNNAMED", "-cp", `${lib}${sep}*`, "org.asamk.signal.Main", ...args],
-        shell: false,
-      };
-    }
-    return { cmd: BIN, args, shell: true };
+  const resolvedBin = resolveSignalCli();
+  const bin = resolvedBin.bin ?? "signal-cli";
+  if (bin.endsWith(".mjs")) return { cmd: process.execPath, args: [bin, ...args], shell: false };
+  if (bin.endsWith(".jar")) return { cmd: javaExecutable(), args: ["-jar", bin, ...args], shell: false };
+  const lib = javaLauncherLib(bin);
+  if (lib) {
+    const sep = IS_WIN ? "\\" : "/";
+    return {
+      cmd: javaExecutable(),
+      args: ["--enable-native-access=ALL-UNNAMED", "-cp", `${lib}${sep}*`, "org.asamk.signal.Main", ...args],
+      shell: false,
+    };
   }
-  return { cmd: BIN, args, shell: false };
+  if (/\.(bat|cmd)$/i.test(bin)) return { cmd: bin, args, shell: true };
+  return { cmd: bin, args, shell: false };
 }
 
 export function createSignalCli({ onNotify, onExit } = {}) {

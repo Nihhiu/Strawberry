@@ -2,7 +2,7 @@
   "id": "com.strawberry.email",
   "name": "Email (IMAP)",
   "version": "1.0.0",
-  "description": "Connect your email account to read and send messages. Your sign-in details stay on your computer.",
+  "description": "Email extension (IMAP/SMTP). Set IMAP_HOST, IMAP_USER and IMAP_PASS (or an app password) to read and send mail. Credentials stay on your computer.",
   "platform": { "name": "Email", "color": "#E8A33D" },
   "transport": "sidecar",
   "entrypoint": "server.mjs",

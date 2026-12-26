@@ -235,6 +235,10 @@ interface AppState {
    *  com sessão iniciada — chamado ao voltar o foco/visibilidade à app. */
   syncConnectedAccounts: () => void;
   refreshAccountAuth: (accountId: string) => Promise<AuthStatus | null>;
+  /** Bridge v1.5: inicia a instalação das dependências da extensão (após consentimento). */
+  installAccountSetup: (accountId: string) => Promise<void>;
+  /** Bridge v1.5: cancela uma instalação de dependências em curso. */
+  cancelAccountSetup: (accountId: string) => Promise<void>;
   submitAccountCookie: (accountId: string, value: string) => Promise<void>;
   logoutAccount: (accountId: string) => Promise<void>;
 }
@@ -2615,6 +2619,61 @@ export const useAppStore = create<AppState>()(
             else await get().connectAccount(accountId);
           }
           return status;
+        },
+
+        installAccountSetup: async (accountId) => {
+          const account = get().accounts.find((a) => a.id === accountId);
+          const ext = account
+            ? get().extensions.find((e) => e.manifest.id === account.extensionId)
+            : undefined;
+          if (!account || !ext) return;
+          const adapter = bridgeAdapters.get(accountId) ?? adapterFor(ext, account);
+          try {
+            const info = await adapter.runSetup();
+            if (info) {
+              set((s) => ({
+                authByAccount: {
+                  ...s.authByAccount,
+                  [accountId]: {
+                    ...(s.authByAccount[accountId] ?? { state: "error" as const }),
+                    state: "error",
+                    setup: info,
+                  },
+                },
+              }));
+            } else {
+              await get().refreshAccountAuth(accountId);
+            }
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            set((s) => ({
+              authByAccount: {
+                ...s.authByAccount,
+                [accountId]: {
+                  ...(s.authByAccount[accountId] ?? { state: "error" as const }),
+                  state: "error",
+                  detail: message,
+                  setup: {
+                    status: "error",
+                    detail: message,
+                    canInstall: (s.authByAccount[accountId]?.setup?.artifacts.length ?? 0) > 0,
+                    artifacts: s.authByAccount[accountId]?.setup?.artifacts ?? [],
+                  },
+                },
+              },
+            }));
+          }
+        },
+
+        cancelAccountSetup: async (accountId) => {
+          const account = get().accounts.find((a) => a.id === accountId);
+          const ext = account
+            ? get().extensions.find((e) => e.manifest.id === account.extensionId)
+            : undefined;
+          if (!account || !ext) return;
+          const adapter = bridgeAdapters.get(accountId) ?? adapterFor(ext, account);
+          await adapter.cancelSetup().catch(() => undefined);
+          await get().refreshAccountAuth(accountId);
         },
 
         submitAccountCookie: async (accountId, value) => {

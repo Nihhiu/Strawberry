@@ -1,7 +1,9 @@
 // Strawberry — bridge Signal (experimental) sobre o signal-cli (modo jsonRpc).
 //
-// Estado: EXPERIMENTAL. Requer signal-cli >= 0.14 instalado no PATH (ou
-// SIGNAL_CLI_BIN) — ver README.md. Sem conta ligada, /auth/status devolve
+// Estado: EXPERIMENTAL. Requer signal-cli >= 0.14 e Java 25 — por omissão a
+// app descarrega ambos para ~/.strawberry-tools depois de o utilizador aceitar
+// o cartão de setup (ver setup.mjs/README.md); também aceita instalação manual
+// via PATH, SIGNAL_CLI_BIN e JAVA_HOME. Sem conta ligada, /auth/status devolve
 // "logged_out" e /auth/qr inicia o aprovisionamento por QR: o URI é gerado
 // uma vez, fica em cache enquanto se espera a leitura no telemóvel, e a
 // ligação completa-se sozinha (login.updated por SSE) quando o telemóvel
@@ -27,8 +29,10 @@ import {
   typingOf,
 } from "./normalize.mjs";
 import { createSignalCli } from "./rpc.mjs";
+import { createSetupManager } from "./setup.mjs";
 
 const PORT = Number(process.env.PORT ?? 8792);
+const setupManager = createSetupManager();
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SESSION_DIR =
   process.env.STRAWBERRY_SESSION_DIR ??
@@ -498,6 +502,15 @@ function isMissingBinary(err) {
   return /não encontrado|ENOENT|falhou ao arrancar/i.test(String(err?.message ?? err));
 }
 
+function setupSummary(info) {
+  if (info.status === "downloading") return "a descarregar as dependências do Signal…";
+  if (info.status === "extracting") return "a extrair as dependências do Signal…";
+  if (info.status === "error") {
+    return info.detail || "não foi possível preparar as dependências do Signal";
+  }
+  return "faltam dependências do Signal (signal-cli 0.14+ e/ou Java 25) — confirma a instalação na aplicação";
+}
+
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- Avatar do contacto ----
@@ -695,6 +708,13 @@ async function ensureLoggedIn() {
     }
     return auth;
   }
+  // Sem signal-cli/Java 25 não vale a pena arrancar o processo: o estado é
+  // "error" e o /auth/status leva o bloco `setup` com o que falta instalar.
+  const pendingSetup = setupManager.status();
+  if (pendingSetup) {
+    setAuth("error", setupSummary(pendingSetup));
+    return auth;
+  }
   // Durante o aprovisionamento por QR não sondamos o RPC: o estado é waiting_qr.
   if (finishLinkPromise || linkStarting) return auth;
   if (loginAttempt) return loginAttempt;
@@ -866,14 +886,32 @@ const server = createBridgeServer({
   port: PORT,
   capabilities: CAPABILITIES,
   handlers: {
+    setup: {
+      install() {
+        return setupManager.install();
+      },
+      async cancel() {
+        await setupManager.cancel();
+      },
+    },
     auth: {
       async status() {
+        const setup = setupManager.status();
+        if (setup) {
+          const s = setAuth("error", setupSummary(setup));
+          return { ...s, setup };
+        }
         const s = await ensureLoggedIn();
         if (s.state !== "logged_in") return s;
         const label = ownProfileName || cli.account || undefined;
         return label ? { ...s, accountLabel: String(label) } : s;
       },
       async qr() {
+        const setup = setupManager.status();
+        if (setup) {
+          setAuth("error", setupSummary(setup));
+          return null;
+        }
         return startQrLink();
       },
       async cookie() {

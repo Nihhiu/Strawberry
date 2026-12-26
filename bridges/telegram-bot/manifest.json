@@ -2,7 +2,7 @@
   "id": "com.strawberry.telegram",
   "name": "Telegram (bot)",
   "version": "1.0.0",
-  "description": "Connect a Telegram bot to your chats. Messages are sent as a bot, not from your personal Telegram account.",
+  "description": "Telegram bot extension. Create a bot with @BotFather, copy the token and set TELEGRAM_BOT_TOKEN. Messages are sent as a bot, not from your personal Telegram account.",
   "platform": { "name": "Telegram", "color": "#2AABEE" },
   "transport": "sidecar",
   "entrypoint": "server.mjs",

@@ -93,7 +93,7 @@ export function ExtensionIcon({
           alt=""
           aria-hidden="true"
           draggable={false}
-          className="block size-full object-contain"
+          className="block size-full object-contain object-center"
         />
       </span>
     );

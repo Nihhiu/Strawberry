@@ -173,11 +173,48 @@ export interface SearchResult {
 /** Estado de login de uma extensão com sessão pessoal (Bridge v1.1). */
 export type AuthState = "logged_out" | "waiting_qr" | "logged_in" | "error";
 
+/** Arquivo que a extensão precisa de descarregar para o computador (Bridge v1.5). */
+export interface SetupArtifact {
+  id: string;
+  name: string;
+  version: string;
+  sourceUrl: string;
+  downloadBytes?: number;
+  installBytes?: number;
+  license?: string;
+  licenseUrl?: string;
+  /** Pasta final no disco (ex.: ~/.strawberry-tools/signal-cli-0.14.11). */
+  destination: string;
+}
+
+export interface SetupProgress {
+  artifactId: string;
+  phase: "downloading" | "extracting";
+  downloadedBytes: number;
+  totalBytes?: number;
+  percent?: number;
+}
+
+/**
+ * Setup de dependências da extensão (Bridge v1.5, opcional). A bridge só
+ * descarrega depois de `setupInstall` / POST /setup/install, chamado pela UI
+ * após autorização explícita do utilizador.
+ */
+export interface SetupInfo {
+  status: "needed" | "downloading" | "extracting" | "error";
+  detail?: string;
+  canInstall?: boolean;
+  artifacts: SetupArtifact[];
+  progress?: SetupProgress;
+}
+
 export interface AuthStatus {
   state: AuthState;
   detail?: string;
   /** Nome da conta no provider (ex.: nome/n?mero Signal, nome WhatsApp). */
   accountLabel?: string;
+  /** Presente só enquanto faltarem dependências ou a instalação falhou. */
+  setup?: SetupInfo;
 }
 
 /** Eventos normalizados vindos de um provider (push). */

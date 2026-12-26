@@ -7,33 +7,79 @@ A Strawberry extension that connects your Signal account through
 receive messages) is validated with your phone; the automated tests use
 a fake RPC, without a real account.
 
-## Prerequisites
+## Prerequisites (usually automatic)
 
-1. **signal-cli ≥ 0.14** installed. There is no official Windows binary: use the
-   official JVM archive (`signal-cli-<version>.tar.gz` from the
+The Signal bridge needs **Node ≥ 18** (to run the bridge itself, zero npm
+dependencies), **signal-cli ≥ 0.14** and **Java 25** (JRE; signal-cli's JVM
+build won't start on Java 17). Node is already required by Strawberry for
+local bridges; the other two can be installed by Strawberry on Connect.
+
+### Automatic setup on Connect (Windows, macOS, Linux)
+
+When you click **Connect**, the bridge starts and probes the machine. If
+`signal-cli` or Java 25 are missing, the app shows a permission card listing
+exactly what will be downloaded, from where, the size, license and destination.
+Nothing is downloaded until you press **Instalar e continuar**.
+
+| Platform | signal-cli | Java (Temurin JRE) |
+|---|---|---|
+| Windows x64 | `signal-cli-0.14.11.tar.gz` (GitHub, GPL-3.0) | `OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip` (Adoptium, GPL-2.0+CE) |
+| macOS Intel / Apple Silicon | same signal-cli | Temurin JRE 25.0.5.1+2 `x64` / `aarch64` |
+| Linux x64 / arm64 | same signal-cli | Temurin JRE 25.0.5.1+2 `x64` / `aarch64` |
+
+- Versions and SHA-256 checksums are pinned in `setup.mjs`. Each archive is
+  downloaded to `<tools>/.tmp/`, verified against its SHA-256, extracted to a
+  staging folder and moved into place atomically. A checksum mismatch rejects
+  the archive and installs nothing.
+- Everything goes to `~/.strawberry-tools/` (`signal-cli-0.14.11/` and
+  `jre25-25.0.5.1+2/`; override with `STRAWBERRY_TOOLS_DIR` for isolated
+  installs/tests). Nothing is added to `PATH`, no administrator rights are
+  requested, and nothing is written outside that folder (plus the app's own
+  bridge session under `bridges/signal/session/`).
+- The bridge invokes Java directly for the extracted signal-cli launcher
+  (`--enable-native-access=ALL-UNNAMED -cp "<lib>/*" org.asamk.signal.Main`),
+  which also avoids the official `.bat` launcher's "input line too long" bug
+  on Windows. The downloaded JRE is used in preference to a system `JAVA_HOME`
+  that is older than 25.
+- **Cancelar** before installing downloads nothing and leaves the extension
+  off. **Cancelar** during a download aborts it and removes the temporary
+  files; the card returns to the permission prompt next time you Connect.
+- If a host has no pinned archive (e.g. an unsupported OS/arch), the card
+  explains the blocker instead of installing something broken; install
+  signal-cli/Java 25 manually as below. `SIGNAL_CLI_BIN` pointing to a missing
+  file is also reported honestly instead of being overridden.
+
+### Manual installation (optional)
+
+If you prefer to manage the tools yourself (or use a native build), the probe
+still accepts:
+
+1. **signal-cli ≥ 0.14** — e.g. the official JVM archive
+   (`signal-cli-<version>.tar.gz` from the
    [releases](https://github.com/AsamK/signal-cli/releases)), which ships
-   `bin\signal-cli.bat` + `lib\*.jar`.
-2. **Java 25 (runtime)** in `JAVA_HOME` or on `PATH` — the current signal-cli JVM
-   build requires JRE 25 (a JRE 17 won't start). E.g. Temurin JRE 25
-   unpacked into a folder of your choice.
-3. Node ≥ 18 to run this bridge (zero npm dependencies).
+   `bin\signal-cli.bat` + `lib\*.jar`, or a native `signal-cli` on `PATH`.
+2. **Java 25 runtime** in `JAVA_HOME` or on `PATH` (a JRE 17 won't start
+   signal-cli 0.14+).
 
-> The official `.bat` launcher fails with "input line too long" on long
-> paths. So, when `SIGNAL_CLI_BIN` points to a `.bat` with a `lib\` folder
-> next to it, the bridge invokes
-> `java -cp "<lib>\*" org.asamk.signal.Main` directly (via `JAVA_HOME`). If you prefer,
-> point `SIGNAL_CLI_BIN` to the `.jar` or put a native `signal-cli` on PATH.
+`SIGNAL_CLI_BIN` and `JAVA_HOME` are respected when set. A launcher with a
+sibling `lib/` folder (Windows `.bat`/`.cmd` or POSIX `bin/signal-cli`) is
+started through the resolved Java with
+`--enable-native-access=ALL-UNNAMED -cp "<lib>/*" org.asamk.signal.Main`;
+`.jar` uses `java -jar`; `.mjs` fixtures run with `node`.
 
 ## Connect (in the app)
 
 1. **Extensions → Signal → Connect.** Since the manifest declares
    `localBridgeDir: bridges/signal`, the app starts this bridge for you
    (`node server.mjs`) and waits for `/health`.
-2. With no account linked, the card shows the **QR**: scan it in Signal
-   (**Settings → Linked devices → +**) and approve on your phone.
-   The QR is the provisioning URI as text; the app draws the image.
+2. If signal-cli/Java 25 are missing, accept (or cancel) the dependency card
+   described above. While installing, the card shows per-file progress and a
+   Cancel button; `/auth/status` carries the `setup` block.
+3. With dependencies ready and no account linked, the card shows the **QR**:
+   scan it in Signal (**Settings → Linked devices → +**) and approve on your
+   phone. The QR is the provisioning URI as text; the app draws the image.
    While the connection is pending, the bridge always returns the same QR.
-3. Once approved, the bridge syncs contacts/groups (requesting a sync from the
+4. Once approved, the bridge syncs contacts/groups (requesting a sync from the
    phone if it comes back empty) and conversations/messages appear in the
    inbox, with real-time events over SSE.
 
@@ -48,6 +94,13 @@ node server.mjs
 
 `SIGNAL_ACCOUNT` (number or ACI) is only used to choose an account when there are
 several linked on this machine. Without it, the bridge uses the first one.
+
+Dev/test overrides: `STRAWBERRY_TOOLS_DIR` changes the tools folder;
+`SIGNAL_SETUP_CATALOG` points to a JSON file overriding artifact URLs/hashes
+(the integration tests use it to serve fake archives from a local HTTP server —
+never set it in normal use). `SIGNAL_CLI_BIN` pointing to a `.mjs` fixture
+skips the signal-cli/Java preflight so the fake-RPC tests work on machines
+without Java 25.
 
 ## Local data
 
@@ -88,8 +141,10 @@ several linked on this machine. Without it, the bridge uses the first one.
   for another instance's config lock), the bridge terminates that process and
   relaunches it for the next request, so sending/editing recovers without
   restarting the extension.
-- If signal-cli or Java 25 are missing, `/auth/status` returns `error`
-  with the reason — the bridge never pretends to be connected.
+- If signal-cli or Java 25 are missing, `/auth/status` returns `error` with the
+  reason and a `setup` block, so the app can show the permission card and
+  install them — the bridge never downloads by itself and never pretends to be
+  connected.
 - Requires a recent signal-cli (0.14+): the multi-account `jsonRpc` mode with
   `startLink`/`finishLink` does not exist in old `daemon`-based versions.
 
@@ -97,10 +152,17 @@ several linked on this machine. Without it, the bridge uses the first one.
 
 ```powershell
 node test.mjs   # fake RPC: login, reusable QR, messages, reactions, send, reply, edit, delete, media, timeout recovery
+                # + setup: permission artifacts, install, cancel, checksum mismatch, already installed
 ```
+
+The setup tests serve fake tar.gz archives from a local HTTP server and use an
+isolated temp `STRAWBERRY_TOOLS_DIR`, so they never touch the real
+`~/.strawberry-tools`.
 
 ## Complete removal
 
 1. In the app: Extensions → Signal → **Disconnect** (the app stops the bridge) and Remove.
 2. On the phone: remove the linked device, if any.
-3. Optional: delete `bridges/signal/session/` and signal-cli's data folder.
+3. Optional: delete `bridges/signal/session/`, signal-cli's data folder, and
+   `~/.strawberry-tools/` (the tools auto-installed on Connect live there; other
+   extensions may share the folder).

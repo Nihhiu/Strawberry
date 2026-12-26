@@ -4,8 +4,20 @@
 // finishLink/listContacts/listGroups/send/sendReaction/sendSyncRequest) e
 // emite eventos receive. O estado ligado/desligado vive num ficheiro para o
 // fluxo de QR (segunda instância) arrancar "sem conta".
-import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -318,23 +330,33 @@ writeFileSync(fixturePath, JSON.stringify({
 
 let server = null;
 let stderr = "";
+let setupRoot = null;
+let setupDownloadServer = null;
 
-function startServer() {
+function startServer(extraEnv = {}) {
   stderr = "";
+  const env = {
+    ...process.env,
+    PORT: String(PORT),
+    SIGNAL_CLI_BIN: fakePath,
+    SIGNAL_FAKE_FIXTURE: fixturePath,
+    SIGNAL_FAKE_LOG: logPath,
+    SIGNAL_FAKE_STATE: statePath,
+    SIGNAL_SESSION_DIR: sessionDir,
+    SIGNAL_CLI_DATA_DIR: dataDir,
+    SIGNAL_RECONNECT_BASE_MS: "300",
+    SIGNAL_REQUEST_TIMEOUT_MS: "500",
+  };
+  // Overrides sem depender da capitalização das variáveis no Windows (Path/PATH).
+  for (const [key, value] of Object.entries(extraEnv)) {
+    for (const existing of Object.keys(env)) {
+      if (existing.toLowerCase() === key.toLowerCase()) delete env[existing];
+    }
+    env[key] = value;
+  }
   server = spawn(process.execPath, ["server.mjs"], {
     cwd: HERE,
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      SIGNAL_CLI_BIN: fakePath,
-      SIGNAL_FAKE_FIXTURE: fixturePath,
-      SIGNAL_FAKE_LOG: logPath,
-      SIGNAL_FAKE_STATE: statePath,
-      SIGNAL_SESSION_DIR: sessionDir,
-      SIGNAL_CLI_DATA_DIR: dataDir,
-      SIGNAL_RECONNECT_BASE_MS: "300",
-      SIGNAL_REQUEST_TIMEOUT_MS: "500",
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   server.stderr.on("data", (c) => { stderr += c; });
@@ -363,11 +385,192 @@ async function waitFor(fn, timeoutMs = 10000) {
 }
 
 const getJson = async (path) => (await fetch(`${BASE}${path}`)).json();
+const postJson = async (path, body = {}) => {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+};
 const spawnPids = () => {
   try {
     return (readFileSync(logPath, "utf8").match(/"spawnPid":(\d+)/g) ?? []).map((s) => Number(s.match(/\d+/)[0]));
   } catch { return []; }
 };
+
+/**
+ * Fixture do setup: arquivos .tar.gz falsos servidos por HTTP local, catálogo
+ * com os URLs/hashes reais desses arquivos e um PATH controlado (só tar/gzip)
+ * para o preflight não apanhar o Java/signal-cli da máquina que corre o teste.
+ */
+async function createSetupFixture() {
+  const root = mkdtempSync(join(tmpdir(), "strawberry-signal-setup-test-"));
+  const binDir = join(root, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const isWin = process.platform === "win32";
+  const javaName = isWin ? "java.exe" : "java";
+  const cliBinName = isWin ? "signal-cli.bat" : "signal-cli";
+  let tarCmd;
+  if (isWin) {
+    const sys32 = join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32");
+    const realTar = join(sys32, "tar.exe");
+    if (!existsSync(realTar)) throw new Error(`tar.exe não encontrado em ${realTar}`);
+    copyFileSync(realTar, join(binDir, "tar.exe"));
+    tarCmd = join(binDir, "tar.exe");
+  } else {
+    const whichTar = spawnSync("which", ["tar"], { encoding: "utf8" });
+    const realTar = (whichTar.stdout ?? "").trim() || "/usr/bin/tar";
+    copyFileSync(realTar, join(binDir, "tar"));
+    chmodSync(join(binDir, "tar"), 0o755);
+    tarCmd = join(binDir, "tar");
+    // GNU tar chama gzip externo em -xzf; o PATH do servidor de teste só tem binDir.
+    const whichGzip = spawnSync("which", ["gzip"], { encoding: "utf8" });
+    const realGzip = (whichGzip.stdout ?? "").trim();
+    if (realGzip) {
+      copyFileSync(realGzip, join(binDir, "gzip"));
+      chmodSync(join(binDir, "gzip"), 0o755);
+    }
+  }
+
+  const cliBuild = join(root, "cli-build");
+  const cliRoot = join(cliBuild, "signal-cli-0.14.11");
+  mkdirSync(join(cliRoot, "bin"), { recursive: true });
+  mkdirSync(join(cliRoot, "lib"), { recursive: true });
+  writeFileSync(join(cliRoot, "bin", cliBinName), "fixture");
+  if (!isWin) chmodSync(join(cliRoot, "bin", cliBinName), 0o755);
+  writeFileSync(join(cliRoot, "lib", "signal-cli-0.14.11.jar"), "fixture");
+
+  const jreBuild = join(root, "jre-build");
+  const jreRoot = join(jreBuild, "jdk-25.0.5.1+2-jre");
+  mkdirSync(join(jreRoot, "bin"), { recursive: true });
+  writeFileSync(join(jreRoot, "bin", javaName), "fixture");
+  if (!isWin) chmodSync(join(jreRoot, "bin", javaName), 0o755);
+
+  const signalArchivePath = join(root, "signal-cli.tar.gz");
+  const jreArchivePath = join(root, "jre.tar.gz");
+  execFileSync(tarCmd, ["-czf", signalArchivePath, "-C", cliBuild, "signal-cli-0.14.11"], { stdio: "pipe" });
+  execFileSync(tarCmd, ["-czf", jreArchivePath, "-C", jreBuild, "jdk-25.0.5.1+2-jre"], { stdio: "pipe" });
+  const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+  const signalArchive = readFileSync(signalArchivePath);
+  const jreArchive = readFileSync(jreArchivePath);
+  // No Windows o JRE oficial é .zip (bsdtar extrai zip); testa esse caminho
+  // em vez do tar.gz que só existe para macOS/Linux.
+  let jreZipArchive = null;
+  if (isWin) {
+    const jreZipPath = join(root, "jre.zip");
+    execFileSync(tarCmd, ["-a", "-cf", jreZipPath, "-C", jreBuild, "jdk-25.0.5.1+2-jre"], { stdio: "pipe" });
+    jreZipArchive = readFileSync(jreZipPath);
+  }
+  const jreServed = jreZipArchive ?? jreArchive;
+  const jreRoute = jreZipArchive ? "/jre.zip" : "/jre.tar.gz";
+  const slowArchive = Buffer.concat([signalArchive, Buffer.alloc(1024 * 1024, 0)]);
+  const signalSha = sha256(signalArchive);
+  const jreSha = sha256(jreServed);
+  const platformKey = `${process.platform}-${process.arch}`;
+
+  const downloadLog = [];
+  const downloadServer = createServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    downloadLog.push(path);
+    if (path === "/slow-signal.tar.gz") {
+      res.writeHead(200, {
+        "Content-Type": "application/gzip",
+        "Content-Length": String(slowArchive.length),
+      });
+      let offset = 0;
+      let timer = null;
+      const stop = () => {
+        if (timer) clearInterval(timer);
+        timer = null;
+      };
+      const pump = () => {
+        if (res.destroyed) return stop();
+        if (offset >= slowArchive.length) {
+          stop();
+          res.end();
+          return;
+        }
+        const chunk = slowArchive.subarray(offset, offset + 32 * 1024);
+        offset += chunk.length;
+        res.write(chunk);
+      };
+      res.on("close", stop);
+      pump();
+      if (offset < slowArchive.length) timer = setInterval(pump, 150);
+      return;
+    }
+    const map = {
+      "/signal-cli.tar.gz": signalArchive,
+      "/jre.tar.gz": jreArchive,
+      ...(jreZipArchive ? { "/jre.zip": jreZipArchive } : {}),
+    };
+    const buf = map[path];
+    if (!buf) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/gzip", "Content-Length": String(buf.length) });
+    res.end(buf);
+  });
+  await new Promise((resolve) => downloadServer.listen(0, "127.0.0.1", resolve));
+  const downloadBase = `http://127.0.0.1:${downloadServer.address().port}`;
+
+  return {
+    root,
+    binDir,
+    signalArchive,
+    jreArchive,
+    jreServed,
+    jreRoute,
+    slowArchive,
+    signalSha,
+    jreSha,
+    downloadBase,
+    downloadServer,
+    downloadLog,
+    writeCatalog(name, { signal = {}, jre = {} } = {}) {
+      const file = join(root, `catalog-${name}.json`);
+      writeFileSync(file, JSON.stringify({
+        signalCli: {
+          url: `${downloadBase}/signal-cli.tar.gz`,
+          sha256: signalSha,
+          downloadBytes: signalArchive.length,
+          installBytes: 150_000,
+          ...signal,
+        },
+        jreArchives: {
+          [platformKey]: {
+            archive: jreZipArchive ? "zip" : "tar.gz",
+            url: `${downloadBase}${jreRoute}`,
+            sha256: jreSha,
+            downloadBytes: jreServed.length,
+            installBytes: 200_000,
+            ...jre,
+          },
+        },
+      }));
+      return file;
+    },
+    serverEnv(tag, toolsDir, catalogPath) {
+      const session = join(root, `session-${tag}`);
+      const data = join(root, `data-${tag}`);
+      mkdirSync(session, { recursive: true });
+      mkdirSync(data, { recursive: true });
+      return {
+        SIGNAL_CLI_BIN: "",
+        SIGNAL_SETUP_CATALOG: catalogPath,
+        STRAWBERRY_TOOLS_DIR: toolsDir,
+        STRAWBERRY_SESSION_DIR: session,
+        SIGNAL_SESSION_DIR: session,
+        SIGNAL_CLI_DATA_DIR: data,
+        JAVA_HOME: join(root, "no-java-home"),
+        PATH: binDir,
+      };
+    },
+  };
+}
 
 // Store pré-semeado: citações HISTÓRICAS guardadas pela bridge antiga com o
 // número cru como autor — ao servir, têm de aparecer resolvidas para nome.
@@ -906,6 +1109,135 @@ try {
   }, 15000);
   assert.match(loggedIn.detail, /signal-cli/);
   assert.ok(existsSync(logPath) && readFileSync(logPath, "utf8").includes("finishLink"), "finishLink foi chamado uma vez");
+  await stopServer();
+
+  // ===== Bridge v1.5: setup de dependências (signal-cli + Java 25) =====
+  const setup = await createSetupFixture();
+  setupRoot = setup.root;
+  setupDownloadServer = setup.downloadServer;
+  const isWin = process.platform === "win32";
+  const javaName = isWin ? "java.exe" : "java";
+  const cliBinName = isWin ? "signal-cli.bat" : "signal-cli";
+  const waitHealth = () =>
+    waitFor(async () => {
+      const r = await fetch(`${BASE}/health`);
+      return r.ok ? true : null;
+    });
+
+  // ---- A: em falta → cartão de permissão (sem downloads) → instalar → pronto ----
+  const toolsA = join(setup.root, "tools-a");
+  const catalogA = setup.writeCatalog("a");
+  startServer(setup.serverEnv("a", toolsA, catalogA));
+  await waitHealth();
+
+  const needed = await getJson("/auth/status");
+  assert.equal(needed.state, "error", `sem ferramentas o estado é error: ${JSON.stringify(needed)}`);
+  assert.equal(needed.setup?.status, "needed", `setup needed com artefactos: ${JSON.stringify(needed.setup)}`);
+  assert.equal(needed.setup.canInstall, true);
+  assert.deepEqual(needed.setup.artifacts.map((a) => a.id), ["signal-cli", "jre"]);
+  const cliArt = needed.setup.artifacts[0];
+  const jreArt = needed.setup.artifacts[1];
+  assert.equal(cliArt.destination, join(toolsA, "signal-cli-0.14.11"));
+  assert.equal(cliArt.license, "GPL-3.0");
+  assert.equal(cliArt.downloadBytes, setup.signalArchive.length);
+  assert.ok(cliArt.sourceUrl.startsWith(setup.downloadBase), `origem visível no cartão: ${cliArt.sourceUrl}`);
+  assert.equal(jreArt.destination, join(toolsA, "jre25-25.0.5.1+2"));
+  assert.equal(jreArt.license, "GPL-2.0+CE");
+  assert.equal(jreArt.downloadBytes, setup.jreServed.length);
+  assert.equal(setup.downloadLog.length, 0, "sondar /auth/status NÃO descarrega nada");
+  assert.equal((await getJson("/auth/qr")).qr, null, "com setup pendente não há QR");
+  assert.equal(setup.downloadLog.length, 0, "e /auth/qr também não descarrega nada");
+
+  const installStart = await postJson("/setup/install");
+  assert.equal(installStart.status, 200);
+  assert.ok(
+    ["downloading", "extracting"].includes(installStart.body?.status),
+    `install arranca download assíncrono: ${JSON.stringify(installStart.body)}`,
+  );
+  const installed = await waitFor(async () => {
+    const s = await getJson("/auth/status");
+    return s.setup == null ? s : null;
+  }, 20000);
+  assert.ok(!Object.hasOwn(installed, "setup"), "depois de instalar, /auth/status já não traz setup");
+  assert.ok(existsSync(join(toolsA, "signal-cli-0.14.11", "bin", cliBinName)), "signal-cli extraído no destino");
+  assert.ok(
+    existsSync(join(toolsA, "signal-cli-0.14.11", "lib", "signal-cli-0.14.11.jar")),
+    "lib do signal-cli extraída",
+  );
+  assert.ok(
+    existsSync(join(toolsA, "jre25-25.0.5.1+2", "bin", javaName)),
+    "JRE extraído (conteúdo do arquivo na raiz do destino)",
+  );
+  assert.ok(existsSync(join(setup.root, "session-a")), "sessão isolada usada");
+  assert.ok(!existsSync(join(toolsA, ".tmp")), ".tmp limpo depois de instalar");
+  assert.ok(
+    setup.downloadLog.includes("/signal-cli.tar.gz") && setup.downloadLog.includes(setup.jreRoute),
+    `ambos os arquivos foram descarregados: ${JSON.stringify(setup.downloadLog)}`,
+  );
+  const downloadsAfterInstall = setup.downloadLog.length;
+  const cancelIdle = await postJson("/setup/cancel");
+  assert.equal(cancelIdle.status, 200, "cancel sem instalação em curso é inofensivo");
+  await stopServer();
+
+  // Processo novo sobre a mesma pasta: deteta as ferramentas e não volta a pedir setup.
+  startServer(setup.serverEnv("a2", toolsA, catalogA));
+  await waitHealth();
+  const afterRestart = await getJson("/auth/status");
+  assert.ok(
+    !Object.hasOwn(afterRestart, "setup"),
+    `ferramentas instaladas são detetadas num processo novo: ${JSON.stringify(afterRestart)}`,
+  );
+  assert.equal(setup.downloadLog.length, downloadsAfterInstall, "deteção não descarrega nada");
+  await stopServer();
+
+  // ---- B: cancelar a meio do download limpa .tmp e volta a pedir permissão ----
+  const toolsB = join(setup.root, "tools-b");
+  const catalogB = setup.writeCatalog("b", {
+    signal: {
+      url: `${setup.downloadBase}/slow-signal.tar.gz`,
+      downloadBytes: setup.slowArchive.length,
+    },
+  });
+  startServer(setup.serverEnv("b", toolsB, catalogB));
+  await waitHealth();
+  assert.equal((await getJson("/auth/status")).setup?.status, "needed");
+  await postJson("/setup/install");
+  const downloading = await waitFor(async () => {
+    const s = await getJson("/auth/status");
+    return s.setup?.status === "downloading" && (s.setup.progress?.downloadedBytes ?? 0) > 0 ? s : null;
+  }, 10000);
+  assert.ok(downloading.setup.progress.percent > 0, `progresso percentual visível: ${JSON.stringify(downloading.setup.progress)}`);
+  const cancelMid = await postJson("/setup/cancel");
+  assert.equal(cancelMid.status, 200);
+  const afterCancel = await getJson("/auth/status");
+  assert.equal(
+    afterCancel.setup?.status,
+    "needed",
+    `depois de cancelar volta a needed (não fica erro): ${JSON.stringify(afterCancel.setup)}`,
+  );
+  assert.equal(afterCancel.setup.canInstall, true);
+  assert.ok(!existsSync(join(toolsB, ".tmp")), "cancelar remove .tmp");
+  assert.ok(!existsSync(join(toolsB, "signal-cli-0.14.11")), "cancelar não deixa instalação a meio");
+  await stopServer();
+
+  // ---- C: SHA-256 errado → erro honesto, nada extraído, .tmp limpo ----
+  const toolsC = join(setup.root, "tools-c");
+  const catalogC = setup.writeCatalog("c", { signal: { sha256: "0".repeat(64) } });
+  startServer(setup.serverEnv("c", toolsC, catalogC));
+  await waitHealth();
+  assert.equal((await getJson("/auth/status")).setup?.status, "needed");
+  await postJson("/setup/install");
+  const failed = await waitFor(async () => {
+    const s = await getJson("/auth/status");
+    return s.setup?.status === "error" ? s : null;
+  }, 15000);
+  assert.match(failed.setup.detail ?? "", /SHA-256/, `detalhe explica o checksum: ${failed.setup.detail}`);
+  assert.equal(failed.setup.canInstall, true, "pode tentar novamente");
+  assert.equal(failed.setup.artifacts.length, 2, "artefactos continuam listados para retry");
+  assert.ok(!existsSync(join(toolsC, "signal-cli-0.14.11")), "checksum errado não instala signal-cli");
+  assert.ok(!existsSync(join(toolsC, "jre25-25.0.5.1+2")), "checksum errado não instala JRE");
+  assert.ok(!existsSync(join(toolsC, ".tmp")), "checksum errado limpa .tmp");
+  await stopServer();
 
   console.log("signal bridge: OK (daemon falso; sem conta real)");
 } catch (err) {
@@ -913,4 +1245,15 @@ try {
   process.exitCode = 1;
 } finally {
   await stopServer();
+  if (setupDownloadServer) {
+    setupDownloadServer.closeAllConnections?.();
+    await new Promise((resolve) => setupDownloadServer.close(() => resolve()));
+  }
+  if (setupRoot) {
+    try {
+      rmSync(setupRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* pasta temporária do teste */
+    }
+  }
 }

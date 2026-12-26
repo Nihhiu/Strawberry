@@ -2,7 +2,7 @@
   "id": "com.strawberry.matrix",
   "name": "Matrix",
   "version": "1.0.0",
-  "description": "Connect your Matrix account to chat with your rooms and contacts. Just enter your server and sign-in details.",
+  "description": "Matrix chats extension. Set MATRIX_USER_ID and MATRIX_ACCESS_TOKEN (or MATRIX_PASSWORD) for your homeserver to chat in your rooms. Credentials stay on your computer.",
   "platform": { "name": "Matrix", "color": "#0DBD8B" },
   "transport": "sidecar",
   "entrypoint": "server.mjs",

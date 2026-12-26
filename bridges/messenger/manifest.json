@@ -2,7 +2,7 @@
   "id": "com.strawberry.messenger",
   "name": "Messenger (spike)",
   "version": "0.1.0",
-  "description": "A work in progress for Messenger. You can sign in, but chats and sending messages are not available yet.",
+  "description": "Messenger extension (work in progress). Copy the c_user and xs cookies from messenger.com (DevTools → Application → Cookies) and paste them into Strawberry — chats and sending aren't available yet.",
   "platform": {
     "name": "Messenger",
     "color": "#E1306C",

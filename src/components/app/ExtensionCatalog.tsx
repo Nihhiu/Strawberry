@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { fetchCatalog, type CatalogEntry } from "../../lib/extensions/catalog";
+import { extensionDescription } from "../../lib/extensions/description";
 import {
   validateManifest,
   type ExtensionManifest,
@@ -31,7 +32,7 @@ function isTauriRuntime(): boolean {
 }
 
 export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string) => void } = {}) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const installExtension = useAppStore((s) => s.installExtension);
   // Seletor tem de devolver referência estável: derivar com useMemo a partir
   // do array da store (um .map() no seletor devolve array novo a cada render
@@ -272,6 +273,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
             if (!manifest) return null;
             const installed = installedIds.includes(manifest.id);
             const busy = busyId === manifest.id;
+            const description = extensionDescription(manifest, language);
             return (
               <div key={manifest.id} className="flex items-start gap-2.5 rounded-[8px] px-2 py-2">
                 <span
@@ -294,8 +296,8 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                   </span>
                   <span className="block font-mono text-[9.5px] text-ink-muted">v{manifest.version}</span>
                   <span className="block truncate text-[11px] text-ink-muted">{manifest.name}</span>
-                  {manifest.description && (
-                    <span className="block text-[10.5px] leading-snug text-ink-muted">{manifest.description}</span>
+                  {description && (
+                    <span className="block text-[10.5px] leading-snug text-ink-muted">{description}</span>
                   )}
                   <span className="mt-0.5 block font-mono text-[10px] leading-snug text-ink-muted">
                     {manifest.permissions.length ? manifest.permissions.join(" · ") : t("catalog.noPermissions")}

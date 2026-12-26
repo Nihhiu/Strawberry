@@ -5,9 +5,11 @@ import tailwindcss from "@tailwindcss/vite";
 import process from "node:process";
 
 const host = process.env.TAURI_DEV_HOST;
+const appVersion = process.env.npm_package_version ?? "0.1.0";
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  define: { __APP_VERSION__: JSON.stringify(appVersion) },
   plugins: [react(), tailwindcss()],
 
   // hunspell-wasm loads its glue + `.wasm` asset at runtime via `locateFile`;

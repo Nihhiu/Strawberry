@@ -2,7 +2,7 @@
   "id": "com.strawberry.signal",
   "name": "Signal",
   "version": "0.1.0",
-  "description": "Connect your Signal account by scanning a QR code in the app. Experimental — needs a small local Signal helper installed on your computer.",
+  "description": "Signal chats extension. In Signal, go to Associated Devices (Linked Devices) and scan the QR code shown in Strawberry. Needs signal-cli 0.14+ and Java 25 on your computer — Strawberry can download both into ~/.strawberry-tools after asking for permission.",
   "platform": {
     "name": "Signal",
     "color": "#3A76F0",
@@ -29,7 +29,10 @@
     "fields": []
   },
   "permissions": [
-    "network:127.0.0.1"
+    "network:127.0.0.1",
+    "network:github.com",
+    "network:objects.githubusercontent.com",
+    "network:release-assets.githubusercontent.com"
   ],
   "sessionDirHint": "pasta de dados do signal-cli (~/.local/share/signal-cli)",
   "limits": {

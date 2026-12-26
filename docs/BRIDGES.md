@@ -161,13 +161,17 @@ agendados da app; a sessão local apaga-se na pasta indicada no cartão.
   `node bridges/whatsapp/test.mjs` (normalização + boot offline; **login real
   por QR ainda não foi testado** — precisa do teu telemóvel).
 - **Signal** (`bridges/signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
-  experimental. A app arranca a bridge ao ligar; sem conta, `/auth/qr` faz
-  `startLink` uma vez (o URI fica em cache) e `finishLink` bloqueia até
-  aprovares no telemóvel. Estado `logged_in` só após RPC real. Sem editar
-  (a rede não suporta). **Imagens enviam/recebem** (capability `media`): envio
-  como data URIs ao signal-cli, receção com bytes servidos em `GET /media/:id`
-  (cache em `session/media/`); vídeo/outros ficheiros ainda só metadados.
-  Teste com RPC falso:
+  experimental. A app arranca a bridge ao ligar. Se faltar signal-cli 0.14.11
+  ou Temurin JRE 25, `/auth/status` traz um bloco `setup` e o cartão da app
+  pede autorização antes de descarregar (SHA-256 fixo, staging + rename) para
+  `~/.strawberry-tools` em Windows x64, macOS x64/arm64 ou Linux x64/arm64;
+  sem instalação automática (ou com `SIGNAL_CLI_BIN`/`JAVA_HOME`) continua a
+  aceitar as ferramentas manuais. Sem conta, `/auth/qr` faz `startLink` uma vez
+  (o URI fica em cache) e `finishLink` bloqueia até aprovares no telemóvel.
+  Estado `logged_in` só após RPC real. **Imagens enviam/recebem** (capability
+  `media`): envio como data URIs ao signal-cli, receção com bytes servidos em
+  `GET /media/:id` (cache em `session/media/`); vídeo/outros ficheiros ainda
+  só metadados. Teste com RPC falso e setup local:
   `node bridges/signal/test.mjs`. Instalação e limites: `bridges/signal/README.md`.
 - **Instagram** (`bridges/instagram`, 8793, cookie de sessão): API web
   não-oficial; hoje só `sendText` de verdade, resto 501. Cookies de sessão

@@ -243,7 +243,7 @@ export const WHATSAPP_MANIFEST: ExtensionManifest = {
   name: "WhatsApp",
   version: "0.1.0",
   description:
-    "Chat with your personal WhatsApp account by scanning a QR code in the app. Experimental — unofficial automation may put your account at risk.",
+    "WhatsApp chats extension. In WhatsApp, go to Settings → Linked Devices and scan the QR code shown in Strawberry. Experimental — unofficial automation may put your account at risk.",
   kind: "provider",
   platform: { name: "WhatsApp", color: "#25D366", icon: "icon.svg" },
   transport: "sidecar",
@@ -262,7 +262,7 @@ export const SIGNAL_MANIFEST: ExtensionManifest = {
   name: "Signal",
   version: "0.1.0",
   description:
-    "Connect your Signal account by scanning a QR code in the app. Experimental — needs a small local Signal helper installed on your computer.",
+    "Signal chats extension. In Signal, go to Associated Devices (Linked Devices) and scan the QR code shown in Strawberry. Needs signal-cli 0.14+ and Java 25 on your computer.",
   kind: "provider",
   platform: { name: "Signal", color: "#3A76F0", icon: "icon.svg" },
   transport: "sidecar",
@@ -283,7 +283,7 @@ export const INSTAGRAM_MANIFEST: ExtensionManifest = {
   name: "Instagram",
   version: "0.1.0",
   description:
-    "Connect your Instagram DMs by signing in from the app. Unofficial and experimental — it may break when Instagram changes, and could put your account at risk.",
+    "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   kind: "provider",
   platform: { name: "Instagram", color: "#E1306C", icon: "icon.svg" },
   transport: "sidecar",
@@ -302,7 +302,7 @@ export const MESSENGER_MANIFEST: ExtensionManifest = {
   name: "Messenger",
   version: "0.1.0",
   description:
-    "A work in progress for Messenger. You can sign in, but chats and sending messages are not available yet.",
+    "Messenger extension (work in progress). Copy the c_user and xs cookies from messenger.com (DevTools → Application → Cookies) and paste them into Strawberry — chats and sending aren't available yet.",
   kind: "provider",
   platform: { name: "Messenger", color: "#0084FF", icon: "icon.svg" },
   transport: "sidecar",

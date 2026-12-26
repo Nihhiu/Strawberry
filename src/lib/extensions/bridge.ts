@@ -7,6 +7,7 @@ import type {
   ProviderEvent,
   SearchResult,
   SendInput,
+  SetupInfo,
 } from "../providers/types";
 
 /** Nome de evento Tauri para eventos de uma bridge. O Tauri só aceita
@@ -61,6 +62,10 @@ function forWire(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
  *   GET  /auth/qr     → { qr: string }        (data URL de imagem ou texto URI)
  *   POST /auth/cookie { value }               (importa cookie de sessão, só localhost)
  *   POST /auth/logout                         (termina sessão remota + local)
+ *
+ * Bridge v1.5 (setup de dependências, opcional; ver `setup` em /auth/status):
+ *   POST /setup/install → SetupInfo | null (inicia download; 501 sem handler)
+ *   POST /setup/cancel  → { ok: true }     (aborta download em curso)
  *
  * As conversas/mensagens devolvidas já vêm no formato normalizado de
  * `providers/types.ts`, com providerId = id da extensão.
@@ -347,6 +352,26 @@ export class BridgeAdapter implements ProviderAdapter {
   async logout(): Promise<void> {
     if (this.stdio) return this.rpc("authLogout", {});
     await this.post("/auth/logout", {});
+  }
+
+  /**
+   * Bridge v1.5: inicia a instalação das dependências (só deve ser chamado
+   * depois de o utilizador ter visto e aceitado o que vai ser descarregado).
+   * Devolve o estado corrente; `null` se já não faltar nada.
+   */
+  async runSetup(): Promise<SetupInfo | null> {
+    return this.stdio
+      ? this.rpc<SetupInfo | null>("setupInstall", {})
+      : this.post<SetupInfo | null>("/setup/install", {});
+  }
+
+  /** Bridge v1.5: cancela uma instalação em curso e limpa temporários. */
+  async cancelSetup(): Promise<void> {
+    if (this.stdio) {
+      await this.rpc("setupCancel", {});
+      return;
+    }
+    await this.post("/setup/cancel", {});
   }
 
   subscribe(

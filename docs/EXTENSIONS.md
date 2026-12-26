@@ -117,8 +117,8 @@ handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
 
 Métodos: `health`, `capabilities`, `conversations`, `messages`, `search`, `send`,
 `edit`, `react`, `delete`, `read`, `hide`, `getMedia` (devolve `{contentType,
-dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout` — mesma
-semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
+dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout`,
+`setupInstall`, `setupCancel` — mesma semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
 supervisiona estes processos e faz a ponte (`bridge_rpc` + eventos Tauri
 `bridge-event-<id sanitizado>` — caracteres fora de `[A-Za-z0-9_\-/:]`,
 como os pontos de `com.strawberry.*`, viram `_` porque o Tauri rejeita esses
@@ -223,6 +223,49 @@ POST /auth/logout               → termina a sessão e apaga a sessão local
 
 Sem sessão ligada, `/conversations` devolve `[]` — estado, não erro. Evento SSE
 `{ "type": "login.updated", "state": ..., "detail?" }` avisa a app das transições.
+
+Bridge v1.5 — setup de dependências (opcional, aditivo): uma bridge pode
+precisar de ferramentas que não vêm dentro da extensão (ex.: Signal precisa de
+`signal-cli` e Java 25). Em vez de falhar só com um erro, `/auth/status` (e o
+método stdio `authStatus`) pode trazer um bloco `setup` **enquanto faltar
+algo**; ausente = requisitos satisfeitos.
+
+```jsonc
+// GET /auth/status → { state: "error", detail?, setup?: SetupInfo }
+{
+  "status": "needed",            // "needed" | "downloading" | "extracting" | "error"
+  "detail": "…",                 // motivo legível (erro/bloqueio)
+  "canInstall": true,            // false = não há instalação automática (manual)
+  "artifacts": [{
+    "id": "jre", "name": "Eclipse Temurin JRE", "version": "25.0.5.1+2",
+    "sourceUrl": "https://github.com/…", "downloadBytes": 61751939,
+    "installBytes": 188142724, "license": "GPL-2.0+CE", "licenseUrl": "https://…",
+    "destination": "C:\\Users\\…\\.strawberry-tools\\jre25-25.0.5.1+2"
+  }],
+  "progress": { "artifactId": "jre", "phase": "downloading", // ou "extracting"
+                "downloadedBytes": 10485760, "totalBytes": 61751939, "percent": 17 }
+}
+```
+
+```
+POST /setup/install   (stdio setupInstall) → SetupInfo | null   inicia download assíncrono
+POST /setup/cancel    (stdio setupCancel)  → { ok: true }        aborta e limpa temporários
+```
+
+Regras do contrato: a bridge **não descarrega nada** só por sondar
+`/auth/status` — `install` só é chamado pela app **depois de o utilizador ver e
+aceitar** a lista de artefactos (nome, versão, tamanho, origem, destino,
+licença). O download é verificado contra um SHA-256 fixo no código antes de
+extrair; extração para staging + rename atómico; destino fora do PATH e sem
+privilégios de administrador; `cancel` limpa `.tmp` e o próximo status volta a
+`needed`. Bridges sem `handlers.setup` respondem **501** em `/setup/*` e
+`setupInstall`/`setupCancel`. A app mostra o cartão de consentimento/progresso
+em `AccountSetup`, sondando `/auth/status` a cada 3 s; quando `setup` desaparece,
+retoma o login normal (ex.: QR). `manifest.permissions` continua informativo
+(`network:<host>` documenta os hosts que o setup pode contactar, além do
+endpoint local). Implementação de referência: `bridges/signal/setup.mjs`
+(versões e SHA-256 fixos; `win32-x64`, `darwin-x64`, `darwin-arm64`,
+`linux-x64`, `linux-arm64`).
 
 ### Media (`media` capability) — imagens e anexos
 

@@ -1,17 +1,11 @@
 import { useMemo } from "react";
 import { Check } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { extensionDescription } from "../../lib/extensions/description";
 import { BUILTIN_MANIFESTS } from "../../lib/extensions/manifest";
-import { useI18n, type TranslationKey } from "../../lib/i18n";
+import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
-
-const DESCRIPTION_KEYS: Record<string, TranslationKey> = {
-  "com.strawberry.whatsapp": "onboarding.ext.whatsappDesc",
-  "com.strawberry.signal": "onboarding.ext.signalDesc",
-  "com.strawberry.instagram": "onboarding.ext.instagramDesc",
-  "com.strawberry.messenger": "onboarding.ext.messengerDesc",
-};
 
 /**
  * Passo das extensões: escolher que extensões base instalar. As que já estão
@@ -25,7 +19,7 @@ export function ExtensionsStep({
   selectedIds: ReadonlySet<string>;
   onToggle: (id: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const extensions = useAppStore((s) => s.extensions);
   const installedIds = useMemo(() => new Set(extensions.map((e) => e.manifest.id)), [extensions]);
 
@@ -38,10 +32,7 @@ export function ExtensionsStep({
       {BUILTIN_MANIFESTS.map((manifest) => {
         const installed = installedIds.has(manifest.id);
         const selected = installed || selectedIds.has(manifest.id);
-        const descriptionKey = DESCRIPTION_KEYS[manifest.id];
-        const description = descriptionKey
-          ? t(descriptionKey)
-          : (manifest.description ?? "");
+        const description = extensionDescription(manifest, language);
 
         return (
           <button
@@ -52,7 +43,7 @@ export function ExtensionsStep({
             disabled={installed}
             onClick={() => onToggle(manifest.id)}
             className={cn(
-              "focus-aura flex items-start gap-3 rounded-[16px] border p-3.5 text-left transition-[background-color,border-color] duration-150",
+              "focus-aura flex items-center gap-3 rounded-[16px] border p-3.5 text-left transition-[background-color,border-color] duration-150",
               selected
                 ? "border-berry/45 bg-berry/[0.05]"
                 : "border-line bg-panel hover:border-line-soft hover:bg-inset/50",

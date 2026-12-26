@@ -4,7 +4,7 @@ import {
   AtSign,
   Bell,
   Check,
-  ChevronDown,
+  Info,
   Plus,
   Puzzle,
   RotateCcw,
@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
+import { extensionDescription } from "../../lib/extensions/description";
 import {
   BUILTIN_MANIFESTS,
   DEFAULT_EXTENSION_ENDPOINT,
@@ -34,8 +35,10 @@ import {
   testNotification,
   useNotificationsStore,
 } from "../../lib/notifications";
+import { AboutTab } from "../preferences/AboutTab";
 import { AccountsTab } from "./AccountsTab";
 import { AddExtensionDialog } from "./AddExtensionDialog";
+import { AccordionCard } from "../ui/AccordionCard";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { GlassPicker } from "../preferences/GlassPicker";
 import { ImageCompressionSettings } from "../preferences/ImageCompressionSettings";
@@ -53,7 +56,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
 import { useSpellcheckStore } from "../../lib/spellcheck/store";
 import { SpellcheckedTextarea } from "../spellcheck/SpellcheckedTextarea";
 
-const TAB_ORDER = ["profile", "appearance", "notifications", "accounts", "extensions", "features"] as const;
+const TAB_ORDER = [
+  "profile",
+  "appearance",
+  "notifications",
+  "accounts",
+  "extensions",
+  "features",
+  "about",
+] as const;
 
 type SearchEntry = {
   id: string;
@@ -169,43 +180,39 @@ function ExtensionRow({
   ext: InstalledExtension;
   onRequestRemove: (ext: InstalledExtension, trigger: HTMLElement) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const accountCount = useAppStore(
     (s) => s.accounts.filter((a) => a.extensionId === ext.manifest.id).length,
   );
   const [expanded, setExpanded] = useState(false);
+  const description = extensionDescription(ext.manifest, language);
 
   return (
-    <article
-      data-setting-id={`setting-ext-${ext.manifest.id}`}
-      className="scroll-mt-4 overflow-hidden rounded-[14px] border border-line-soft bg-panel shadow-card transition-colors"
-    >
-      <div className="flex min-h-14 items-center gap-2.5 px-3">
-        <ExtensionIcon manifest={ext.manifest} size={32} rounded="soft" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[12.5px] font-semibold text-ink">
-            {ext.manifest.platform.name}
-          </p>
-          <p className="font-mono text-[10px] text-ink-muted">v{ext.manifest.version}</p>
-        </div>
-        {accountCount > 0 && (
+    <AccordionCard
+      settingId={`setting-ext-${ext.manifest.id}`}
+      open={expanded}
+      onOpenChange={setExpanded}
+      toggleAriaLabel={t("settings.detailsAria", { name: ext.manifest.platform.name })}
+      toggleTitle={t("settings.details")}
+      header={
+        <>
+          <ExtensionIcon manifest={ext.manifest} size={32} rounded="soft" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[12.5px] font-semibold text-ink">
+              {ext.manifest.platform.name}
+            </p>
+            <p className="font-mono text-[10px] text-ink-muted">v{ext.manifest.version}</p>
+          </div>
+        </>
+      }
+      actions={
+        accountCount > 0 ? (
           <span className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-muted">
             {accountCount}
           </span>
-        )}
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={t("settings.detailsAria", { name: ext.manifest.platform.name })}
-          title={t("settings.details")}
-          className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <ChevronDown
-            className={cn("size-4 transition-transform duration-150", expanded && "rotate-180")}
-            aria-hidden
-          />
-        </button>
+        ) : null
+      }
+      trailing={
         <button
           type="button"
           aria-label={t("ext.removeAria", { name: ext.manifest.platform.name })}
@@ -215,23 +222,20 @@ function ExtensionRow({
         >
           <Trash2 className="size-4" aria-hidden />
         </button>
-      </div>
-
-      {expanded && (
-        <div className="space-y-2 border-t border-line-soft px-3 py-3">
-          {ext.manifest.description && (
-            <p className="text-[11.5px] leading-relaxed text-ink-secondary">
-              {ext.manifest.description}
-            </p>
-          )}
-          {ext.manifest.permissions.length > 0 && (
-            <p className="text-[10.5px] leading-relaxed text-warning">
-              {t("settings.permissions", { list: ext.manifest.permissions.join(" · ") })}
-            </p>
-          )}
-        </div>
+      }
+      bodyClassName="space-y-2"
+    >
+      {description && (
+        <p className="text-[11.5px] leading-relaxed text-ink-secondary">
+          {description}
+        </p>
       )}
-    </article>
+      {ext.manifest.permissions.length > 0 && (
+        <p className="text-[10.5px] leading-relaxed text-warning">
+          {t("settings.permissions", { list: ext.manifest.permissions.join(" · ") })}
+        </p>
+      )}
+    </AccordionCard>
   );
 }
 
@@ -522,11 +526,12 @@ function FeaturesTab() {
 }
 
 /**
- * Settings dialog (Radix Dialog): Perfil + Aparência + Contas + Extensões
- * + Funcionalidades, com pesquisa local. O separador por defeito é `profile`.
+ * Settings dialog (Radix Dialog): Perfil + Aparência + Notificações + Contas
+ * + Extensões + Funcionalidades + Sobre, com pesquisa local. O separador por
+ * defeito é `profile`.
  */
 export function SettingsDialog() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const open = useAppStore((s) => s.extensionsOpen);
   const setOpen = useAppStore((s) => s.setExtensionsOpen);
   const extensions = useAppStore((s) => s.extensions);
@@ -557,6 +562,7 @@ export function SettingsDialog() {
       { value: "accounts", label: t("settings.tabAccounts"), icon: AtSign },
       { value: "extensions", label: t("settings.tabExtensions"), icon: Puzzle },
       { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
+      { value: "about", label: t("settings.tabAbout"), icon: Info },
     ],
     [t],
   );
@@ -674,7 +680,7 @@ export function SettingsDialog() {
         id: `ext-${ext.manifest.id}`,
         tab: "extensions" as const,
         title: ext.manifest.name,
-        keywords: `${ext.manifest.name} ${ext.manifest.platform.name} ${ext.manifest.version} ${ext.manifest.description ?? ""} ${ext.manifest.capabilities.join(" ")} extensao extension`,
+        keywords: `${ext.manifest.name} ${ext.manifest.platform.name} ${ext.manifest.version} ${extensionDescription(ext.manifest, language)} ${ext.manifest.description ?? ""} ${ext.manifest.capabilities.join(" ")} extensao extension`,
         targetId: `setting-ext-${ext.manifest.id}`,
       })),
       {
@@ -765,8 +771,36 @@ export function SettingsDialog() {
           "qualidade quality preset compressor poupar espaco save space equilibrada balanced nitida sharper imagens images fotos photos",
         targetId: "setting-images-quality",
       },
+      {
+        id: "about",
+        tab: "about",
+        title: t("settings.tabAbout"),
+        keywords: "sobre about versao version strawberry licenca license gpl",
+        targetId: "setting-about-version",
+      },
+      {
+        id: "about-project",
+        tab: "about",
+        title: t("settings.aboutGithub"),
+        keywords: "github repositorio repository codigo open source issues problema problema reportar licenca license gpl",
+        targetId: "setting-about-project",
+      },
+      {
+        id: "about-updates",
+        tab: "about",
+        title: t("settings.aboutUpdates"),
+        keywords: "atualizacoes updates releases lancamentos versao version verificar check",
+        targetId: "setting-about-updates",
+      },
+      {
+        id: "about-support",
+        tab: "about",
+        title: t("settings.aboutSupport"),
+        keywords: "apoiar support linktree projetos projects doar donate",
+        targetId: "setting-about-support",
+      },
     ];
-  }, [availableBuiltins, extensions, t]);
+  }, [availableBuiltins, extensions, language, t]);
 
   const searchResults = useMemo(() => {
     const terms = normalize(query).split(/\s+/).filter(Boolean);
@@ -779,6 +813,7 @@ export function SettingsDialog() {
       accounts: "contas accounts",
       extensions: "extensoes extensions",
       features: "funcionalidades features",
+      about: "sobre about versao version github licenca license apoio support atualizacoes updates",
     };
     return TAB_ORDER.map((tabId) => ({
       tab: tabId,
@@ -1136,6 +1171,11 @@ export function SettingsDialog() {
                       {/* ------------------------------ Features ----------------------------- */}
                       <TabsContent value="features" className="min-w-0 p-4 outline-none sm:p-5">
                         <FeaturesTab />
+                      </TabsContent>
+
+                      {/* ------------------------------- About -------------------------------- */}
+                      <TabsContent value="about" className="min-w-0 p-4 outline-none sm:p-5">
+                        <AboutTab />
                       </TabsContent>
                     </>
                   )}

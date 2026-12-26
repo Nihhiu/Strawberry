@@ -84,6 +84,13 @@ export class BridgeError extends Error {
  *    · logout() → void
  *  Sem handlers.auth, as rotas /auth/* devolvem 404 (a app trata como
  *  "bridge sem fluxo de login").
+ *  - setup (opcional, Bridge v1.5): { install(params?), cancel() }
+ *    · install() → SetupInfo | null (arranca a instalação assíncrona de
+ *      dependências e devolve o estado corrente; null = já não falta nada)
+ *    · cancel() → void (aborta a instalação em curso e limpa temporários)
+ *    O estado corrente é publicado em auth.status() como campo `setup` (só
+ *    presente enquanto houver algo para instalar/erro). Sem handlers.setup,
+ *    POST /setup/* e os métodos stdio setupInstall/setupCancel dão 501.
  */
 export function createBridgeServer({ port, capabilities, handlers, onListen, transport, token }) {
   const sseClients = new Set();
@@ -181,6 +188,13 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
       case "authLogout":
         if (!handlers.auth) throw new BridgeError("not found: auth", 404);
         await handlers.auth.logout();
+        return { ok: true };
+      case "setupInstall":
+        if (!handlers.setup) throw new BridgeError("setup não suportado nesta bridge", 501);
+        return handlers.setup.install(params);
+      case "setupCancel":
+        if (!handlers.setup) throw new BridgeError("setup não suportado nesta bridge", 501);
+        await handlers.setup.cancel();
         return { ok: true };
       default:
         throw new BridgeError(`método desconhecido: ${method}`, 404);
@@ -332,6 +346,21 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
           await handlers.auth.logout();
           return sendJson(res, 200, { ok: true });
         }
+      }
+
+      // Bridge v1.5 (opcional) — setup de dependências da extensão. A app só
+      // chama /setup/install depois de mostrar ao utilizador o que vai ser
+      // descarregado e onde. Sem handler → 501.
+      if (path === "/setup/install" && req.method === "POST") {
+        if (!handlers.setup)
+          return sendJson(res, 501, { error: "setup não suportado nesta bridge" });
+        return sendJson(res, 200, await handlers.setup.install(await readJson(req)));
+      }
+      if (path === "/setup/cancel" && req.method === "POST") {
+        if (!handlers.setup)
+          return sendJson(res, 501, { error: "setup não suportado nesta bridge" });
+        await handlers.setup.cancel();
+        return sendJson(res, 200, { ok: true });
       }
 
       return sendJson(res, 404, { error: `not found: ${req.method} ${path}` });

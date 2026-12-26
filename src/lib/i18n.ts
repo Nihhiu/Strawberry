@@ -31,13 +31,13 @@ const pt = {
   "onboarding.accountsEmptyDesc":
     "Podes instalar extensões e ligar contas mais tarde nas definições.",
   "onboarding.ext.whatsappDesc":
-    "As tuas conversas pessoais do WhatsApp, ligadas por código QR. Experimental — a automação não oficial pode pôr a tua conta em risco.",
+    "Extensão de conversas do WhatsApp. No WhatsApp, abre Definições → Dispositivos ligados e lê o código QR mostrado no Strawberry. Experimental — a automação não oficial pode pôr a tua conta em risco.",
   "onboarding.ext.signalDesc":
-    "As tuas conversas do Signal, ligadas por código QR. Precisa de um pequeno auxiliar local instalado no computador.",
+    "Extensão de conversas do Signal. No Signal, abre Dispositivos associados (Dispositivos ligados) e lê o código QR mostrado no Strawberry. Precisa de signal-cli 0.14+ e Java 25 no computador.",
   "onboarding.ext.instagramDesc":
-    "As tuas mensagens diretas do Instagram ao iniciar sessão. Não oficial — pode falhar quando o Instagram mudar e pôr a tua conta em risco.",
+    "Extensão de mensagens diretas do Instagram. Copia o cookie sessionid de instagram.com (DevTools → Application → Cookies) e cola-o no Strawberry. Não oficial — pode falhar quando o Instagram mudar e pôr a tua conta em risco.",
   "onboarding.ext.messengerDesc":
-    "Em desenvolvimento: já podes iniciar sessão, mas as conversas e o envio ainda não estão disponíveis.",
+    "Extensão do Messenger em desenvolvimento. Copia os cookies c_user e xs de messenger.com (DevTools → Application → Cookies) e cola-os no Strawberry — as conversas e o envio ainda não estão disponíveis.",
 
   "prefs.nameLabel": "O teu nome",
   "prefs.nameHelper": "Visível no cartão de perfil e nas mensagens que enviares.",
@@ -79,7 +79,7 @@ const pt = {
   "prefs.sidebarSelected": "Layout Strawberry selecionado",
 
   "settings.title": "Definições",
-  "settings.description": "Perfil, aparência, contas, extensões e funcionalidades",
+  "settings.description": "Perfil, aparência, contas, extensões, funcionalidades e sobre o Strawberry",
   "settings.close": "Fechar definições",
   "settings.tabProfile": "Perfil",
   "settings.tabAppearance": "Aparência",
@@ -87,6 +87,7 @@ const pt = {
   "settings.tabExtensions": "Extensões",
   "settings.tabFeatures": "Funcionalidades",
   "settings.tabNotifications": "Notificações",
+  "settings.tabAbout": "Sobre",
   "settings.notifMaster": "Notificações para mensagens",
   "settings.notifMasterDesc": "Avisa quando chega uma mensagem nova (exceto na conversa aberta com a janela focada).",
   "settings.notifOs": "Notificações do sistema",
@@ -119,6 +120,20 @@ const pt = {
   "settings.permissions": "Permissões: {list}",
   "settings.revisit": "Rever boas-vindas",
   "settings.revisitNote": "Volta a abrir o fluxo de primeiro arranque para o rever ou testar.",
+  "settings.aboutProject": "Projeto",
+  "settings.aboutProjectDesc":
+    "Um projeto de código aberto, feito com carinho para juntar as tuas mensagens num só lugar sem ruído.",
+  "settings.aboutGithub": "Repositório no GitHub",
+  "settings.aboutIssues": "Reportar um problema",
+  "settings.aboutLicense": "Licença GPL v3",
+  "settings.aboutUpdates": "Atualizações",
+  "settings.aboutUpdatesDesc":
+    "Ainda não há lançamentos públicos. Podes acompanhar as novidades na página de releases do GitHub.",
+  "settings.aboutReleases": "Ver lançamentos",
+  "settings.aboutSupport": "Apoiar o projeto",
+  "settings.aboutSupportDesc":
+    "Se gostas do Strawberry e queres apoiar o projeto, passa pelos outros projetos que estão no Linktree.",
+  "settings.aboutLinktree": "Abrir Linktree",
   "settings.accentLabel": "Acento",
   "settings.accentTitle": "Strawberry Aurora",
   "settings.resetAppearance": "Repor aparência",
@@ -187,7 +202,7 @@ const pt = {
   "ext.accountOf": "Conta {platform}",
   "ext.qrWaiting": "QR ainda não disponível — liga a bridge e aguarda alguns segundos.",
   "ext.qrHelp":
-    "No telemóvel, abre a app da plataforma e lê este código em “dispositivos ligados” / “ligar dispositivo”.",
+    "No telemóvel, abre o WhatsApp ou o Signal e lê este código em «Definições → Dispositivos ligados» (no Signal, «Dispositivos associados»).",
   "ext.qrAlt": "Código QR de login",
   "ext.importCookie": "Importar cookie",
   "ext.cookieToast": "Cookie importado",
@@ -204,6 +219,24 @@ const pt = {
   "ext.disconnect": "Desligar",
   "ext.connected": "Ligada",
   "ext.disconnected": "Desligada",
+  "ext.setupTitle": "Instalar dependências do {platform}",
+  "ext.setupBadgeNeeded": "Falta instalar",
+  "ext.setupBadgeRunning": "A instalar…",
+  "ext.setupBadgeError": "Instalação falhou",
+  "ext.setupIntro":
+    "{name} precisa de ferramentas que ainda não estão neste computador. A Strawberry só descarrega depois de confirmares:",
+  "ext.setupArtifactsLabel": "O que vai ser instalado",
+  "ext.setupSize": "Descarregar {download} · {disk} em disco",
+  "ext.setupDestination": "Instala em {path}",
+  "ext.setupLicense": "Licença {license}",
+  "ext.setupNote":
+    "Fica tudo em ~/.strawberry-tools, fora do PATH e sem pedir administrador. Podes apagar essa pasta mais tarde para remover.",
+  "ext.setupDownloading": "A descarregar {name}…",
+  "ext.setupExtracting": "A extrair {name}…",
+  "ext.setupInstall": "Instalar e continuar",
+  "ext.setupInstalling": "A iniciar…",
+  "ext.setupRetry": "Tentar novamente",
+  "ext.setupCancel": "Cancelar",
   "boot.title": "A ligar as suas extensões…",
   "boot.subtitle": "A arrancar as bridges e a sincronizar as mensagens mais recentes.",
   "boot.enterAnyway": "Entrar mesmo assim",
@@ -637,13 +670,13 @@ const en: Dictionary = {
   "onboarding.accountsEmptyTitle": "No extensions selected",
   "onboarding.accountsEmptyDesc": "You can add extensions and connect accounts later in Settings.",
   "onboarding.ext.whatsappDesc":
-    "Your personal WhatsApp chats, connected by QR code. Experimental — unofficial automation may put your account at risk.",
+    "WhatsApp chats extension. In WhatsApp, go to Settings → Linked Devices and scan the QR code shown in Strawberry. Experimental — unofficial automation may put your account at risk.",
   "onboarding.ext.signalDesc":
-    "Your Signal chats, connected by QR code. Needs a small local helper installed on your computer.",
+    "Signal chats extension. In Signal, go to Associated Devices (Linked Devices) and scan the QR code shown in Strawberry. Needs signal-cli 0.14+ and Java 25 on your computer.",
   "onboarding.ext.instagramDesc":
-    "Instagram DMs by signing in. Unofficial — may break when Instagram changes and could put your account at risk.",
+    "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   "onboarding.ext.messengerDesc":
-    "Still a work in progress: you can sign in, but chats and sending aren't available yet.",
+    "Messenger extension (work in progress). Copy the c_user and xs cookies from messenger.com (DevTools → Application → Cookies) and paste them into Strawberry — chats and sending aren't available yet.",
 
   "prefs.nameLabel": "Your name",
   "prefs.nameHelper": "Shown on your profile card and the messages you send.",
@@ -685,7 +718,7 @@ const en: Dictionary = {
   "prefs.sidebarSelected": "Strawberry layout selected",
 
   "settings.title": "Settings",
-  "settings.description": "Profile, appearance, accounts, extensions and features",
+  "settings.description": "Profile, appearance, accounts, extensions, features and about Strawberry",
   "settings.close": "Close settings",
   "settings.tabProfile": "Profile",
   "settings.tabAppearance": "Appearance",
@@ -693,6 +726,7 @@ const en: Dictionary = {
   "settings.tabExtensions": "Extensions",
   "settings.tabFeatures": "Features",
   "settings.tabNotifications": "Notifications",
+  "settings.tabAbout": "About",
   "settings.notifMaster": "Message notifications",
   "settings.notifMasterDesc": "Alert when a new message arrives (except in the open conversation with the window focused).",
   "settings.notifOs": "System notifications",
@@ -725,6 +759,20 @@ const en: Dictionary = {
   "settings.permissions": "Permissions: {list}",
   "settings.revisit": "Replay welcome",
   "settings.revisitNote": "Reopen the first-run flow to review or test it.",
+  "settings.aboutProject": "Project",
+  "settings.aboutProjectDesc":
+    "An open-source project, made with care to bring your messages together in one quiet place.",
+  "settings.aboutGithub": "GitHub repository",
+  "settings.aboutIssues": "Report a problem",
+  "settings.aboutLicense": "GPL v3 license",
+  "settings.aboutUpdates": "Updates",
+  "settings.aboutUpdatesDesc":
+    "There are no public releases yet. You can follow new versions on the GitHub releases page.",
+  "settings.aboutReleases": "View releases",
+  "settings.aboutSupport": "Support the project",
+  "settings.aboutSupportDesc":
+    "If you like Strawberry and want to support the project, check out the other projects on the Linktree.",
+  "settings.aboutLinktree": "Open Linktree",
   "settings.accentLabel": "Accent",
   "settings.accentTitle": "Strawberry Aurora",
   "settings.resetAppearance": "Reset appearance",
@@ -793,7 +841,7 @@ const en: Dictionary = {
   "ext.accountOf": "{platform} account",
   "ext.qrWaiting": "QR not available yet — connect the bridge and wait a few seconds.",
   "ext.qrHelp":
-    "On your phone, open the platform app and scan this code under “linked devices” / “connect device”.",
+    "On your phone, open WhatsApp or Signal and scan this code under Settings → Linked Devices (Signal: Associated Devices).",
   "ext.qrAlt": "Login QR code",
   "ext.importCookie": "Import cookie",
   "ext.cookieToast": "Cookie imported",
@@ -810,6 +858,24 @@ const en: Dictionary = {
   "ext.disconnect": "Disconnect",
   "ext.connected": "Connected",
   "ext.disconnected": "Disconnected",
+  "ext.setupTitle": "Install {platform} dependencies",
+  "ext.setupBadgeNeeded": "Setup needed",
+  "ext.setupBadgeRunning": "Installing…",
+  "ext.setupBadgeError": "Setup failed",
+  "ext.setupIntro":
+    "{name} needs tools that are not on this computer yet. Strawberry only downloads them after you confirm:",
+  "ext.setupArtifactsLabel": "What will be installed",
+  "ext.setupSize": "Download {download} · {disk} on disk",
+  "ext.setupDestination": "Installs to {path}",
+  "ext.setupLicense": "License {license}",
+  "ext.setupNote":
+    "Everything stays in ~/.strawberry-tools, outside PATH and without administrator rights. You can delete that folder later to remove it.",
+  "ext.setupDownloading": "Downloading {name}…",
+  "ext.setupExtracting": "Extracting {name}…",
+  "ext.setupInstall": "Install and continue",
+  "ext.setupInstalling": "Starting…",
+  "ext.setupRetry": "Try again",
+  "ext.setupCancel": "Cancel",
   "boot.title": "Connecting your extensions…",
   "boot.subtitle": "Starting the bridges and syncing your latest messages.",
   "boot.enterAnyway": "Enter anyway",

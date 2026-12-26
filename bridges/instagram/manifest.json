@@ -2,7 +2,7 @@
   "id": "com.strawberry.instagram",
   "name": "Instagram",
   "version": "0.1.0",
-  "description": "Connect your Instagram DMs by signing in from the app. Unofficial and experimental — it may break when Instagram changes, and could put your account at risk.",
+  "description": "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   "platform": {
     "name": "Instagram",
     "color": "#E1306C",
