@@ -1,6 +1,6 @@
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
-import { isLanguage, LANGUAGES } from "../../lib/languages";
+import { isLanguage, LANGUAGES, languageLocale } from "../../lib/languages";
 import { useProfileStore } from "../../lib/profile";
 import {
   Dropdown,
@@ -23,6 +23,10 @@ export function LanguagePicker({
   const language = useProfileStore((s) => s.language);
   const setLanguage = useProfileStore((s) => s.setLanguage);
   const current = LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
+  // A → Z pelo nome visível (autónimo), no locale da língua atual.
+  const sortedLanguages = [...LANGUAGES].sort((a, b) =>
+    a.nativeName.localeCompare(b.nativeName, languageLocale(language)),
+  );
 
   return (
     <div className="space-y-2">
@@ -59,7 +63,7 @@ export function LanguagePicker({
               if (isLanguage(value)) setLanguage(value);
             }}
           >
-            {LANGUAGES.map((item) => (
+            {sortedLanguages.map((item) => (
               <DropdownRadioItem key={item.id} value={item.id} description={item.code}>
                 {item.nativeName}
               </DropdownRadioItem>

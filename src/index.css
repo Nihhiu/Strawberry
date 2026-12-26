@@ -1772,6 +1772,15 @@
 .dropdown-popover {
   --dropdown-clip-radius: 16px;
   --dropdown-clip: inset(0 0 100% 0 round var(--dropdown-clip-radius));
+  /* Altura limitada ao espaço disponível no ecrã (collisionPadding já
+     descontado pelo Popper): uma lista longa mostra os itens que cabem e
+     faz scroll do resto em vez de sair do viewport. */
+  max-height: var(
+    --radix-dropdown-menu-content-available-height,
+    var(--radix-context-menu-content-available-height)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .dropdown-popover[data-side="top"] {

@@ -366,7 +366,10 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   `description` passa a `text-ink-secondary` por omissão (5.13:1 claro / 9.39:1 escuro) e sobe a
   `text-ink` em `data-highlighted` (15.22:1 / 17.19:1 sobre `bg-inset`) para passar AA também
   na linha realçada; o lockup mantém 13 px/500 + ícone 16 px + descrição 11 px e os menus sem
-  descrição (ex.: som das Notificações) ficam iguais.
+  descrição (ex.: som das Notificações) ficam iguais. O contentor (`.dropdown-popover`,
+  partilhado com o `ContextMenu`) limita a altura a
+  `--radix-*-menu-content-available-height` com scroll vertical interno: listas longas
+  mostram os itens que cabem no ecrã e fazem scroll do resto, sem sair do viewport.
 - Popover de emojis do composer: `Tabs` da plataforma (252 px) por cima da grelha — `TabsList`
   (`bg-inset`, `rounded-xl`, `p-0.5`), `TabsTrigger` ativo *Emoji*
   (`data-[state=active]:bg-panel`, `aria-selected`) dentro do `TabsContent` com a grelha 7×3

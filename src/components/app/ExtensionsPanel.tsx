@@ -81,6 +81,7 @@ import {
   type DictionaryId,
 } from "../../lib/spellcheck/types";
 import { useDictionaryStatuses, useSpellcheckSettings } from "../spellcheck/useSpellcheck";
+import { languageLocale } from "../../lib/languages";
 
 const TAB_ORDER = [
   "profile",
@@ -406,7 +407,7 @@ function NotificationsTab() {
 
 /** Funcionalidades: escrita, envio, confirmações de leitura, imagens e aplicação. */
 function FeaturesTab() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { enabled, activeIds } = useSpellcheckSettings();
   const statuses = useDictionaryStatuses();
   const setEnabled = useSpellcheckStore((s) => s.setEnabled);
@@ -440,7 +441,11 @@ function FeaturesTab() {
     (count, id) => count + (dictionaries[id] ? 1 : 0),
     0,
   );
-  const activeDictionaries = DICTIONARY_LANGUAGES.filter((item) => dictionaries[item.id]);
+  // A → Z pelo nome visível traduzido, no locale da língua atual.
+  const sortedDictionaries = [...DICTIONARY_LANGUAGES].sort((a, b) =>
+    t(a.labelKey).localeCompare(t(b.labelKey), languageLocale(language)),
+  );
+  const activeDictionaries = sortedDictionaries.filter((item) => dictionaries[item.id]);
   const loadingDictionaries = activeDictionaries.filter(
     (item) => activeIds.includes(item.id) && statuses[item.id] === "loading",
   );
@@ -558,7 +563,7 @@ function FeaturesTab() {
                 className="w-[260px] min-w-0 max-w-[calc(100vw-2rem)]"
               >
                 <DropdownLabel>{t("settings.spellAvailableLanguages")}</DropdownLabel>
-                {DICTIONARY_LANGUAGES.map((item) => (
+                {sortedDictionaries.map((item) => (
                   <DropdownCheckboxItem
                     key={item.id}
                     checked={dictionaries[item.id]}
