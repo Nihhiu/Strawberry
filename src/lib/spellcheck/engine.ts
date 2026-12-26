@@ -65,12 +65,22 @@ async function loadDictionary(id: DictionaryId): Promise<void> {
   if (pending) return pending;
   const promise = (async () => {
     const [runtime, sources] = await Promise.all([getRuntime(), import("./dictionaries")]);
-    const source = sources.DICTIONARY_SOURCES[id];
-    const instance = new runtime.Hunspell(runtime.module, source.aff, source.dic);
-    instances.set(id, instance);
-    suggestionCache.clear();
-    validityCache.clear();
-    notify();
+    let source: { aff: string; dic: string } | null = await sources.loadDictionarySource(id);
+    try {
+      const instance = new runtime.Hunspell(runtime.module, source.aff, source.dic);
+      instances.set(id, instance);
+      suggestionCache.clear();
+      validityCache.clear();
+      notify();
+    } finally {
+      // Hunspell copies the dictionaries into WASM memory; release our raw
+      // string references as soon as the instance is constructed.
+      if (source) {
+        source.aff = "";
+        source.dic = "";
+        source = null;
+      }
+    }
   })().finally(() => {
     loading.delete(id);
   });

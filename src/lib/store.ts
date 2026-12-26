@@ -1,6 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { BridgeAdapter, createBridgeAdapter } from "./extensions/bridge";
+import { BridgeAdapter, clearBridgeMediaCache, createBridgeAdapter } from "./extensions/bridge";
 import { isLocalEndpoint } from "./extensions/pairing";
 import {
   accountSessionDir,
@@ -30,7 +29,8 @@ import { useReadReceiptsSettings } from "./readReceiptsSettings";
 import { isWithinScheduleGrace } from "./scheduleTime";
 import {
   deleteScheduledAttachments,
-  loadScheduledAttachments,
+  listScheduledAttachmentIds,
+  loadScheduledAttachmentsFor,
   saveScheduledAttachments,
 } from "./scheduledAttachments";
 import {
@@ -193,7 +193,8 @@ interface AppState {
   sendScheduledNow: (id: string) => Promise<boolean>;
   /** Envia os agendados dentro da janela de tolerância; devolve os entregues com sucesso. */
   dispatchDueScheduled: (now?: number) => Promise<ScheduledMessage[]>;
-  /** Reassocia os bytes de anexos agendados guardados no IndexedDB após reabrir a app. */
+  /** Arranque leve dos agendados: limpa payloads órfãos no IndexedDB sem ler
+   *  base64; os bytes de cada anexo são carregados só quando vai ser enviado. */
   hydrateScheduledAttachments: () => Promise<void>;
   /** Enfileira um envio com contagem decrescente (não limpa o rascunho). */
   queuePendingSend: (conversationId: string, input: QueuePendingSendInput) => PendingSend | null;
@@ -257,70 +258,105 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
  * Remove bytes de anexos antes de persistir/tratar mensagens vindas de fora:
  * `dataBase64` (envio, transitório) e URLs `blob:` (previews locais) nunca
  * entram no localStorage. As mensagens otimistas em memória mantêm os bytes
- * para o Retry durante a sessão.
+ * para o Retry durante a sessão. Devolve a mesma referência quando não há
+ * nada a remover (evita clones em cada sync).
  */
 function stripAttachmentBytes(message: Message): Message {
   if (!message.attachments?.length) return message;
-  return {
-    ...message,
-    attachments: message.attachments.map(({ dataBase64: _bytes, url, ...rest }) => ({
+  let changed = false;
+  const attachments = message.attachments.map((attachment) => {
+    const { dataBase64, url, ...rest } = attachment;
+    const keepUrl = url && !url.startsWith("blob:") ? url : undefined;
+    if (dataBase64 === undefined && keepUrl === url) return attachment;
+    changed = true;
+    return {
       ...rest,
-      ...(url && !url.startsWith("blob:") ? { url } : {}),
-    })),
-  };
+      ...(keepUrl ? { url: keepUrl } : {}),
+    };
+  });
+  if (!changed) return message;
+  return { ...message, attachments };
 }
 
 /** Cópia para o localStorage: sem bytes/blob/data URL nem a chave transitória de motion. */
 function stripForPersistence(message: Message): Message {
-  const clean = stripAttachmentBytes(message);
-  const attachments = clean.attachments?.map((a) => {
-    if (!a.url?.startsWith("data:")) return a;
-    const { url: _url, ...rest } = a;
-    return rest;
-  });
-  const withoutData: Message = attachments ? { ...clean, attachments } : clean;
-  if (withoutData.clientId === undefined) return withoutData;
-  const { clientId: _clientId, ...rest } = withoutData;
+  let clean = stripAttachmentBytes(message);
+  if (clean.attachments?.length) {
+    let attachmentsChanged = false;
+    const attachments = clean.attachments.map((a) => {
+      if (!a.url?.startsWith("data:")) return a;
+      attachmentsChanged = true;
+      const { url: _url, ...rest } = a;
+      return rest;
+    });
+    if (attachmentsChanged) clean = { ...clean, attachments };
+  }
+  if (clean.clientId === undefined) return clean;
+  const { clientId: _clientId, ...rest } = clean;
   return rest;
 }
 
 /** Anexos de agendados no localStorage: só metadados; os bytes vivem no IndexedDB. */
 function stripScheduledForPersistence(entry: ScheduledMessage): ScheduledMessage {
   if (!entry.attachments?.length) return entry;
-  return {
-    ...entry,
-    attachments: entry.attachments.map(({ dataBase64: _bytes, url, ...rest }) => ({
+  let changed = false;
+  const attachments = entry.attachments.map((attachment) => {
+    const { dataBase64, url, ...rest } = attachment;
+    const keepUrl = url && !url.startsWith("blob:") && !url.startsWith("data:") ? url : undefined;
+    if (dataBase64 === undefined && keepUrl === url) return attachment;
+    changed = true;
+    return {
       ...rest,
-      ...(url && !url.startsWith("blob:") && !url.startsWith("data:") ? { url } : {}),
-    })),
-  };
+      ...(keepUrl ? { url: keepUrl } : {}),
+    };
+  });
+  return changed ? { ...entry, attachments } : entry;
 }
 
-/** localStorage pode encher (mensagens grandes): persistir é best-effort e
- *  nunca deve lançar dentro de um `set` da store e abortar envios/syncs. */
-const safeStorage: StateStorage = {
-  getItem: (name) => {
-    try {
-      return localStorage.getItem(name);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (name, value) => {
-    try {
-      localStorage.setItem(name, value);
-    } catch (err) {
-      console.warn("[store] falha a persistir estado local", err);
-    }
-  },
-  removeItem: (name) => {
-    try {
-      localStorage.removeItem(name);
-    } catch {
-      /* ignore */
-    }
-  },
-};
+const APP_STORAGE_KEY = "strawberry-app-v1";
+const APP_PERSIST_VERSION = 5;
+
+/** Reassocia bytes/preview guardados no IndexedDB aos metadados do agendado. */
+function mergeScheduledAttachmentPayload(
+  metadata: AttachmentRef[],
+  stored: AttachmentRef[],
+): AttachmentRef[] {
+  const byName = new Map(stored.map((a) => [a.name, a] as const));
+  let changed = false;
+  const merged = metadata.map((a) => {
+    const extra = byName.get(a.name);
+    if (!extra || (!extra.dataBase64 && !extra.url)) return a;
+    changed = true;
+    return {
+      ...a,
+      ...(extra.dataBase64 ? { dataBase64: extra.dataBase64 } : {}),
+      ...(extra.url ? { url: extra.url } : {}),
+    };
+  });
+  return changed ? merged : metadata;
+}
+
+/**
+ * Acesso best-effort ao localStorage: pode encher (mensagens grandes) e
+ * nunca deve lançar dentro de um `set` da store e abortar envios/syncs.
+ */
+function readPersistedRaw(): string | null {
+  try {
+    return localStorage.getItem(APP_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedRaw(value: string): boolean {
+  try {
+    localStorage.setItem(APP_STORAGE_KEY, value);
+    return true;
+  } catch (err) {
+    console.warn("[store] falha a persistir estado local", err);
+    return false;
+  }
+}
 
 /**
  * Regista um evento de motion live e avança o seq. Guarda só o último evento
@@ -349,12 +385,20 @@ function markLive(
 /** Burst de chegadas (ms): a primeira recebe o gesto completo; as seguintes
  *  entram com slide+fade curto. */
 const RECEIVE_BURST_WINDOW_MS = 650;
+const RECEIVE_BURST_MAX_ENTRIES = 256;
 const receiveBurstState = new Map<string, { at: number; count: number }>();
 function nextReceiveBurst(conversationId: string): number {
   const now = Date.now();
   const previous = receiveBurstState.get(conversationId);
   const burst = previous && now - previous.at < RECEIVE_BURST_WINDOW_MS ? previous.count + 1 : 0;
+  // Reinserir no fim (Map mantém ordem de inserção): LRU simples limitado.
+  if (previous) receiveBurstState.delete(conversationId);
   receiveBurstState.set(conversationId, { at: now, count: burst });
+  while (receiveBurstState.size > RECEIVE_BURST_MAX_ENTRIES) {
+    const oldest = receiveBurstState.keys().next().value;
+    if (oldest === undefined) break;
+    receiveBurstState.delete(oldest);
+  }
   return burst;
 }
 
@@ -485,8 +529,131 @@ function dedupeMessages(map: Record<string, Message[]>): Record<string, Message[
   return out;
 }
 
-/** Última mensagem visível (ignora apagadas/escondidas) para o preview da
- *  conversa na sidebar. undefined = nada visível (manter o preview atual). */
+/** Igualdade estrutural para snapshots JSON-like (mensagens/conversas), para
+ *  os syncs reutilizarem objetos existentes quando nada mudou. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+  if (typeof a !== typeof b) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a !== "object") return false;
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(aObj), ...Object.keys(bObj)]);
+  for (const key of keys) {
+    const av = aObj[key];
+    const bv = bObj[key];
+    if (av === undefined && bv === undefined) continue;
+    if (!deepEqual(av, bv)) return false;
+  }
+  return true;
+}
+
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Reutiliza os objetos/arrays existentes quando o candidato do sync é
+ * semanticamente idêntico (preserva referências para React e impede cópias
+ * novas de mensagens com media em cada poll de 60s).
+ */
+function reconcileMessages(existing: Message[], candidate: Message[]): Message[] {
+  if (!existing.length) return candidate;
+  const byId = new Map(existing.map((m) => [m.id, m] as const));
+  let same = existing.length === candidate.length;
+  const next = candidate.map((message, index) => {
+    const previous = byId.get(message.id);
+    if (previous && deepEqual(previous, message)) {
+      if (same && existing[index] !== previous) same = false;
+      return previous;
+    }
+    if (same) same = false;
+    return message;
+  });
+  return same ? existing : next;
+}
+
+/** Data URLs já resolvidas em memória, indexadas pela URL `/media/:id` que a
+ *  bridge devolve no sync — evita re-descarregar media inalterada. */
+function knownMediaFromMessages(messages: Message[]): Map<string, string> | undefined {
+  let known: Map<string, string> | undefined;
+  for (const message of messages) {
+    for (const attachment of message.attachments ?? []) {
+      if (!attachment.id || !attachment.url?.startsWith("data:")) continue;
+      if (!known) known = new Map();
+      known.set(`/media/${encodeURIComponent(attachment.id)}`, attachment.url);
+    }
+  }
+  return known;
+}
+
+function sameRecordOfArrays(
+  a: Record<string, readonly string[]> | undefined,
+  b: Record<string, readonly string[]>,
+): boolean {
+  const left = a ?? {};
+  const aKeys = Object.keys(left);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of bKeys) {
+    if (!sameStringArray(left[key], b[key])) return false;
+  }
+  return true;
+}
+
+function sameBooleanRecord(
+  a: Record<string, boolean> | undefined,
+  b: Record<string, boolean>,
+): boolean {
+  const left = a ?? {};
+  const aKeys = Object.keys(left);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of bKeys) {
+    if (left[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+/** Tetos de retenção para listas de ids persistidas (por conversa). As
+ *  mensagens carregadas são ~100 por conversa, por isso valores altos nunca
+ *  tocam estado visível normal — só travam crescimento indefinido. */
+const MAX_HIDDEN_MESSAGE_IDS_PER_CONVERSATION = 1000;
+const MAX_READ_MESSAGE_IDS_PER_CONVERSATION = 2000;
+
+function capIdList(ids: string[], max: number): string[] {
+  return ids.length > max ? ids.slice(ids.length - max) : ids;
+}
+
+function capHiddenMessageIdRecord(
+  record: Record<string, string[]> | undefined,
+): Record<string, string[]> | undefined {
+  if (!record) return undefined;
+  let next: Record<string, string[]> | null = null;
+  for (const [conversationId, ids] of Object.entries(record)) {
+    if (!Array.isArray(ids)) continue;
+    const capped = capIdList(ids, MAX_HIDDEN_MESSAGE_IDS_PER_CONVERSATION);
+    if (capped !== ids) {
+      if (!next) next = { ...record };
+      next[conversationId] = capped;
+    }
+  }
+  return next ?? undefined;
+}
+
 /**
  * Mantém mensagens locais em voo/falhadas ao substituir a lista pelo sync.
  * A bridge só conhece mensagens já confirmadas; sem isto, a bolha otimista
@@ -508,6 +675,8 @@ function mergeLocalOptimisticMessages(
   return localOnly.length ? [...synced, ...localOnly] : synced;
 }
 
+/** Última mensagem visível (ignora apagadas/escondidas) para o preview da
+ *  conversa na sidebar. undefined = nada visível (manter o preview atual). */
 function previewFromMessages(list: Message[], hiddenIds?: string[]): string | undefined {
   const hidden = new Set(hiddenIds ?? []);
   for (let i = list.length - 1; i >= 0; i--) {
@@ -592,8 +761,18 @@ function sendOutboundTyping(get: () => AppState, conversationId: string, typing:
 /** Ids (`conversa:messageId`) já tentados nesta sessão — dedupe em memória
  *  para o mesmo diff nunca ser enviado duas vezes (a falha engolida não
  *  reenvia; sem reenvio retroativo entre sessões graças ao diff contra
- *  `readMessageIds` persistido nos chamadores). */
+ *  `readMessageIds` persistido nos chamadores). Limitado: os mais antigos
+ *  saem (em memória; o diff persistido continua a impedir reenvios antigos). */
+const READ_RECEIPTS_SENT_MAX = 4096;
 const readReceiptsSent = new Set<string>();
+function markReadReceiptSent(key: string): void {
+  readReceiptsSent.add(key);
+  while (readReceiptsSent.size > READ_RECEIPTS_SENT_MAX) {
+    const oldest = readReceiptsSent.values().next().value;
+    if (oldest === undefined) break;
+    readReceiptsSent.delete(oldest);
+  }
+}
 
 /**
  * Confirmação de leitura de SAÍDA (Bridge v1.4): fire-and-forget como o
@@ -614,7 +793,7 @@ function sendReadReceipt(get: () => AppState, conversationId: string, messageIds
   const fresh = messageIds.filter((messageId) => {
     const key = `${conversationId}:${messageId}`;
     if (readReceiptsSent.has(key)) return false;
-    readReceiptsSent.add(key); // antes do envio: falha não reenvia nesta sessão
+    markReadReceiptSent(key); // antes do envio: falha não reenvia nesta sessão
     return true;
   });
   if (!fresh.length) return;
@@ -674,6 +853,9 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
   for (const id of accountIds) {
     delete authByAccount[id];
     delete connectingByAccount[id];
+  }
+  for (const entry of state.scheduledMessages) {
+    if (removedConvIds.has(entry.conversationId)) deleteScheduledAttachments(entry.id);
   }
   return {
     conversations: remaining,
@@ -1083,7 +1265,10 @@ function receiveMessage(
       ? {
           readMessageIds: {
             ...state.readMessageIds,
-            [conversationId]: [...(state.readMessageIds?.[conversationId] ?? []), message.id],
+            [conversationId]: capIdList(
+              [...(state.readMessageIds?.[conversationId] ?? []), message.id],
+              MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+            ),
           },
         }
       : {}),
@@ -1228,7 +1413,8 @@ async function runSyncAccountConversations(
         // o clientId de motion das mensagens já conhecidas (identidade estável
         // entre syncs, sem remount/entrance) e preserva bolhas locais ainda
         // em envio/falhadas, que a bridge ainda não conhece.
-        const remote = await adapter.listMessages(c.id);
+        const knownMedia = knownMediaFromMessages(get().messages[c.id] ?? []);
+        const remote = await adapter.listMessages(c.id, knownMedia);
         const current = get().messages[c.id] ?? [];
         const previousById = new Map(current.map((m) => [m.id, m] as const));
         const synced = remote
@@ -1238,7 +1424,8 @@ async function runSyncAccountConversations(
             const clientId = m.clientId ?? previousById.get(m.id)?.clientId;
             return clientId ? { ...m, clientId } : m;
           });
-        messages[c.id] = mergeLocalOptimisticMessages(synced, current, hidden[c.id]);
+        const candidate = mergeLocalOptimisticMessages(synced, current, hidden[c.id]);
+        messages[c.id] = reconcileMessages(current, candidate);
       } catch {
         messages[c.id] = get().messages[c.id] ?? [];
       }
@@ -1276,6 +1463,7 @@ async function runSyncAccountConversations(
         return Boolean(message && !isPinnedMessageDeleted(message));
       });
       if (kept.length === 0) delete nextPinnedMessageIds[c.id];
+      else if (sameStringArray(ids, kept)) nextPinnedMessageIds[c.id] = ids;
       else nextPinnedMessageIds[c.id] = kept;
     }
     // O preview vem da última mensagem VÍVEL da bridge — o preview que a
@@ -1305,8 +1493,15 @@ async function runSyncAccountConversations(
         }
         readIds = unionIds(readIds, incoming);
       }
-      readIds = readIds.filter((rid) => present.has(rid));
-      nextReadMessageIds[c.id] = readIds;
+      const previousReadIds = nextReadMessageIds[c.id];
+      readIds = capIdList(
+        readIds.filter((rid) => present.has(rid)),
+        MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+      );
+      nextReadMessageIds[c.id] =
+        previousReadIds !== undefined && sameStringArray(previousReadIds, readIds)
+          ? previousReadIds
+          : readIds;
       const readSet = new Set(readIds);
       const computedUnread =
         c.id === before.selectedId ? 0 : incoming.filter((mid) => !readSet.has(mid)).length;
@@ -1326,19 +1521,65 @@ async function runSyncAccountConversations(
       return { ...withPreview, unread, archived };
     });
     const overridesChanged = Object.keys(nextOverrides).length !== Object.keys(overrides).length;
-    set((s) => ({
-      conversations: [
+    // Set funcional que devolve o próprio estado quando nada mudou: um poll
+    // de 60s sem novidades não cria arrays/objetos novos nem notifica a UI.
+    set((s) => {
+      const existingById = new Map(s.conversations.map((c) => [c.id, c] as const));
+      const reusedSynced = syncedConversations.map((c) => {
+        const existing = existingById.get(c.id);
+        return existing && deepEqual(existing, c) ? existing : c;
+      });
+      const nextConversations = [
         ...s.conversations.filter((c) => (c.accountId ?? c.providerId) !== accountId),
-        ...syncedConversations,
-      ].sort((a, b) => b.sortKey - a.sortKey),
-      messages,
-      readMessageIds: nextReadMessageIds,
-      pinnedMessageIds: nextPinnedMessageIds,
-      ...(overridesChanged ? { conversationArchiveOverrides: nextOverrides } : {}),
-      accounts: s.accounts.map((a) =>
-        a.id === accountId ? { ...a, enabled: true, connected: true } : a,
-      ),
-    }));
+        ...reusedSynced,
+      ].sort((a, b) => b.sortKey - a.sortKey);
+      const conversationsSame =
+        nextConversations.length === s.conversations.length &&
+        nextConversations.every((c, i) => c === s.conversations[i]);
+
+      let nextMessages = s.messages;
+      const messageKeys = Object.keys(messages);
+      if (
+        messageKeys.length !== Object.keys(s.messages).length ||
+        messageKeys.some((key) => s.messages[key] !== messages[key])
+      ) {
+        nextMessages = messages;
+      }
+
+      const nextRead = sameRecordOfArrays(s.readMessageIds, nextReadMessageIds)
+        ? s.readMessageIds
+        : nextReadMessageIds;
+      const nextPins = sameRecordOfArrays(s.pinnedMessageIds, nextPinnedMessageIds)
+        ? s.pinnedMessageIds
+        : nextPinnedMessageIds;
+
+      let nextAccounts = s.accounts;
+      for (let i = 0; i < s.accounts.length; i++) {
+        const account = s.accounts[i];
+        if (account.id !== accountId) continue;
+        if (account.enabled === true && account.connected === true) break;
+        const accountsCopy = s.accounts.slice();
+        accountsCopy[i] = { ...account, enabled: true, connected: true };
+        nextAccounts = accountsCopy;
+        break;
+      }
+
+      const cappedHidden = capHiddenMessageIdRecord(s.hiddenMessageIds);
+      const partial: Partial<AppState> = {};
+      if (!conversationsSame) partial.conversations = nextConversations;
+      if (nextMessages !== s.messages) partial.messages = nextMessages;
+      if (nextRead !== s.readMessageIds) partial.readMessageIds = nextRead;
+      if (nextPins !== s.pinnedMessageIds) partial.pinnedMessageIds = nextPins;
+      if (cappedHidden) partial.hiddenMessageIds = cappedHidden;
+      if (
+        overridesChanged &&
+        !sameBooleanRecord(s.conversationArchiveOverrides, nextOverrides)
+      ) {
+        partial.conversationArchiveOverrides = nextOverrides;
+      }
+      if (nextAccounts !== s.accounts) partial.accounts = nextAccounts;
+      return Object.keys(partial).length ? partial : s;
+    });
     // v1.4: confirmações de leitura dos ids recém-lidos na conversa
     // selecionada (fire-and-forget; o estado local já ficou aplicado).
     for (const [conversationId, messageIds] of readReceiptDispatches) {
@@ -1391,9 +1632,7 @@ function scheduleAccountSync(
   bridgeSyncDebounce.set(accountId, timer);
 }
 
-export const useAppStore = create<AppState>()(
-  persist(
-    (set, get) => {
+export const useAppStore = create<AppState>()((set, get) => {
       wireSimulator(get, set);
 
       /**
@@ -1408,10 +1647,19 @@ export const useAppStore = create<AppState>()(
         }));
         let sent = false;
         try {
+          // Os bytes dos anexos vivem no IndexedDB até ao envio: carrega só
+          // os deste agendado quando ele vai mesmo ser entregue.
+          let attachments = entry.attachments;
+          if (attachments?.length) {
+            const stored = await loadScheduledAttachmentsFor(entry.id).catch(() => null);
+            if (stored?.length) {
+              attachments = mergeScheduledAttachmentPayload(attachments, stored);
+            }
+          }
           sent = await get().sendMessage(entry.conversationId, {
             text: entry.text,
             ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
-            ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+            ...(attachments?.length ? { attachments } : {}),
           });
         } catch {
           sent = false;
@@ -1532,9 +1780,12 @@ export const useAppStore = create<AppState>()(
             // persistido, para o próximo sync não repô-las como não-lidas.
             readMessageIds: {
               ...s.readMessageIds,
-              [id]: unionIds(
-                s.readMessageIds?.[id] ?? [],
-                incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
+              [id]: capIdList(
+                unionIds(
+                  s.readMessageIds?.[id] ?? [],
+                  incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
+                ),
+                MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
               ),
             },
           }));
@@ -1587,7 +1838,10 @@ export const useAppStore = create<AppState>()(
             return {
               readMessageIds: {
                 ...s.readMessageIds,
-                [id]: unionIds(s.readMessageIds?.[id] ?? [], incoming),
+                [id]: capIdList(
+                  unionIds(s.readMessageIds?.[id] ?? [], incoming),
+                  MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+                ),
               },
               conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
               unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
@@ -1962,8 +2216,11 @@ export const useAppStore = create<AppState>()(
             const list = (s.messages[conversationId] ?? []).filter((m) => m.id !== messageId);
             // Regista a remoção para os próximos syncs não a ressuscitarem.
             const hiddenList = isHiddenMessage(s.hiddenMessageIds, conversationId, messageId)
-              ? s.hiddenMessageIds[conversationId]
-              : [...(s.hiddenMessageIds?.[conversationId] ?? []), messageId];
+              ? (s.hiddenMessageIds[conversationId] ?? [])
+              : capIdList(
+                  [...(s.hiddenMessageIds?.[conversationId] ?? []), messageId],
+                  MAX_HIDDEN_MESSAGE_IDS_PER_CONVERSATION,
+                );
             return {
               messages: {
                 ...s.messages,
@@ -2107,7 +2364,12 @@ export const useAppStore = create<AppState>()(
           if (!adapter?.searchMessages) return { source: "local" };
 
           try {
-            const result = await adapter.searchMessages(conversationId, q, 100);
+            const result = await adapter.searchMessages(
+              conversationId,
+              q,
+              100,
+              knownMediaFromMessages(get().messages[conversationId] ?? []),
+            );
             const hidden = get().hiddenMessageIds[conversationId] ?? [];
             const hits = dedupeById(result.messages ?? [])
               .map(stripAttachmentBytes)
@@ -2150,8 +2412,11 @@ export const useAppStore = create<AppState>()(
           if (entry.attachments?.length) {
             saveScheduledAttachments(entry.id, entry.attachments);
           }
+          // Estado em memória fica só com metadados (payload no IndexedDB,
+          // como depois de um reload); a entrega reassocia os bytes.
+          const storedEntry = stripScheduledForPersistence(entry);
           set((s) => ({
-            scheduledMessages: [...s.scheduledMessages, entry],
+            scheduledMessages: [...s.scheduledMessages, storedEntry],
             draftSendAt: (() => {
               const next = { ...s.draftSendAt };
               delete next[conversationId];
@@ -2366,28 +2631,15 @@ export const useAppStore = create<AppState>()(
           set({ drafts, pendingSends });
         },
         hydrateScheduledAttachments: async () => {
-          const stored = await loadScheduledAttachments();
-          const ids = Object.keys(stored);
+          // Arranque leve: só as chaves do IndexedDB (sem ler base64). Os
+          // metadados já vieram do localStorage; o payload é carregado apenas
+          // no envio. Aproveita para limpar órfãos de agendados já removidos.
+          const ids = await listScheduledAttachmentIds();
           if (!ids.length) return;
           const present = new Set(get().scheduledMessages.map((m) => m.id));
           for (const id of ids) {
             if (!present.has(id)) deleteScheduledAttachments(id);
           }
-          set((s) => ({
-            scheduledMessages: s.scheduledMessages.map((entry) => {
-              const bytes = stored[entry.id];
-              if (!bytes?.length || !entry.attachments?.length) return entry;
-              const byName = new Map(bytes.map((a) => [a.name, a]));
-              return {
-                ...entry,
-                attachments: entry.attachments.map((a) => {
-                  const extra = byName.get(a.name);
-                  if (!extra) return a;
-                  return { ...a, ...(extra.dataBase64 ? { dataBase64: extra.dataBase64 } : {}), ...(extra.url ? { url: extra.url } : {}) };
-                }),
-              };
-            }),
-          }));
         },
         dismissCatchUp: (conversationId) =>
           set((s) => ({
@@ -2404,6 +2656,7 @@ export const useAppStore = create<AppState>()(
           );
           for (const accountId of accountIds) {
             bridgeTokens.delete(accountId);
+            clearBridgeMediaCache(accountId);
             unwireBridge(accountId);
             stopBridgeProcess(accountId);
           }
@@ -2437,6 +2690,7 @@ export const useAppStore = create<AppState>()(
         },
         removeAccount: (accountId) => {
           bridgeTokens.delete(accountId);
+          clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
           stopBridgeProcess(accountId);
           set((s) => ({
@@ -2467,6 +2721,7 @@ export const useAppStore = create<AppState>()(
           }
         },
         disconnectAccount: (accountId) => {
+          clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
           stopBridgeProcess(accountId);
           set((s) => ({
@@ -2480,6 +2735,7 @@ export const useAppStore = create<AppState>()(
           const clean = endpoint.trim().replace(/\/$/, "");
           if (!clean) return;
           bridgeTokens.delete(accountId);
+          clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
           stopBridgeProcess(accountId);
           const remote = !isLocalEndpoint(clean);
@@ -2556,6 +2812,7 @@ export const useAppStore = create<AppState>()(
               }
               await syncAccountConversations(accountId, get, set);
             } catch (err) {
+              clearBridgeMediaCache(accountId);
               unwireBridge(accountId);
               stopBridgeProcess(accountId);
               set((s) => ({
@@ -2696,6 +2953,7 @@ export const useAppStore = create<AppState>()(
           if (!account || !ext) return;
           const adapter = bridgeAdapters.get(accountId) ?? adapterFor(ext, account);
           await adapter.logout().catch(() => undefined);
+          clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
           stopBridgeProcess(accountId);
           set((s) => ({
@@ -2708,38 +2966,44 @@ export const useAppStore = create<AppState>()(
         },
 
       };
-    },
-    {
-      name: "strawberry-app-v1",
-      storage: createJSONStorage(() => safeStorage),
-      partialize: (s) => ({
-        conversations: s.conversations,
-        // Bytes transitórios (dataBase64/blob:) e o clientId de motion nunca
-        // persistem no localStorage.
-        messages: Object.fromEntries(
-          Object.entries(s.messages).map(([id, list]) => [id, list.map(stripForPersistence)]),
-        ),
-        // `selectedId` não persiste: a app abre sempre sem conversa aberta.
-        hiddenMessageIds: s.hiddenMessageIds,
-        readMessageIds: s.readMessageIds,
-        pinnedMessageIds: s.pinnedMessageIds ?? {},
-        mutedConversationIds: s.mutedConversationIds ?? [],
-        hiddenConversationIds: s.hiddenConversationIds ?? [],
-        conversationArchiveOverrides: s.conversationArchiveOverrides ?? {},
-        unreadConversationIds: s.unreadConversationIds ?? [],
-        // `contactInfoRequest` é efémero: nunca persiste.
-        drafts: s.drafts,
-        draftSendAt: s.draftSendAt,
-        scheduledMessages: s.scheduledMessages.map(stripScheduledForPersistence),
-        extensions: s.extensions,
-        // `enabled` é a intenção do utilizador e persiste entre sessões;
-        // `connected` e `error` são transitórios da sessão anterior.
-        accounts: s.accounts.map(({ connected: _c, error: _e, ...a }) => ({ ...a, connected: false })),
-      }),
-      version: 5,
-      // Estado persistido antigo pode conter conversas/mensagens duplicadas
-      // (ou ids de vista antigos como "priority"): normaliza na hidratação.
-      merge: (persisted, current) => {
+
+});
+
+/**
+ * Snapshot persistido no localStorage. Mantém exatamente o formato antigo
+ * (`{ state: {...}, version: 5 }` em "strawberry-app-v1") para compatibilidade
+ * total com o estado já guardado e com migrações.
+ */
+function buildPersistedState(s: AppState) {
+  return {
+    conversations: s.conversations,
+    // Bytes transitórios (dataBase64/blob:) e o clientId de motion nunca
+    // persistem no localStorage.
+    messages: Object.fromEntries(
+      Object.entries(s.messages).map(([id, list]) => [id, list.map(stripForPersistence)]),
+    ),
+    // `selectedId` não persiste: a app abre sempre sem conversa aberta.
+    hiddenMessageIds: s.hiddenMessageIds,
+    readMessageIds: s.readMessageIds,
+    pinnedMessageIds: s.pinnedMessageIds ?? {},
+    mutedConversationIds: s.mutedConversationIds ?? [],
+    hiddenConversationIds: s.hiddenConversationIds ?? [],
+    conversationArchiveOverrides: s.conversationArchiveOverrides ?? {},
+    unreadConversationIds: s.unreadConversationIds ?? [],
+    // `contactInfoRequest` é efémero: nunca persiste.
+    drafts: s.drafts,
+    draftSendAt: s.draftSendAt,
+    scheduledMessages: s.scheduledMessages.map(stripScheduledForPersistence),
+    extensions: s.extensions,
+    // `enabled` é a intenção do utilizador e persiste entre sessões;
+    // `connected` e `error` são transitórios da sessão anterior.
+    accounts: s.accounts.map(({ connected: _c, error: _e, ...a }) => ({ ...a, connected: false })),
+  };
+}
+
+// Estado persistido antigo pode conter conversas/mensagens duplicadas
+// (ou ids de vista antigos como "priority"): normaliza na hidratação.
+function mergePersistedState(persisted: unknown, current: AppState): AppState {
         const saved = (persisted ?? {}) as Partial<AppState>;
         // Remoções locais de conversas: NÃO filtrar por `conversationIds` — o
         // id pode não estar em `saved.conversations` e tem de continuar oculto
@@ -2757,7 +3021,12 @@ export const useAppStore = create<AppState>()(
         // Mensagens dispensadas pelo utilizador nunca voltam, nem do disco.
         const allHiddenMessageIds = saved.hiddenMessageIds ?? current.hiddenMessageIds ?? {};
         const hiddenMessageIds = Object.fromEntries(
-          Object.entries(allHiddenMessageIds).filter(([cid]) => conversationIds.has(cid)),
+          Object.entries(allHiddenMessageIds)
+            .filter(([cid, ids]) => conversationIds.has(cid) && Array.isArray(ids))
+            .map(([cid, ids]) => [
+              cid,
+              capIdList(ids as string[], MAX_HIDDEN_MESSAGE_IDS_PER_CONVERSATION),
+            ]),
         );
         const messages = Object.fromEntries(
           Object.entries(dedupedMessages)
@@ -2789,7 +3058,13 @@ export const useAppStore = create<AppState>()(
           Object.entries(onlyForConversations(saved.readMessageIds ?? current.readMessageIds ?? {})).map(
             ([cid, ids]) => {
               const present = new Set((messages[cid] ?? []).map((m) => m.id));
-              return [cid, (Array.isArray(ids) ? ids : []).filter((mid) => present.has(mid))];
+              return [
+                cid,
+                capIdList(
+                  (Array.isArray(ids) ? ids : []).filter((mid) => present.has(mid)),
+                  MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+                ),
+              ];
             },
           ),
         );
@@ -2995,8 +3270,126 @@ export const useAppStore = create<AppState>()(
           authByAccount: {},
           connectingByAccount: {},
         };
-      },
-      migrate: (persisted) => persisted as never,
-    },
-  ),
-);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persistência diferida (substitui o setItem síncrono do middleware persist)  */
+/* -------------------------------------------------------------------------- */
+
+const APP_PERSIST_DEBOUNCE_MS = 800;
+const APP_PERSIST_MAX_WAIT_MS = 4000;
+
+/** Hidratação síncrona no arranque (sem flash de UI) com o mesmo merge antigo. */
+const bootRaw = readPersistedRaw();
+let bootSavedState: unknown;
+let bootHasSaved = false;
+let bootMigrated = false;
+if (bootRaw !== null) {
+  try {
+    const parsed = JSON.parse(bootRaw) as { state?: unknown; version?: unknown } | null;
+    if (parsed && typeof parsed === "object") {
+      bootHasSaved = true;
+      bootSavedState = parsed.state;
+      bootMigrated = typeof parsed.version === "number" && parsed.version !== APP_PERSIST_VERSION;
+    }
+  } catch (err) {
+    console.warn("[store] estado local inválido; a usar estado inicial", err);
+  }
+}
+{
+  const current = useAppStore.getState();
+  const merged = mergePersistedState(bootHasSaved ? bootSavedState : undefined, current);
+  useAppStore.setState(merged, true);
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistMaxTimer: ReturnType<typeof setTimeout> | null = null;
+let persistDirty = false;
+let lastPersistedSerialized: string | null = bootRaw;
+
+function clearPersistTimers(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (persistMaxTimer !== null) {
+    clearTimeout(persistMaxTimer);
+    persistMaxTimer = null;
+  }
+}
+
+/** Serializa e escreve só se o payload mudou; chamado por timer ou pagehide. */
+function flushPersistedState(): void {
+  clearPersistTimers();
+  if (!persistDirty) return;
+  persistDirty = false;
+  let serialized: string;
+  try {
+    serialized = JSON.stringify({
+      state: buildPersistedState(useAppStore.getState()),
+      version: APP_PERSIST_VERSION,
+    });
+  } catch (err) {
+    console.warn("[store] falha a serializar estado local", err);
+    return;
+  }
+  if (serialized === lastPersistedSerialized) return;
+  if (writePersistedRaw(serialized)) lastPersistedSerialized = serialized;
+}
+
+/** Debounce (800ms) com teto de espera (4s) durante escrita contínua. */
+function schedulePersist(): void {
+  persistDirty = true;
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushPersistedState();
+  }, APP_PERSIST_DEBOUNCE_MS);
+  if (persistMaxTimer === null) {
+    persistMaxTimer = setTimeout(() => {
+      persistMaxTimer = null;
+      flushPersistedState();
+    }, APP_PERSIST_MAX_WAIT_MS);
+  }
+}
+
+function persistedSlicesChanged(a: AppState, b: AppState): boolean {
+  return (
+    a.conversations !== b.conversations ||
+    a.messages !== b.messages ||
+    a.drafts !== b.drafts ||
+    a.draftSendAt !== b.draftSendAt ||
+    a.scheduledMessages !== b.scheduledMessages ||
+    a.extensions !== b.extensions ||
+    a.accounts !== b.accounts ||
+    a.hiddenMessageIds !== b.hiddenMessageIds ||
+    a.readMessageIds !== b.readMessageIds ||
+    a.pinnedMessageIds !== b.pinnedMessageIds ||
+    a.mutedConversationIds !== b.mutedConversationIds ||
+    a.hiddenConversationIds !== b.hiddenConversationIds ||
+    a.conversationArchiveOverrides !== b.conversationArchiveOverrides ||
+    a.unreadConversationIds !== b.unreadConversationIds
+  );
+}
+
+useAppStore.subscribe((state, previous) => {
+  if (persistedSlicesChanged(state, previous)) schedulePersist();
+});
+
+if (typeof window !== "undefined") {
+  const flushOnLeave = () => flushPersistedState();
+  window.addEventListener("pagehide", flushOnLeave);
+  window.addEventListener("beforeunload", flushOnLeave);
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPersistedState();
+  });
+}
+
+// Como o persist antigo: estado migrado de uma versão anterior é regravado
+// já normalizado (uma única escrita no arranque, não a cada set).
+if (bootHasSaved && bootMigrated) {
+  persistDirty = true;
+  flushPersistedState();
+}

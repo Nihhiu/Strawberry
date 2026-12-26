@@ -87,6 +87,7 @@ const pt = {
   "settings.tabExtensions": "Extensões",
   "settings.tabFeatures": "Funcionalidades",
   "settings.tabNotifications": "Notificações",
+  "settings.tabPerformance": "Desempenho",
   "settings.tabAbout": "Sobre",
   "settings.notifMaster": "Notificações para mensagens",
   "settings.notifMasterDesc": "Avisa quando chega uma mensagem nova (exceto na conversa aberta com a janela focada).",
@@ -636,6 +637,64 @@ const pt = {
   "settings.readReceiptsLabel": "Enviar confirmação de leitura ao servidor",
   "settings.readReceiptsDesc": "Quando lês uma mensagem aqui, o remetente recebe a confirmação de leitura na plataforma dele (visto/azul).",
   "settings.readReceiptsHelper": "Ligada por omissão. Desligada, podes ler sem o remetente saber. Só vale para extensões com a capability readReceipts e só para leituras feitas a partir de agora: ligar depois não envia confirmações atrasadas. A leitura local na app não muda.",
+
+  "settings.performance.intro":
+    "A aparência por omissão mantém tudo exatamente como está. Estas opções são voluntárias e servem para aliviar computadores mais fracos.",
+  "settings.performance.master": "Preset de desempenho",
+  "settings.performance.masterDesc":
+    "Escolhe um conjunto de reduções. O preset Padrão mantém a aparência original; cada preset ativa campos diferentes.",
+  "settings.performance.presetOff": "Padrão",
+  "settings.performance.presetOffDesc": "Aparência original, sem reduções.",
+  "settings.performance.presetLight": "Leve",
+  "settings.performance.presetLightDesc": "Animações ambiente e limite de memória do Signal.",
+  "settings.performance.presetBalanced": "Equilibrado",
+  "settings.performance.presetBalancedDesc":
+    "Adiciona brilho de digitação e refração sem filtro SVG.",
+  "settings.performance.presetMax": "Máximo",
+  "settings.performance.presetMaxDesc":
+    "Remove também os desfoques de fundo intensivos.",
+  "settings.performance.presetCustom":
+    "Personalizado — os interruptores abaixo não coincidem com nenhum preset.",
+  "settings.performance.presetHint":
+    "Podes continuar a afinar cada interruptor individualmente; o preset passa a Personalizado quando os campos geridos deixam de coincidir.",
+  "settings.performance.autoTitle": "Deteção automática",
+  "settings.performance.autoUnassessed": "Este computador ainda não foi avaliado.",
+  "settings.performance.autoCapable":
+    "Nenhuma redução automática foi necessária neste computador.",
+  "settings.performance.autoStatus":
+    "Perfil recomendado: {preset}. Aplicámos esse preset na primeira execução.",
+  "settings.performance.autoReevaluate": "Reavaliar computador",
+  "settings.performance.autoReevaluateToast": "Preset {preset} aplicado.",
+  "settings.performance.systemHint":
+    "Estas opções podem ser ajustadas individualmente. O spellcheck e a suspensão em segundo plano não são alterados pelos presets.",
+  "settings.performance.autoToastTitle": "Ajustámos o desempenho para este computador",
+  "settings.performance.autoToastDesc":
+    "Aplicámos o preset {preset}, começando pelas reduções menos visíveis. Podes desfazer ou rever em Definições → Desempenho.",
+  "settings.performance.autoToastOpen": "Ver definições",
+  "settings.performance.autoToastUndo": "Desfazer",
+  "settings.performance.visualSection": "Efeitos visuais",
+  "settings.performance.systemSection": "Aplicação",
+  "settings.performance.refraction": "Refração líquida (filtro SVG)",
+  "settings.performance.refractionDesc": "Desliga o filtro SVG de refração do vidro líquido.",
+  "settings.performance.backdropBlur": "Desfoques de fundo intensivos",
+  "settings.performance.backdropBlurDesc":
+    "Remove o desfoque de fundo (backdrop-filter) e troca grandes desfoques por gradientes leves.",
+  "settings.performance.ambientAnimations": "Animações ambiente",
+  "settings.performance.ambientAnimationsDesc":
+    "Para animações decorativas contínuas, como blobs e loops de fundo.",
+  "settings.performance.typingGlow": "Brilho de digitação",
+  "settings.performance.typingGlowDesc": "Remove o brilho animado dos campos de texto.",
+  "settings.performance.spellcheckUiLanguage": "Spellcheck só no idioma da interface",
+  "settings.performance.spellcheckUiLanguageDesc":
+    "Mantém apenas o dicionário do idioma da interface no spellcheck.",
+  "settings.performance.suspendBackground": "Suspender contas em segundo plano",
+  "settings.performance.suspendBackgroundDesc":
+    "Suspende os processos das contas enquanto a app está oculta ou minimizada.",
+  "settings.performance.suspendBackgroundWarning":
+    "As notificações e mensagens não chegam enquanto a app estiver oculta ou minimizada. As contas retomam automaticamente quando voltares a mostrar a app.",
+  "settings.performance.limitSignalMemory": "Limitar memória do Signal",
+  "settings.performance.limitSignalMemoryDesc":
+    "Aplica limites de memória JVM ao signal-cli; pode aplicar-se quando o bridge do Signal arrancar.",
 } as const;
 
 export type TranslationKey = keyof typeof pt;
@@ -726,6 +785,7 @@ const en: Dictionary = {
   "settings.tabExtensions": "Extensions",
   "settings.tabFeatures": "Features",
   "settings.tabNotifications": "Notifications",
+  "settings.tabPerformance": "Performance",
   "settings.tabAbout": "About",
   "settings.notifMaster": "Message notifications",
   "settings.notifMasterDesc": "Alert when a new message arrives (except in the open conversation with the window focused).",
@@ -1273,6 +1333,63 @@ const en: Dictionary = {
   "settings.readReceiptsLabel": "Send read receipts to the server",
   "settings.readReceiptsDesc": "When you read a message here, the sender gets a read receipt on their platform (seen/blue ticks).",
   "settings.readReceiptsHelper": "On by default. When off, you can read without the sender knowing. Only applies to extensions with the readReceipts capability and only to reads from now on: turning it on later does not send delayed receipts. Local read state in the app never changes.",
+
+  "settings.performance.intro":
+    "The default appearance keeps everything exactly as it is. These options are opt-in and help lighter or older computers.",
+  "settings.performance.master": "Performance preset",
+  "settings.performance.masterDesc":
+    "Choose a set of reductions. The Default preset keeps the original appearance; each preset enables different fields.",
+  "settings.performance.presetOff": "Default",
+  "settings.performance.presetOffDesc": "Original appearance, no reductions.",
+  "settings.performance.presetLight": "Light",
+  "settings.performance.presetLightDesc": "Ambient animations and Signal memory limit.",
+  "settings.performance.presetBalanced": "Balanced",
+  "settings.performance.presetBalancedDesc":
+    "Adds typing glow off and refraction without the SVG filter.",
+  "settings.performance.presetMax": "Maximum",
+  "settings.performance.presetMaxDesc": "Also removes heavy background blurs.",
+  "settings.performance.presetCustom":
+    "Custom — the switches below don't match any preset.",
+  "settings.performance.presetHint":
+    "You can still tune each switch individually; the preset becomes Custom when the managed fields no longer match.",
+  "settings.performance.autoTitle": "Automatic detection",
+  "settings.performance.autoUnassessed": "This computer hasn't been evaluated yet.",
+  "settings.performance.autoCapable":
+    "No automatic reductions were needed on this computer.",
+  "settings.performance.autoStatus":
+    "Recommended profile: {preset}. We applied that preset on first launch.",
+  "settings.performance.autoReevaluate": "Re-evaluate computer",
+  "settings.performance.autoReevaluateToast": "{preset} preset applied.",
+  "settings.performance.systemHint":
+    "These options can be adjusted individually. Spellcheck and background suspension are not changed by presets.",
+  "settings.performance.autoToastTitle": "We tailored performance for this computer",
+  "settings.performance.autoToastDesc":
+    "We applied the {preset} preset, starting with the least noticeable reductions. You can undo or review it in Settings → Performance.",
+  "settings.performance.autoToastOpen": "View settings",
+  "settings.performance.autoToastUndo": "Undo",
+  "settings.performance.visualSection": "Visual effects",
+  "settings.performance.systemSection": "Application",
+  "settings.performance.refraction": "Liquid refraction (SVG filter)",
+  "settings.performance.refractionDesc": "Turns off the liquid glass SVG refraction filter.",
+  "settings.performance.backdropBlur": "Heavy background blur",
+  "settings.performance.backdropBlurDesc":
+    "Removes backdrop blur (backdrop-filter) and swaps large blurs for light gradients.",
+  "settings.performance.ambientAnimations": "Ambient animations",
+  "settings.performance.ambientAnimationsDesc":
+    "Stops continuous decorative animations such as background blobs and loops.",
+  "settings.performance.typingGlow": "Typing glow",
+  "settings.performance.typingGlowDesc": "Removes the animated glow on text fields.",
+  "settings.performance.spellcheckUiLanguage": "Spellcheck UI language only",
+  "settings.performance.spellcheckUiLanguageDesc":
+    "Keeps only the interface language dictionary for spellcheck.",
+  "settings.performance.suspendBackground": "Suspend accounts in background",
+  "settings.performance.suspendBackgroundDesc":
+    "Suspends account processes while the app is hidden or minimised.",
+  "settings.performance.suspendBackgroundWarning":
+    "Notifications and messages will not arrive while the app is hidden or minimised. Accounts resume automatically when you show the app again.",
+  "settings.performance.limitSignalMemory": "Limit Signal memory",
+  "settings.performance.limitSignalMemoryDesc":
+    "Applies JVM memory limits to signal-cli; may take effect when the Signal bridge starts.",
 };
 
 export const DICTIONARY: Record<Language, Dictionary> = { pt, en };

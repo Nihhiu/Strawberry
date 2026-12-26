@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Copy, Palette, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { useThemeStore, type ThemeMode } from "../../lib/theme";
 import { useResolvedTheme } from "../../lib/theme-provider";
 import { GlassPicker } from "../preferences/GlassPicker";
@@ -31,6 +32,7 @@ export function ThemeCustomizer() {
   const setMode = useThemeStore((s) => s.setMode);
   const reset = useThemeStore((s) => s.reset);
   const resolved = useResolvedTheme();
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
 
   async function copyTokens() {
     const tokens = `:root {\n  --brand: #ff2d55;\n  --glass-mode: ${glass};\n  color-scheme: ${resolved};\n}`;
@@ -46,13 +48,27 @@ export function ThemeCustomizer() {
     <GlassPanel variant="liquid" radius="3xl" className="overflow-hidden p-5 sm:p-7">
       <div
         aria-hidden
-        className="pointer-events-none absolute -right-24 -top-28 size-72 rounded-full opacity-30 blur-[90px]"
-        style={{ background: "var(--accent-pink)" }}
+        className={cn(
+          "pointer-events-none absolute -right-24 -top-28 size-72 rounded-full opacity-30",
+          !disableBackdropBlur && "blur-[90px]",
+        )}
+        style={{
+          background: disableBackdropBlur
+            ? "radial-gradient(circle, var(--accent-pink), transparent 70%)"
+            : "var(--accent-pink)",
+        }}
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute -bottom-32 -left-20 size-72 rounded-full opacity-20 blur-[90px]"
-        style={{ background: "var(--accent-berry)" }}
+        className={cn(
+          "pointer-events-none absolute -bottom-32 -left-20 size-72 rounded-full opacity-20",
+          !disableBackdropBlur && "blur-[90px]",
+        )}
+        style={{
+          background: disableBackdropBlur
+            ? "radial-gradient(circle, var(--accent-berry), transparent 70%)"
+            : "var(--accent-berry)",
+        }}
       />
 
       <div className="relative">

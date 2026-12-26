@@ -69,12 +69,7 @@ export function useThickCaret() {
 
     let active: Editable | null = null;
     let frame = 0;
-    let followFrame = 0;
-    let lastGeometry = "";
     let restartTimer = 0;
-
-    const geometryOf = (el: Editable, rect = el.getBoundingClientRect()) =>
-      `${rect.left},${rect.top},${rect.width},${rect.height},${el.scrollLeft},${el.scrollTop}`;
 
     const hide = () => {
       bar.dataset.visible = "false";
@@ -94,7 +89,6 @@ export function useThickCaret() {
         hide();
         return;
       }
-      lastGeometry = geometryOf(el, rect);
 
       const isTextarea = el instanceof HTMLTextAreaElement;
       const padL = parseFloat(cs.paddingLeft) || 0;
@@ -151,31 +145,25 @@ export function useThickCaret() {
       if (!frame) frame = window.requestAnimationFrame(paint);
     };
 
-    // Overlays e animações de layout (popovers, altura animada, etc.) movem o
-    // campo sem disparar scroll/resize. Enquanto houver um campo focado,
-    // seguimos a sua posição por frame e só voltamos a medir o caret quando a
-    // geometria muda — mantém a barra colada ao texto em vez de ficar parada.
-    const follow = () => {
-      followFrame = 0;
-      const el = active;
-      if (!el || !el.isConnected || document.activeElement !== el) return;
-      if (geometryOf(el) !== lastGeometry) {
-        if (frame) {
-          window.cancelAnimationFrame(frame);
-          frame = 0;
-        }
-        paint();
+    // Event-driven tracking: no permanent rAF polling. Layout/overlay moves
+    // are caught by ResizeObserver on the field and its ancestors plus
+    // transition/animation events; text and caret moves by input/selection.
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (active) schedule();
+          })
+        : null;
+
+    const observeActive = (el: Editable | null) => {
+      if (!resizeObserver) return;
+      resizeObserver.disconnect();
+      if (!el) return;
+      let node: Element | null = el;
+      for (let depth = 0; node && depth < 4; depth += 1) {
+        resizeObserver.observe(node);
+        node = node.parentElement;
       }
-      followFrame = window.requestAnimationFrame(follow);
-    };
-
-    const startFollowing = () => {
-      if (!followFrame) followFrame = window.requestAnimationFrame(follow);
-    };
-
-    const stopFollowing = () => {
-      if (followFrame) window.cancelAnimationFrame(followFrame);
-      followFrame = 0;
     };
 
     const restartBlink = () => {
@@ -184,21 +172,20 @@ export function useThickCaret() {
       bar.style.animation = "";
       if (restartTimer) window.clearTimeout(restartTimer);
       restartTimer = window.setTimeout(schedule, RESTART_MS);
+      schedule();
     };
 
     const onFocusIn = (event: FocusEvent) => {
       if (!isEditable(event.target)) return;
       active = event.target;
-      lastGeometry = "";
+      observeActive(active);
       schedule();
-      startFollowing();
     };
 
     const onFocusOut = () => {
       active = null;
-      lastGeometry = "";
+      observeActive(null);
       hide();
-      stopFollowing();
     };
 
     const onEditableEvent = (event: Event) => {
@@ -216,13 +203,22 @@ export function useThickCaret() {
     document.addEventListener("keyup", onEditableEvent, true);
     document.addEventListener("click", onEditableEvent, true);
     document.addEventListener("select", onEditableEvent, true);
+    document.addEventListener("compositionstart", onEditableEvent, true);
+    document.addEventListener("compositionupdate", onEditableEvent, true);
+    document.addEventListener("compositionend", onEditableEvent, true);
     document.addEventListener("selectionchange", onGlobalEvent);
     document.addEventListener("scroll", onGlobalEvent, true);
+    document.addEventListener("transitionrun", onGlobalEvent, true);
+    document.addEventListener("transitionend", onGlobalEvent, true);
+    document.addEventListener("animationstart", onGlobalEvent, true);
+    document.addEventListener("animationend", onGlobalEvent, true);
+    document.addEventListener("visibilitychange", onGlobalEvent);
     window.addEventListener("resize", onGlobalEvent);
+    window.visualViewport?.addEventListener("resize", onGlobalEvent);
 
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
-      stopFollowing();
+      observeActive(null);
       if (restartTimer) window.clearTimeout(restartTimer);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
@@ -231,9 +227,18 @@ export function useThickCaret() {
       document.removeEventListener("keyup", onEditableEvent, true);
       document.removeEventListener("click", onEditableEvent, true);
       document.removeEventListener("select", onEditableEvent, true);
+      document.removeEventListener("compositionstart", onEditableEvent, true);
+      document.removeEventListener("compositionupdate", onEditableEvent, true);
+      document.removeEventListener("compositionend", onEditableEvent, true);
       document.removeEventListener("selectionchange", onGlobalEvent);
       document.removeEventListener("scroll", onGlobalEvent, true);
+      document.removeEventListener("transitionrun", onGlobalEvent, true);
+      document.removeEventListener("transitionend", onGlobalEvent, true);
+      document.removeEventListener("animationstart", onGlobalEvent, true);
+      document.removeEventListener("animationend", onGlobalEvent, true);
+      document.removeEventListener("visibilitychange", onGlobalEvent);
       window.removeEventListener("resize", onGlobalEvent);
+      window.visualViewport?.removeEventListener("resize", onGlobalEvent);
       document.documentElement.classList.remove("thick-caret-active");
       bar.remove();
       mirror.remove();

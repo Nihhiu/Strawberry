@@ -10,6 +10,7 @@ import {
 import { useReducedMotion } from "motion/react";
 import { Menu, PanelLeftOpen } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { IconButton } from "../ui/Button";
 
 /** 9 stops of the Strawberry Aurora, driven by the theme tokens. */
@@ -221,6 +222,9 @@ function LivingBerry({ label }: { label: string }) {
   const rawId = useId().replace(/:/g, "");
   const id = (name: string) => `empty-berry-${name}-${rawId}`;
   const reduceMotion = useReducedMotion() === true;
+  const disableAmbientAnimations = usePerformanceSettings((s) => s.disableAmbientAnimations);
+  const still = reduceMotion || disableAmbientAnimations;
+  const rootRef = useRef<HTMLButtonElement>(null);
 
   const nodes = useRef<MarkNodes>({
     gradient: null,
@@ -358,12 +362,22 @@ function LivingBerry({ label }: { label: string }) {
       });
     };
 
-    if (reduceMotion) {
+    if (still) {
+      // Static frame: keep lastNoise at 0 so feTurbulence is never mutated.
+      lastNoise = 0;
       paint(REST_TIME, 0, 26, 27, 1, 0);
       return;
     }
 
+    let onScreen = true;
+
+    const canRun = () => !document.hidden && onScreen;
+
     const draw = (now: number) => {
+      if (!canRun()) {
+        frame = 0;
+        return;
+      }
       const dt = clamp(0, 0.05, Math.max(0, (now - previous) / 1000));
       previous = now;
 
@@ -383,17 +397,33 @@ function LivingBerry({ label }: { label: string }) {
 
     const wake = () => {
       cancelAnimationFrame(frame);
+      frame = 0;
+      if (!canRun()) return;
       previous = performance.now();
-      if (!document.hidden) draw(previous);
+      draw(previous);
     };
+
+    const observer =
+      typeof IntersectionObserver !== "undefined" && rootRef.current
+        ? new IntersectionObserver((entries) => {
+            const entry = entries[entries.length - 1];
+            const next = entry ? entry.isIntersecting : true;
+            if (next === onScreen) return;
+            onScreen = next;
+            wake();
+          })
+        : null;
+    if (observer && rootRef.current) observer.observe(rootRef.current);
 
     wake();
     document.addEventListener("visibilitychange", wake);
     return () => {
       cancelAnimationFrame(frame);
+      frame = 0;
+      observer?.disconnect();
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [reduceMotion]);
+  }, [still]);
 
   const aimAt = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === "touch") return;
@@ -423,7 +453,7 @@ function LivingBerry({ label }: { label: string }) {
   };
 
   const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    if (reduceMotion) {
+    if (still) {
       setPulse(true);
       if (pulseTimer.current !== undefined) window.clearTimeout(pulseTimer.current);
       pulseTimer.current = window.setTimeout(() => {
@@ -447,6 +477,7 @@ function LivingBerry({ label }: { label: string }) {
 
   return (
     <button
+      ref={rootRef}
       type="button"
       aria-label={label}
       className="focus-aura inline-flex size-40 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-full border-0 bg-transparent p-0 outline-none"

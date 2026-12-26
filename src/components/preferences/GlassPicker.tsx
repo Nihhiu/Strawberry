@@ -1,21 +1,9 @@
+import type { CSSProperties } from "react";
 import { Check } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { GLASS_MODES, useThemeStore, type GlassMode } from "../../lib/theme";
 import { AuroraFrame } from "./AppearanceThumbnail";
-
-/** Classes standalone: não dependem de `data-glass` no <html>, para que a
- *  amostra de cada material seja fiel mesmo com outro material global ativo.
- *  Sem `z-*`/`isolate`/`opacity`/`transform` entre o vidro e o fundo colorido. */
-const SWATCH_CLASS: Record<GlassMode, string> = {
-  frost: "glass-frost",
-  mica: "glass-mica",
-  liquid: "glass-liquid",
-  clear: "glass-clear",
-  tinted: "glass-tinted",
-  smoked: "glass-smoked",
-  prism: "glass-prism",
-};
 
 const SWATCH_LABEL: Record<GlassMode, "prefs.glass.frost" | "prefs.glass.mica" | "prefs.glass.liquid" | "prefs.glass.clear" | "prefs.glass.tinted" | "prefs.glass.smoked" | "prefs.glass.prism"> = {
   frost: "prefs.glass.frost",
@@ -36,6 +24,56 @@ const SWATCH_DESC = {
   smoked: "prefs.glass.smokedDesc",
   prism: "prefs.glass.prismDesc",
 } as const;
+
+/** Lightweight, static (no backdrop-filter/SVG filter) preview surfaces that
+ *  approximate each material's tint without mounting heavy live glass. */
+export const LIGHT_GLASS_PREVIEW_STYLE: Record<GlassMode, CSSProperties> = {
+  frost: {
+    background:
+      "linear-gradient(135deg, color-mix(in srgb, var(--surface-panel) 82%, transparent), color-mix(in srgb, var(--surface-panel) 68%, transparent))",
+    border: "1px solid color-mix(in srgb, #ffffff 70%, transparent)",
+    boxShadow: "inset 0 1px 0 color-mix(in srgb, #ffffff 72%, transparent)",
+  },
+  mica: {
+    background:
+      "linear-gradient(180deg, color-mix(in srgb, var(--surface-panel) 94%, transparent), color-mix(in srgb, var(--surface-inset) 86%, transparent))",
+    border: "1px solid color-mix(in srgb, #ffffff 55%, transparent)",
+    boxShadow:
+      "inset 0 1px 0 color-mix(in srgb, #ffffff 58%, transparent), 0 4px 12px color-mix(in srgb, #2b0f18 12%, transparent)",
+  },
+  liquid: {
+    background:
+      "linear-gradient(135deg, color-mix(in srgb, #ffffff 28%, transparent) 0%, color-mix(in srgb, var(--surface-panel) 24%, transparent) 42%, color-mix(in srgb, var(--surface-panel) 34%, transparent) 100%)",
+    border: "1px solid color-mix(in srgb, #ffffff 40%, transparent)",
+    boxShadow:
+      "inset 0 1px 0 color-mix(in srgb, #ffffff 60%, transparent), inset 0 -1px 0 color-mix(in srgb, #ffffff 10%, transparent)",
+  },
+  clear: {
+    background:
+      "linear-gradient(135deg, color-mix(in srgb, #ffffff 34%, transparent) 0%, color-mix(in srgb, var(--surface-panel) 12%, transparent) 46%)",
+    border: "1px solid color-mix(in srgb, #ffffff 58%, transparent)",
+    boxShadow: "inset 0 1px 0 color-mix(in srgb, #ffffff 84%, transparent)",
+  },
+  tinted: {
+    background:
+      "linear-gradient(135deg, color-mix(in srgb, var(--brand) 34%, color-mix(in srgb, var(--surface-panel) 52%, transparent)) 0%, color-mix(in srgb, var(--brand) 12%, transparent) 100%)",
+    border: "1px solid color-mix(in srgb, var(--brand) 46%, #ffffff 32%)",
+    boxShadow:
+      "inset 0 1px 0 color-mix(in srgb, #ffffff 68%, transparent), 0 4px 12px color-mix(in srgb, var(--brand) 20%, transparent)",
+  },
+  smoked: {
+    background: "linear-gradient(180deg, rgb(38 27 33 / 0.94), rgb(20 14 18 / 0.9))",
+    border: "1px solid rgb(255 255 255 / 0.22)",
+    boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.28)",
+  },
+  prism: {
+    background:
+      "linear-gradient(115deg, color-mix(in srgb, var(--brand) 34%, transparent) 0%, color-mix(in srgb, var(--surface-panel) 28%, transparent) 30%, color-mix(in srgb, #6ee7ff 28%, transparent) 54%, color-mix(in srgb, #ffd166 32%, transparent) 74%, color-mix(in srgb, #b07cff 30%, transparent) 100%)",
+    border: "1px solid color-mix(in srgb, #ffffff 42%, transparent)",
+    boxShadow:
+      "inset 0 0 10px color-mix(in srgb, #ffffff 16%, transparent), 0 0 12px color-mix(in srgb, var(--brand) 14%, transparent)",
+  },
+};
 
 /** Sete miniaturas compactas com amostra visual sobre fundo colorido. */
 export function GlassPicker() {
@@ -70,13 +108,21 @@ export function GlassPicker() {
                       "linear-gradient(125deg, var(--accent-berry) 0%, var(--accent-peach) 34%, var(--accent-blush) 62%, var(--accent-rose) 100%)",
                   }}
                 >
-                  <span className="absolute -left-3 bottom-0 size-8 rounded-full bg-[var(--accent-milk)] blur-[8px]" />
-                  <span className="absolute -right-2 top-0 size-8 rounded-full bg-[var(--accent-pink)] blur-[8px]" />
                   <span
-                    className={cn(
-                      "absolute inset-x-1.5 top-1/2 h-5 -translate-y-1/2 rounded-[8px]",
-                      SWATCH_CLASS[mode.id],
-                    )}
+                    className="absolute -left-3 bottom-0 size-8 rounded-full"
+                    style={{
+                      background: "radial-gradient(circle, var(--accent-milk), transparent 70%)",
+                    }}
+                  />
+                  <span
+                    className="absolute -right-2 top-0 size-8 rounded-full"
+                    style={{
+                      background: "radial-gradient(circle, var(--accent-pink), transparent 70%)",
+                    }}
+                  />
+                  <span
+                    className="absolute inset-x-1.5 top-1/2 h-5 -translate-y-1/2 rounded-[8px]"
+                    style={LIGHT_GLASS_PREVIEW_STYLE[mode.id]}
                   />
                   {active && (
                     <span className="absolute right-1 top-1 inline-flex size-4 items-center justify-center rounded-full bg-panel text-berry shadow-card">

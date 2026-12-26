@@ -3435,3 +3435,143 @@
 [data-sonner-toast] {
   pointer-events: none !important;
 }
+
+/* ========================= PERFORMANCE MODES ============================= */
+/* Every rule below is gated by html[data-perf-*]. The default state
+   (refraction/backdrop/ambient/typing = on, previews = off) is untouched. */
+
+/* ---- Liquid refraction disabled ---------------------------------------- */
+/* Drop the ::before refractive layer (no SVG filter / backdrop refraction)
+   and restore the plain glass blur defined by the base material tokens. */
+:root[data-perf-refraction="off"] .glass-liquid::before,
+:root[data-perf-refraction="off"][data-glass="liquid"] .glass::before {
+  content: none !important;
+  display: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+
+:root[data-perf-refraction="off"]:not([data-perf-backdrop="off"]) .glass-liquid,
+:root[data-perf-refraction="off"]:not([data-perf-backdrop="off"])[data-glass="liquid"] .glass {
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-saturation, 145%))
+    brightness(var(--glass-brightness, 1)) !important;
+  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-saturation, 145%))
+    brightness(var(--glass-brightness, 1)) !important;
+}
+
+/* Aurora lens falls back to its clean gradient + blur (no URL filter). */
+:root[data-perf-refraction="off"] .aurora-lens--refract {
+  filter: none !important;
+}
+
+/* ---- Backdrop blur disabled -------------------------------------------- */
+:root[data-perf-backdrop="off"] *,
+:root[data-perf-backdrop="off"] *::before,
+:root[data-perf-backdrop="off"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Solid / near-opaque glass surfaces so text stays readable without blur. */
+:root[data-perf-backdrop="off"] :is(.glass, .glass-frost, .glass-mica, .glass-liquid, .glass-clear, .glass-tinted, .glass-prism) {
+  --glass-blur: 0px;
+  background-color: color-mix(in srgb, var(--surface-panel) 94%, transparent) !important;
+}
+
+:root[data-perf-backdrop="off"] :is(.glass-smoked, .glass.glass-smoked),
+:root[data-perf-backdrop="off"][data-glass="smoked"] .glass {
+  background-color: color-mix(in srgb, #140e12 94%, transparent) !important;
+}
+
+:root[data-perf-backdrop="off"] .app-header-glass {
+  background-color: color-mix(in srgb, var(--surface-canvas) 96%, transparent) !important;
+  background-image: none !important;
+}
+
+:root[data-perf-backdrop="off"] .settings-overlay {
+  background-color: rgb(18 11 15 / 0.62) !important;
+}
+
+/* Aurora surfaces: drop the backdrop layer and the blurred veil shapes; the
+   9-stop gradient, rims and sheen still carry the button/header identity. */
+:root[data-perf-backdrop="off"] .aurora-glass {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-perf-backdrop="off"] .aurora-veil {
+  display: none !important;
+}
+:root[data-perf-backdrop="off"] .aurora::before,
+:root[data-perf-backdrop="off"] .aurora-bloom {
+  filter: none !important;
+}
+:root[data-perf-backdrop="off"] .aurora-lens {
+  display: none !important;
+}
+
+/* Blurred radial gradients already fade to transparent; removing their blur
+   filter keeps a soft wash without a blur layer. */
+:root[data-perf-backdrop="off"] .empty-bloom,
+:root[data-perf-backdrop="off"] .incoming-vapor,
+:root[data-perf-backdrop="off"] .focus-vapor i,
+:root[data-perf-backdrop="off"] .typing-halo,
+:root[data-perf-backdrop="off"] .receipt-bloom {
+  filter: none !important;
+}
+
+/* Large Tailwind blur blobs in shared/unowned surfaces. */
+:root[data-perf-backdrop="off"] [class~="blur-[120px]"],
+:root[data-perf-backdrop="off"] [class~="blur-[130px]"],
+:root[data-perf-backdrop="off"] [class~="blur-[110px]"],
+:root[data-perf-backdrop="off"] [class~="blur-[90px]"],
+:root[data-perf-backdrop="off"] [class~="blur-[36px]"],
+:root[data-perf-backdrop="off"] [class~="blur-3xl"],
+:root[data-perf-backdrop="off"] [class~="blur-2xl"] {
+  filter: none !important;
+}
+
+/* ---- Ambient animations disabled --------------------------------------- */
+:root[data-perf-ambient="off"] :is(.animate-float, .animate-float-slow, .animate-breathe, .animate-typing),
+:root[data-perf-ambient="off"] .fluid-veil,
+:root[data-perf-ambient="off"] .fluid-mark-halo,
+:root[data-perf-ambient="off"] .fluid-mark-steam--calm i {
+  animation: none !important;
+}
+
+/* One-shot brand-mark gesture layers would otherwise linger without their
+   keyframes; hide them when ambient motion is off. */
+:root[data-perf-ambient="off"] .fluid-mark-steam--surge,
+:root[data-perf-ambient="off"] .fluid-mark-steam--stir,
+:root[data-perf-ambient="off"] .fluid-surge,
+:root[data-perf-ambient="off"] .fluid-shimmer,
+:root[data-perf-ambient="off"] .fluid-mark-burst,
+:root[data-perf-ambient="off"] .fluid-stir {
+  display: none !important;
+}
+
+/* Permanent will-change layers on message shells are only worth it while
+   backdrop/ambient effects are enabled. */
+:root[data-perf-backdrop="off"] .message-shell,
+:root[data-perf-backdrop="off"] .message-sweep,
+:root[data-perf-ambient="off"] .message-shell,
+:root[data-perf-ambient="off"] .message-sweep {
+  will-change: auto;
+}
+
+/* ---- Typing glow disabled ---------------------------------------------- */
+:root[data-perf-typing="off"] .focus-vapor {
+  display: none !important;
+  opacity: 0 !important;
+}
+:root[data-perf-typing="off"] .focus-gradient .focus-vapor i {
+  animation: none !important;
+  filter: none !important;
+  will-change: auto !important;
+}
+:root[data-perf-typing="off"] .focus-gradient[data-typing="true"] {
+  box-shadow:
+    0 0 0 0 transparent,
+    0 0 0 0 transparent,
+    0 0 0 0 transparent !important;
+}

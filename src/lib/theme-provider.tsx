@@ -1,5 +1,17 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { applyThemeToDocument, resolveTheme, useThemeStore, type ResolvedTheme } from "./theme";
+import {
+  applyPerformanceToDocument,
+  usePerformanceSettings,
+} from "./performanceSettings";
 
 const ResolvedThemeContext = createContext<ResolvedTheme>("light");
 
@@ -12,6 +24,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const accent = useThemeStore((s) => s.accent);
   const customColor = useThemeStore((s) => s.customColor);
   const glass = useThemeStore((s) => s.glass);
+  const disableLiquidRefraction = usePerformanceSettings((s) => s.disableLiquidRefraction);
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
+  const disableAmbientAnimations = usePerformanceSettings((s) => s.disableAmbientAnimations);
+  const disableTypingGlow = usePerformanceSettings((s) => s.disableTypingGlow);
 
   const [prefersDark, setPrefersDark] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -27,6 +43,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     applyThemeToDocument({ mode, accent, customColor, glass, prefersDark });
   }, [mode, accent, customColor, glass, prefersDark]);
+
+  useLayoutEffect(() => {
+    applyPerformanceToDocument({
+      disableLiquidRefraction,
+      disableBackdropBlur,
+      disableAmbientAnimations,
+      disableTypingGlow,
+    });
+  }, [
+    disableLiquidRefraction,
+    disableBackdropBlur,
+    disableAmbientAnimations,
+    disableTypingGlow,
+  ]);
 
   const resolved = useMemo(() => resolveTheme(mode, prefersDark), [mode, prefersDark]);
 

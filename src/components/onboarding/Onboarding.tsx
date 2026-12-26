@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { BUILTIN_MANIFESTS, builtinInstalled } from "../../lib/extensions/manifest";
 import { useI18n, type TranslationKey } from "../../lib/i18n";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { defaultName, useProfileStore } from "../../lib/profile";
 import { useAppStore } from "../../lib/store";
 import { useThemeStore, type GlassMode } from "../../lib/theme";
 import { useResolvedTheme } from "../../lib/theme-provider";
-import { GlassPicker } from "../preferences/GlassPicker";
+import { GlassPicker, LIGHT_GLASS_PREVIEW_STYLE } from "../preferences/GlassPicker";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
 import { NotificationSoundControls } from "../preferences/NotificationSoundControls";
@@ -34,25 +35,26 @@ const STEP_META: Record<Step, { title: TranslationKey; description: TranslationK
   5: { title: "onboarding.step5Title", description: "onboarding.step5Desc" },
 };
 
-const PREVIEW_GLASS: Record<GlassMode, string> = {
-  frost: "glass-frost",
-  mica: "glass-mica",
-  liquid: "glass-liquid",
-  clear: "glass-clear",
-  tinted: "glass-tinted",
-  smoked: "glass-smoked",
-  prism: "glass-prism",
-};
-
 /** Mini-shell que reage em tempo real ao tema e ao material de vidro escolhidos.
- *  Usa classe `.glass-*` autónoma sobre um fundo colorido, sem antepassados
- *  com `z-*`, `isolate`, `opacity` ou `transform` entre o vidro e o backdrop. */
+ *  Usa superfícies leves estáticas (sem filtros SVG nem backdrop-filter) para
+ *  mostrar o material sem montar vidro real pesado durante a configuração. */
 function LivePreview({ glass, resolved }: { glass: GlassMode; resolved: "light" | "dark" }) {
   const { t } = useI18n();
   const name = useProfileStore((s) => s.name);
   const language = useProfileStore((s) => s.language);
   const displayName = name.trim() || defaultName(language);
   const themeLabel = resolved === "dark" ? t("prefs.themeDark") : t("prefs.themeLight");
+  const smokedLabelVars =
+    glass === "smoked"
+      ? ({
+          "--glass-label-ink": "#fbf7f4",
+          "--glass-label-muted": "#c9bfc3",
+        } as unknown as CSSProperties)
+      : undefined;
+  const lightSurfaceStyle = {
+    ...LIGHT_GLASS_PREVIEW_STYLE[glass],
+    ...(smokedLabelVars ?? {}),
+  };
 
   return (
     <div className="space-y-2">
@@ -68,17 +70,22 @@ function LivePreview({ glass, resolved }: { glass: GlassMode; resolved: "light" 
       >
         <span
           aria-hidden
-          className="absolute -left-6 -top-8 size-32 rounded-full bg-[var(--accent-berry)]/35 blur-[36px]"
+          className="absolute -left-6 -top-8 size-32 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle, color-mix(in srgb, var(--accent-berry) 35%, transparent), transparent 70%)",
+          }}
         />
         <span
           aria-hidden
-          className="absolute -bottom-10 right-0 size-36 rounded-full bg-[var(--accent-peach)] blur-[36px]"
+          className="absolute -bottom-10 right-0 size-36 rounded-full"
+          style={{
+            background: "radial-gradient(circle, var(--accent-peach), transparent 70%)",
+          }}
         />
         <div
-          className={cn(
-            "relative flex w-[min(88%,360px)] items-center gap-3 rounded-[14px] px-4 py-3",
-            PREVIEW_GLASS[glass],
-          )}
+          className="relative flex w-[min(88%,360px)] items-center gap-3 rounded-[14px] px-4 py-3"
+          style={lightSurfaceStyle}
         >
           <BrandMark size={24} className="shrink-0" />
           <div className="min-w-0 flex-1">
@@ -136,6 +143,8 @@ function OnboardingFlow() {
   const resolved = useResolvedTheme();
   const glass = useThemeStore((s) => s.glass);
   const completeOnboarding = useProfileStore((s) => s.completeOnboarding);
+  const disableAmbientAnimations = usePerformanceSettings((s) => s.disableAmbientAnimations);
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
 
   const meta = STEP_META[step];
   const isLast = step === STEPS.length;
@@ -261,11 +270,19 @@ function OnboardingFlow() {
       {/* Dois blooms difusos atrás dos painéis */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div
-          className="absolute -left-24 top-[-14%] size-[520px] animate-float-slow rounded-full opacity-45 blur-[120px]"
+          className={cn(
+            "absolute -left-24 top-[-14%] size-[520px] rounded-full opacity-45",
+            !disableAmbientAnimations && "animate-float-slow",
+            !disableBackdropBlur && "blur-[120px]",
+          )}
           style={{ background: "radial-gradient(circle, var(--accent-pink), transparent 65%)" }}
         />
         <div
-          className="absolute -right-20 bottom-[-18%] size-[560px] animate-float-slow rounded-full opacity-35 blur-[130px]"
+          className={cn(
+            "absolute -right-20 bottom-[-18%] size-[560px] rounded-full opacity-35",
+            !disableAmbientAnimations && "animate-float-slow",
+            !disableBackdropBlur && "blur-[130px]",
+          )}
           style={{
             background: "radial-gradient(circle, var(--accent-peach), transparent 65%)",
             animationDelay: "-6s",
@@ -502,7 +519,9 @@ function OnboardingFlow() {
                     <ExtensionsStep selectedIds={selectedIds} onToggle={toggleExtension} />
                   )}
                   {step === 4 && <AccountsStep selectedIds={selectedIds} />}
-                  {step === 5 && <SettingsTourStep />}
+                  {step === 5 && (
+                    <SettingsTourStep ambientDisabled={disableAmbientAnimations} />
+                  )}
                 </motion.section>
               </AnimatePresence>
             </div>

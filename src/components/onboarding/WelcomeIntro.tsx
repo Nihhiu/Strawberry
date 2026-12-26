@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 
 const LETTER_STAGGER = 0.05;
 const STEP_MS = 2800;
@@ -10,6 +12,8 @@ const STEP_MS = 2800;
 export function WelcomeIntro({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
   const reduced = useReducedMotion() ?? false;
+  const disableAmbientAnimations = usePerformanceSettings((s) => s.disableAmbientAnimations);
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
   const [leaving, setLeaving] = useState(false);
   const text = t("onboarding.welcome");
 
@@ -52,11 +56,19 @@ export function WelcomeIntro({ onDone }: { onDone: () => void }) {
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div
-          className="absolute -left-24 top-[-14%] size-[520px] animate-float-slow rounded-full opacity-45 blur-[120px]"
+          className={cn(
+            "absolute -left-24 top-[-14%] size-[520px] rounded-full opacity-45",
+            !disableAmbientAnimations && "animate-float-slow",
+            !disableBackdropBlur && "blur-[120px]",
+          )}
           style={{ background: "radial-gradient(circle, var(--accent-pink), transparent 65%)" }}
         />
         <div
-          className="absolute -right-20 bottom-[-18%] size-[560px] animate-float-slow rounded-full opacity-35 blur-[130px]"
+          className={cn(
+            "absolute -right-20 bottom-[-18%] size-[560px] rounded-full opacity-35",
+            !disableAmbientAnimations && "animate-float-slow",
+            !disableBackdropBlur && "blur-[130px]",
+          )}
           style={{
             background: "radial-gradient(circle, var(--accent-peach), transparent 65%)",
             animationDelay: "-6s",

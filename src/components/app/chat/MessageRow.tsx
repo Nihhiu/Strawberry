@@ -1,16 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from "motion/react";
 import { Copy, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
 import type { Capability, Message } from "../../../lib/providers/types";
-import { useAppStore } from "../../../lib/store";
 import {
   MOTION,
   SPRINGS,
   messageMotionKey,
   reducedTransition,
+  type MessageLiveEvent,
 } from "../../../lib/messageMotion";
 import { MessageToolbar, type ToolbarAction } from "../../ui/MessageToolbar";
 import type { LightboxImage } from "./BubbleImage";
@@ -25,12 +25,14 @@ function TombstonePill({
   message,
   animate,
   reduceMotion,
+  enableLayout,
   onRemove,
   onEnter,
 }: {
   message: Message;
   animate: boolean;
   reduceMotion: boolean;
+  enableLayout: boolean;
   onRemove: (message: Message) => void;
   onEnter?: (node: HTMLDivElement | null) => void;
 }) {
@@ -54,7 +56,7 @@ function TombstonePill({
   return (
     <motion.div
       ref={pillRef}
-      layout
+      layout={enableLayout}
       initial={
         animate
           ? reduceMotion
@@ -127,6 +129,11 @@ export interface MessageRowProps {
   hits?: Array<[number, number]>;
   activeOrdinal?: number;
   reduceMotion: boolean;
+  /** Evento live da row, subscrito uma única vez na ConversationPane. */
+  liveEvent?: MessageLiveEvent;
+  /** Row antiga fora da janela recente: sem projeção de layout e com
+   *  content-visibility para saltar layout/paint enquanto está fora do ecrã. */
+  historical: boolean;
   onReact: (message: Message) => void;
   onReply: (message: Message) => void;
   onTogglePin: (message: Message) => void;
@@ -138,7 +145,7 @@ export interface MessageRowProps {
   onOpenImage: (image: LightboxImage) => void;
 }
 
-export function MessageRow({
+export const MessageRow = memo(function MessageRow({
   message,
   prev,
   next,
@@ -155,6 +162,8 @@ export function MessageRow({
   hits,
   activeOrdinal,
   reduceMotion,
+  liveEvent,
+  historical,
   onReact,
   onReply,
   onTogglePin,
@@ -167,10 +176,6 @@ export function MessageRow({
 }: MessageRowProps) {
   const { t } = useI18n();
   const motionKey = messageMotionKey(message);
-  const liveEvent = useAppStore((s) => {
-    const event = s.liveEvents[motionKey];
-    return event && event.conversationId === message.conversationId ? event : undefined;
-  });
   const isPresent = useIsPresent();
 
   const isDeleted = isDeletedMessage(message);
@@ -378,10 +383,18 @@ export function MessageRow({
 
   return (
     <motion.div
-      layout="position"
+      layout={historical ? false : "position"}
       data-message-id={message.id}
       data-motion-key={motionKey}
-      style={{ transformOrigin: isOutgoing ? "100% 100%" : "0% 100%" }}
+      style={{
+        transformOrigin: isOutgoing ? "100% 100%" : "0% 100%",
+        ...(historical
+          ? {
+              contentVisibility: "auto" as const,
+              containIntrinsicSize: "auto 96px",
+            }
+          : null),
+      }}
       transition={{ layout: reduceMotion ? { duration: 0 } : SPRINGS.layout }}
       exit={
         reduceMotion
@@ -434,6 +447,7 @@ export function MessageRow({
               message={message}
               animate={animateDelete}
               reduceMotion={reduceMotion}
+              enableLayout={!historical}
               onRemove={onDeleteLocal}
               onEnter={handleTombstoneEnter}
             />
@@ -484,4 +498,4 @@ export function MessageRow({
       </motion.div>
     </motion.div>
   );
-}
+});

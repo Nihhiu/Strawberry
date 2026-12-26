@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::io::{BufRead, BufReader, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,7 +67,56 @@ impl BridgeProc {
     }
 }
 
-struct Bridges(Mutex<HashMap<String, BridgeProc>>);
+/// Interruptores de desempenho/memória geridos pela app (opt-in).
+struct PerformanceSettings {
+    /// Passa STRAWBERRY_SIGNAL_LIMIT_MEMORY=1 aos processos Node das bridges
+    /// para o signal-cli (rpc.mjs) arrancar a JVM com limites conservadores.
+    /// Aplica-se ao próximo arranque do processo (não reinicia um signal-cli já vivo).
+    signal_memory_limit: AtomicBool,
+}
+
+impl PerformanceSettings {
+    fn new() -> Self {
+        Self {
+            signal_memory_limit: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Dados necessários para voltar a arrancar exatamente uma bridge que estava
+/// a correr quando a app ficou oculta/minimizada (suspensão opt-in).
+#[derive(Clone)]
+struct BridgeSpawnSpec {
+    id: String,
+    dir: Option<String>,
+    stdio: bool,
+    session_dir: Option<String>,
+}
+
+struct Bridges {
+    /// Processos/threads nativos vivos, por id de conta.
+    procs: Mutex<HashMap<String, BridgeProc>>,
+    /// Últimos parâmetros de arranque de cada processo vivo.
+    specs: Mutex<HashMap<String, BridgeSpawnSpec>>,
+    /// Contas que estavam a correr quando suspendemos (para retomar).
+    suspended_specs: Mutex<HashMap<String, BridgeSpawnSpec>>,
+    /// True enquanto as bridges estão suspensas por estarem em segundo plano.
+    suspended: AtomicBool,
+    /// Serializa start/stop/suspend/resume (evita corridas entre comandos).
+    lifecycle: Mutex<()>,
+}
+
+impl Bridges {
+    fn new() -> Self {
+        Self {
+            procs: Mutex::new(HashMap::new()),
+            specs: Mutex::new(HashMap::new()),
+            suspended_specs: Mutex::new(HashMap::new()),
+            suspended: AtomicBool::new(false),
+            lifecycle: Mutex::new(()),
+        }
+    }
+}
 
 /// Fallback id -> pasta da bridge, para manifestos persistidos antigos sem
 /// `localBridgeDir`. Manifestos novos declaram a pasta no próprio manifesto.
@@ -244,6 +293,7 @@ fn spawn_bridge(
     id: &str,
     dir: Option<String>,
     session_dir: Option<PathBuf>,
+    signal_memory_limit: bool,
 ) -> Result<Child, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
@@ -289,6 +339,9 @@ fn spawn_bridge(
         .stderr(stderr);
     if let Some(session) = session_dir {
         cmd.env("STRAWBERRY_SESSION_DIR", session);
+    }
+    if signal_memory_limit {
+        cmd.env("STRAWBERRY_SIGNAL_LIMIT_MEMORY", "1");
     }
     #[cfg(windows)]
     {
@@ -340,6 +393,7 @@ fn spawn_bridge_stdio(
     dir: Option<String>,
     session_dir: Option<PathBuf>,
     app: AppHandle,
+    signal_memory_limit: bool,
 ) -> Result<BridgeProc, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
@@ -366,6 +420,9 @@ fn spawn_bridge_stdio(
         .stderr(stderr);
     if let Some(session) = session_dir {
         cmd.env("STRAWBERRY_SESSION_DIR", session);
+    }
+    if signal_memory_limit {
+        cmd.env("STRAWBERRY_SIGNAL_LIMIT_MEMORY", "1");
     }
     #[cfg(windows)]
     {
@@ -452,8 +509,43 @@ fn start_bridge(
     session_dir: Option<String>,
     app: AppHandle,
     bridges: State<'_, Bridges>,
+    settings: State<'_, PerformanceSettings>,
 ) -> Result<String, String> {
-    let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+    let bridges = bridges.inner();
+    let settings = settings.inner();
+    let _lifecycle = bridges
+        .lifecycle
+        .lock()
+        .map_err(|_| "estado bloqueado".to_string())?;
+    let spec = BridgeSpawnSpec {
+        id: id.clone(),
+        dir,
+        stdio,
+        session_dir,
+    };
+    if bridges.suspended.load(Ordering::SeqCst) {
+        let mut specs = bridges
+            .suspended_specs
+            .lock()
+            .map_err(|_| "estado bloqueado".to_string())?;
+        specs.insert(id.clone(), spec);
+        return Ok(format!(
+            "{id} suspenso (app em segundo plano) — arranca quando a app voltar"
+        ));
+    }
+    start_bridge_locked(spec, &app, bridges, settings)
+}
+
+/// Núcleo de arranque (chamado por `start_bridge` e pela retoma após suspensão,
+/// já com `bridges.lifecycle` bloqueado pelo chamador).
+fn start_bridge_locked(
+    spec: BridgeSpawnSpec,
+    app: &AppHandle,
+    bridges: &Bridges,
+    settings: &PerformanceSettings,
+) -> Result<String, String> {
+    let id = spec.id.clone();
+    let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
     let already = match map.get_mut(&id) {
         Some(BridgeProc::Process { child, .. }) => match child.try_wait() {
             Ok(None) => Some(format!("{id} já estava a correr (pid {})", child.id())),
@@ -483,7 +575,16 @@ fn start_bridge(
                 stop.store(true, Ordering::SeqCst);
             }
         }
+        if let Ok(mut specs) = bridges.specs.lock() {
+            specs.remove(&id);
+        }
     }
+
+    let remember_spec = |spec: BridgeSpawnSpec| {
+        if let Ok(mut specs) = bridges.specs.lock() {
+            specs.insert(spec.id.clone(), spec);
+        }
+    };
 
     // M5a: Telegram nativo Rust in-process (sem processo Node). O frontend
     // pede stdio como para as outras bridges do harness; aqui intercetamos
@@ -491,7 +592,7 @@ fn start_bridge(
     let native_enabled = std::env::var("STRAWBERRY_NATIVE")
         .map(|v| v != "0")
         .unwrap_or(true);
-    if stdio && id == native_telegram::PROVIDER_ID && native_enabled {
+    if spec.stdio && id == native_telegram::PROVIDER_ID && native_enabled {
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(native_telegram::BotState::default()));
         {
@@ -504,11 +605,12 @@ fn start_bridge(
             id.clone(),
             BridgeProc::NativeTelegram { stop, state },
         );
+        remember_spec(spec);
         return Ok(format!("{id} arrancou (nativo Rust in-process)"));
     }
 
     // M5b: Matrix nativo Rust in-process (thread de /sync, sem processo Node).
-    if stdio && id == native_matrix::PROVIDER_ID && native_enabled {
+    if spec.stdio && id == native_matrix::PROVIDER_ID && native_enabled {
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(native_matrix::MatrixState::new()));
         {
@@ -521,11 +623,12 @@ fn start_bridge(
             id.clone(),
             BridgeProc::NativeMatrix { stop, state },
         );
+        remember_spec(spec);
         return Ok(format!("{id} arrancou (nativo Rust in-process)"));
     }
 
     // M5b: Email nativo Rust in-process (polling IMAP + SMTP, sem processo Node).
-    if stdio && id == native_email::PROVIDER_ID && native_enabled {
+    if spec.stdio && id == native_email::PROVIDER_ID && native_enabled {
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(native_email::EmailState::new()));
         {
@@ -538,23 +641,136 @@ fn start_bridge(
             id.clone(),
             BridgeProc::NativeEmail { stop, state },
         );
+        remember_spec(spec);
         return Ok(format!("{id} arrancou (nativo Rust in-process)"));
     }
 
     let root = project_root()?;
-    let session_abs = resolve_session_dir(&root, session_dir.as_deref())?;
-    let proc_ = if stdio {
-        spawn_bridge_stdio(&id, dir, session_abs, app)?
+    let session_abs = resolve_session_dir(&root, spec.session_dir.as_deref())?;
+    let signal_memory_limit = settings.signal_memory_limit.load(Ordering::SeqCst);
+    let proc_ = if spec.stdio {
+        spawn_bridge_stdio(
+            &id,
+            spec.dir.clone(),
+            session_abs,
+            app.clone(),
+            signal_memory_limit,
+        )?
     } else {
-        BridgeProc::http(spawn_bridge(&id, dir, session_abs)?)
+        BridgeProc::http(spawn_bridge(
+            &id,
+            spec.dir.clone(),
+            session_abs,
+            signal_memory_limit,
+        )?)
     };
     let (pid, modo) = match &proc_ {
-        BridgeProc::Process { child, .. } => (child.id(), if stdio { "stdio" } else { "http" }),
+        BridgeProc::Process { child, .. } => (child.id(), if spec.stdio { "stdio" } else { "http" }),
         BridgeProc::NativeTelegram { .. } | BridgeProc::NativeMatrix { .. }
             | BridgeProc::NativeEmail { .. } => (0, "nativo"),
     };
     map.insert(id.clone(), proc_);
+    remember_spec(spec);
     Ok(format!("{id} arrancou ({modo}, pid {pid})"))
+}
+
+/// Interruptor opt-in: limites conservadores de memória JVM para o signal-cli.
+/// Aplica-se aos próximos processos Node arrancados (não reinicia um signal-cli
+/// já em execução; para aplicar já, basta desligar/ligar a extensão na app).
+#[tauri::command]
+fn set_signal_memory_limit(
+    enabled: bool,
+    settings: State<'_, PerformanceSettings>,
+) -> Result<String, String> {
+    let settings = settings.inner();
+    let previous = settings.signal_memory_limit.swap(enabled, Ordering::SeqCst);
+    let state_txt = if enabled { "ligado" } else { "desligado" };
+    if previous == enabled {
+        Ok(format!("limite de memória do Signal: {state_txt} (sem alteração)"))
+    } else {
+        Ok(format!(
+            "limite de memória do Signal {state_txt} — aplica-se ao próximo arranque do signal-cli"
+        ))
+    }
+}
+
+/// Suspende/retoma todas as bridges locais geridas (opt-in para segundo plano).
+/// Suspender mata as árvores de processos vivas e guarda os parâmetros de
+/// arranque; retomar volta a arrancar exatamente essas contas (as que entretanto
+/// foram paradas/desligadas pelo utilizador não voltam).
+#[tauri::command]
+fn set_bridges_suspended(
+    suspended: bool,
+    app: AppHandle,
+    bridges: State<'_, Bridges>,
+    settings: State<'_, PerformanceSettings>,
+) -> Result<String, String> {
+    let bridges = bridges.inner();
+    let settings = settings.inner();
+    let _lifecycle = bridges
+        .lifecycle
+        .lock()
+        .map_err(|_| "estado bloqueado".to_string())?;
+
+    if suspended {
+        if bridges.suspended.load(Ordering::SeqCst) {
+            return Ok("bridges já estavam suspensas".to_string());
+        }
+        let mut procs = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let mut specs = bridges.specs.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let mut suspended_specs = bridges
+            .suspended_specs
+            .lock()
+            .map_err(|_| "estado bloqueado".to_string())?;
+        bridges.suspended.store(true, Ordering::SeqCst);
+        let mut stopped = 0usize;
+        for (id, proc_) in procs.drain() {
+            stopped += 1;
+            if let Some(spec) = specs.remove(&id) {
+                suspended_specs.insert(id.clone(), spec);
+            }
+            match proc_ {
+                BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
+                BridgeProc::NativeTelegram { stop, .. }
+                | BridgeProc::NativeMatrix { stop, .. }
+                | BridgeProc::NativeEmail { stop, .. } => {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        Ok(format!("bridges suspensas ({stopped} paradas)"))
+    } else {
+        if !bridges.suspended.swap(false, Ordering::SeqCst) {
+            return Ok("bridges já estavam ativas".to_string());
+        }
+        let specs: Vec<BridgeSpawnSpec> = {
+            let mut pending = bridges
+                .suspended_specs
+                .lock()
+                .map_err(|_| "estado bloqueado".to_string())?;
+            pending.drain().map(|(_, spec)| spec).collect()
+        };
+        let mut started = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for spec in specs {
+            let id = spec.id.clone();
+            match start_bridge_locked(spec, &app, bridges, settings) {
+                Ok(_) => started += 1,
+                Err(err) => {
+                    eprintln!("[bridges] retomar {id} falhou: {err}");
+                    errors.push(format!("{id}: {err}"));
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(format!("bridges retomadas ({started})"))
+        } else {
+            Ok(format!(
+                "bridges retomadas ({started}), falhas: {}",
+                errors.join("; ")
+            ))
+        }
+    }
 }
 
 /// Chamada RPC a uma bridge em modo stdio (mesmos métodos do dispatch do
@@ -570,7 +786,7 @@ async fn bridge_rpc(
 ) -> Result<Value, String> {
     // M5a: provider nativo despacha em memória (spawn_blocking), sem canal.
     let native_state = {
-        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
         match map.get(&id) {
             Some(BridgeProc::NativeTelegram { state, .. }) => Some(Arc::clone(state)),
             _ => None,
@@ -586,7 +802,7 @@ async fn bridge_rpc(
     }
     // M5b: provider Matrix nativo despacha em memória (spawn_blocking), sem canal.
     let matrix_state = {
-        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
         match map.get(&id) {
             Some(BridgeProc::NativeMatrix { state, .. }) => Some(Arc::clone(state)),
             _ => None,
@@ -602,7 +818,7 @@ async fn bridge_rpc(
     }
     // M5b: provider Email nativo despacha em memória (spawn_blocking), sem canal.
     let email_state = {
-        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
         match map.get(&id) {
             Some(BridgeProc::NativeEmail { state, .. }) => Some(Arc::clone(state)),
             _ => None,
@@ -617,7 +833,7 @@ async fn bridge_rpc(
         .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
     }
     let (stdin, pending, next_id) = {
-        let map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
         let proc_ = map
             .get(&id)
             .ok_or_else(|| format!("bridge {id} não está a correr"))?;
@@ -679,8 +895,26 @@ async fn bridge_rpc(
 
 #[tauri::command]
 fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String> {
-    let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
-    match map.remove(&id) {
+    let bridges = bridges.inner();
+    let _lifecycle = bridges
+        .lifecycle
+        .lock()
+        .map_err(|_| "estado bloqueado".to_string())?;
+    // Se a conta estava guardada por estar suspensa, parar remove-a da lista
+    // de retoma (não deve voltar quando a app ficar visível).
+    let suspended_removed = bridges
+        .suspended_specs
+        .lock()
+        .map(|mut s| s.remove(&id).is_some())
+        .unwrap_or(false);
+    if let Ok(mut specs) = bridges.specs.lock() {
+        specs.remove(&id);
+    }
+    let removed = {
+        let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
+        map.remove(&id)
+    };
+    match removed {
         Some(BridgeProc::Process { mut child, .. }) => {
             kill_child_tree(&mut child);
             Ok(format!("{id} parado"))
@@ -690,13 +924,14 @@ fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String
             stop.store(true, Ordering::SeqCst);
             Ok(format!("{id} parado (nativo Rust)"))
         }
+        None if suspended_removed => Ok(format!("{id} parado (estava suspenso)")),
         None => Ok(format!("{id} não estava a correr")),
     }
 }
 
 #[tauri::command]
 fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String> {
-    let mut map = bridges.0.lock().map_err(|_| "estado bloqueado".to_string())?;
+    let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
     match map.get_mut(&id) {
         Some(BridgeProc::Process { child, .. }) => Ok(matches!(child.try_wait(), Ok(None))),
         Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
@@ -708,8 +943,13 @@ fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String
 }
 
 /// Cauda do log da bridge (mostrada na app quando o arranque falha).
+/// Lê apenas os últimos 32 KiB do ficheiro (em vez do log inteiro) e devolve
+/// os últimos 6000 caracteres — o mesmo que a app mostrava antes, sem carregar
+/// logs potencialmente enormes para memória.
 #[tauri::command]
 fn bridge_logs(id: String) -> Result<String, String> {
+    const LOG_TAIL_BYTES: u64 = 32 * 1024;
+    const LOG_TAIL_CHARS: usize = 6000;
     let Ok(root) = project_root() else {
         return Ok(String::new());
     };
@@ -717,10 +957,23 @@ fn bridge_logs(id: String) -> Result<String, String> {
     let Ok(mut file) = std::fs::File::open(&path) else {
         return Ok(String::new());
     };
-    let mut bytes = Vec::new();
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(LOG_TAIL_BYTES);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| format!("falha a posicionar no log da bridge: {e}"))?;
+    }
+    let mut bytes = Vec::with_capacity((len - start) as usize);
     file.read_to_end(&mut bytes).map_err(|e| format!("falha a ler log da bridge: {e}"))?;
     let text = String::from_utf8_lossy(&bytes);
-    let tail: String = text.chars().rev().take(6000).collect::<String>().chars().rev().collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(LOG_TAIL_CHARS)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
     Ok(tail)
 }
 
@@ -875,14 +1128,17 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(Bridges(Mutex::new(HashMap::new())))
+        .manage(Bridges::new())
+        .manage(PerformanceSettings::new())
         .invoke_handler(tauri::generate_handler![
             start_bridge,
             stop_bridge,
             bridge_status,
             bridge_logs,
             bridge_rpc,
-            import_extension_files
+            import_extension_files,
+            set_signal_memory_limit,
+            set_bridges_suspended
         ])
         .build(tauri::generate_context!())
         .expect("error while building Strawberry");
@@ -891,7 +1147,7 @@ pub fn run() {
         // Ao fechar a app, parar todas as bridges geridas (sem órfãos).
         if matches!(event, RunEvent::Exit) {
             if let Some(state) = handle.try_state::<Bridges>() {
-                if let Ok(mut map) = state.0.lock() {
+                if let Ok(mut map) = state.procs.lock() {
                     for (_, proc_) in map.drain() {
                         match proc_ {
                             BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),

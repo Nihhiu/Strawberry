@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowDown, Paperclip, Sparkles, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import { usePerformanceSettings } from "../../../lib/performanceSettings";
 import type { Conversation, Message } from "../../../lib/providers/types";
 import { useProfileStore } from "../../../lib/profile";
 import { useAppStore } from "../../../lib/store";
@@ -24,6 +25,10 @@ const EMPTY_MESSAGES: Message[] = [];
 /** Duração do clarão de vapor ao chegar mensagem com o utilizador subido
  *  (sincronizada com a animação CSS `.incoming-vapor--visible`). */
 const INCOMING_VAPOR_MS = 2000;
+
+/** Últimas rows tratadas como "recentes": mantêm projeção de layout e não
+ *  usam content-visibility. As restantes são histórico antigo. */
+const RECENT_ROW_WINDOW = 30;
 
 /** Ancoragem instantânea ao fundo (sem animação de scroll). */
 function pinToBottom(el: HTMLDivElement) {
@@ -48,16 +53,24 @@ export function ConversationPane({
   onOpenSettings,
 }: ConversationPaneProps) {
   const { t } = useI18n();
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
   // O manifesto da extensão é a fonte atual das capacidades: o snapshot em
   // `conversation.capabilities` pode vir persistido de uma versão antiga.
   const extensionCaps = useAppStore((s) =>
     s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.capabilities,
   );
   const messages = useAppStore((s) => s.messages[conversation.id] ?? EMPTY_MESSAGES);
+  const liveEvents = useAppStore((s) => s.liveEvents);
   // Só a ÚLTIMA mensagem enviada mostra o estado (sent/delivered/seen);
   // as restantes mostram só a hora, como no Signal/WhatsApp.
-  const lastOutgoingId =
-    [...messages].reverse().find((m) => m.side === "out" && !m.deleted && m.text !== "[mensagem apagada]")?.id ?? null;
+  const lastOutgoingId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.side === "out" && !m.deleted && m.text !== "[mensagem apagada]") return m.id;
+    }
+    return null;
+  }, [messages]);
+  const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Nome local para "eu": o nome definido em Settings > Profile (o mesmo da
   // sidebar) ou, sem nome definido, o pronome localizado. Nas citações de
   // mensagens minhas mostramos isto em vez do nome do perfil do provider.
@@ -243,9 +256,69 @@ export function ConversationPane({
     },
   });
   pinsRef.current = { closePins: pins.closePins };
+  const pinsApiRef = useRef(pins);
+  pinsApiRef.current = pins;
 
-  const replyTarget = messages.find((m) => m.id === replyToId) ?? null;
-  const editingTarget = messages.find((m) => m.id === editingId) ?? null;
+  const replyTarget = replyToId ? (messageById.get(replyToId) ?? null) : null;
+  const editingTarget = editingId ? (messageById.get(editingId) ?? null) : null;
+  const recentRowStart = Math.max(0, messages.length - RECENT_ROW_WINDOW);
+
+  // Callbacks estáveis para as rows memoizadas: o mapa de props só muda nas
+  // rows afetadas (mensagem, highlight, pin, reply/edit dessa row).
+  const handleReact = useCallback(
+    (m: Message) => {
+      reactToMessage(conversationId, m.id, "❤️");
+    },
+    [reactToMessage, conversationId],
+  );
+  const handleReply = useCallback((m: Message) => {
+    setEditingId(null);
+    setReplyToId(m.id);
+    composerRef.current?.focus();
+  }, []);
+  const handleTogglePin = useCallback((m: Message) => {
+    pinsApiRef.current.togglePin(m.id);
+  }, []);
+  const handleEdit = useCallback(
+    (m: Message) => {
+      setReplyToId(null);
+      setEditingId(m.id);
+      setDraft(conversationId, m.text);
+      composerRef.current?.focus();
+    },
+    [conversationId, setDraft],
+  );
+  const handleDeleteLocal = useCallback(
+    (m: Message) => {
+      deleteMessage(conversationId, m.id);
+    },
+    [conversationId, deleteMessage],
+  );
+  const handleDeleteRemote = useCallback(
+    (m: Message) => {
+      void deleteMessageRemote(conversationId, m.id);
+    },
+    [conversationId, deleteMessageRemote],
+  );
+  const handleRetrySend = useCallback(
+    (m: Message) => {
+      deleteMessage(conversationId, m.id);
+      // Os bytes (dataBase64) vivem só na mensagem em memória:
+      // o Retry reenvia-os tal e qual.
+      void sendMessage(conversationId, {
+        text: m.text,
+        attachments: m.attachments,
+        replyTo: m.replyTo,
+      });
+    },
+    [conversationId, deleteMessage, sendMessage],
+  );
+  const handleRetryEdit = useCallback((m: Message, text: string) => {
+    void composerRef.current?.commitEdit(m.id, text);
+  }, []);
+  const handleOpenImage = useCallback((image: LightboxImage) => {
+    setLightbox(image);
+  }, []);
 
   // Salto para o fundo: o "no fundo" (e a limpeza dos pendentes) confirma-se
   // no listener de scroll ao chegar perto do fundo; aqui limpa-se já a
@@ -255,19 +328,6 @@ export function ConversationPane({
     if (!el) return;
     setUnreadBelow(0);
     el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-  }
-
-  function startReply(id: string) {
-    setEditingId(null);
-    setReplyToId(id);
-    composerRef.current?.focus();
-  }
-
-  function startEdit(id: string, text: string) {
-    setReplyToId(null);
-    setEditingId(id);
-    setDraft(conversation.id, text);
-    composerRef.current?.focus();
   }
 
   function clearContext() {
@@ -318,14 +378,35 @@ export function ConversationPane({
     >
       {/* Decorative Aurora bloom — very restrained, behind everything */}
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div
-          className="absolute -right-24 -top-32 size-[460px] rounded-full blur-[120px]"
-          style={{ background: "radial-gradient(circle, color-mix(in srgb, var(--accent-pink) 20%, transparent), transparent 68%)" }}
-        />
-        <div
-          className="absolute -left-28 bottom-[-140px] size-[420px] rounded-full blur-[120px]"
-          style={{ background: "radial-gradient(circle, color-mix(in srgb, var(--accent-peach) 32%, transparent), transparent 70%)" }}
-        />
+        {disableBackdropBlur ? (
+          <>
+            <div
+              className="absolute right-[-146px] top-[-178px] size-[560px] rounded-full"
+              style={{
+                background:
+                  "radial-gradient(circle, color-mix(in srgb, var(--accent-pink) 17%, transparent) 0%, color-mix(in srgb, var(--accent-pink) 9%, transparent) 36%, transparent 70%)",
+              }}
+            />
+            <div
+              className="absolute bottom-[-190px] left-[-162px] size-[520px] rounded-full"
+              style={{
+                background:
+                  "radial-gradient(circle, color-mix(in srgb, var(--accent-peach) 27%, transparent) 0%, color-mix(in srgb, var(--accent-peach) 14%, transparent) 38%, transparent 70%)",
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <div
+              className="absolute -right-24 -top-32 size-[460px] rounded-full blur-[120px]"
+              style={{ background: "radial-gradient(circle, color-mix(in srgb, var(--accent-pink) 20%, transparent), transparent 68%)" }}
+            />
+            <div
+              className="absolute -left-28 bottom-[-140px] size-[420px] rounded-full blur-[120px]"
+              style={{ background: "radial-gradient(circle, color-mix(in srgb, var(--accent-peach) 32%, transparent), transparent 70%)" }}
+            />
+          </>
+        )}
       </div>
 
       {/* Arrastar-e-largar: overlay tracejado sobre toda a conversa */}
@@ -471,6 +552,12 @@ export function ConversationPane({
                   const motionKey = messageMotionKey(message);
                   const prev = messages[index - 1];
                   const next = messages[index + 1];
+                  const liveEventCandidate = liveEvents[motionKey];
+                  const liveEvent =
+                    liveEventCandidate &&
+                    liveEventCandidate.conversationId === message.conversationId
+                      ? liveEventCandidate
+                      : undefined;
                   return (
                     <MessageRow
                       key={motionKey}
@@ -493,24 +580,17 @@ export function ConversationPane({
                       hits={search.hitsByMessage.get(message.id)}
                       activeOrdinal={search.activeOrdinalByMessage.get(message.id)}
                       reduceMotion={Boolean(reduceMotion)}
-                      onReact={(m) => reactToMessage(conversation.id, m.id, "❤️")}
-                      onReply={(m) => startReply(m.id)}
-                      onTogglePin={(m) => pins.togglePin(m.id)}
-                      onEdit={(m) => startEdit(m.id, m.text)}
-                      onDeleteLocal={(m) => deleteMessage(conversation.id, m.id)}
-                      onDeleteRemote={(m) => void deleteMessageRemote(conversation.id, m.id)}
-                      onRetrySend={(m) => {
-                        deleteMessage(conversation.id, m.id);
-                        // Os bytes (dataBase64) vivem só na mensagem em memória:
-                        // o Retry reenvia-os tal e qual.
-                        void sendMessage(conversation.id, {
-                          text: m.text,
-                          attachments: m.attachments,
-                          replyTo: m.replyTo,
-                        });
-                      }}
-                      onRetryEdit={(m, text) => void composerRef.current?.commitEdit(m.id, text)}
-                      onOpenImage={setLightbox}
+                      liveEvent={liveEvent}
+                      historical={index < recentRowStart}
+                      onReact={handleReact}
+                      onReply={handleReply}
+                      onTogglePin={handleTogglePin}
+                      onEdit={handleEdit}
+                      onDeleteLocal={handleDeleteLocal}
+                      onDeleteRemote={handleDeleteRemote}
+                      onRetrySend={handleRetrySend}
+                      onRetryEdit={handleRetryEdit}
+                      onOpenImage={handleOpenImage}
                     />
                   );
                 })}
@@ -582,7 +662,7 @@ export function ConversationPane({
         onClearContext={clearContext}
         onReplyConsumed={() => setReplyToId(null)}
         onRestoreReply={(messageId) => {
-          if (messages.some((m) => m.id === messageId)) setReplyToId(messageId);
+          if (messageById.has(messageId)) setReplyToId(messageId);
         }}
         onEditSaved={handleEditSaved}
       />

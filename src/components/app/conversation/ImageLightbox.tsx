@@ -220,15 +220,20 @@ function LightboxBody({
     }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void upscaleImage(image.url, effectiveZoom, controller.signal).then((result) => {
-        if (controller.signal.aborted) {
-          result?.revoke();
-          return;
-        }
-        upscaledRef.current?.revoke();
-        upscaledRef.current = result;
-        setUpscaled(result);
-      });
+      void upscaleImage(image.url, effectiveZoom, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) {
+            result?.revoke();
+            return;
+          }
+          upscaledRef.current?.revoke();
+          upscaledRef.current = result;
+          setUpscaled(result);
+        })
+        .catch(() => {
+          // AbortError ao mudar de zoom/fechar: o resultado pendente já foi
+          // descartado dentro de upscaleImage; não há estado a atualizar.
+        });
     }, UPSCALE_DEBOUNCE_MS);
     return () => {
       controller.abort();

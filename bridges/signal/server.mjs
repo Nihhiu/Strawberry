@@ -70,6 +70,34 @@ const records = new Map(); // message.id -> {externalId, signalTs, authorId, aut
 const hiddenByConv = new Map(); // externalId -> Set<messageId> ocultadas pelo utilizador (não voltam no sync)
 const avatarUrls = new Map(); // externalId -> /media/avatar-<hash> (bytes já descarregados pelo signal-cli)
 
+// Limites dos caches internos (as mensagens visíveis continuam nas últimas
+// 100 por conversa; metadados/caches auxiliares não podem crescer sem fim).
+const MAX_MESSAGES_PER_CONV = 100;
+const MAX_HIDDEN_IDS_PER_CONV = 500;
+const MAX_AVATAR_TRIED = 2000;
+
+/** Mantém apenas os `max` elementos mais recentes de um Set (ordem de inserção). */
+function capSet(set, max) {
+  if (!set || set.size <= max) return;
+  const excess = set.size - max;
+  let i = 0;
+  for (const value of set) {
+    if (i++ >= excess) break;
+    set.delete(value);
+  }
+}
+
+/** Remove registos de mensagens que já não existem em nenhuma conversa. */
+function pruneOrphanRecords() {
+  const present = new Set();
+  for (const list of messagesByConv.values()) {
+    for (const m of list) present.add(m.id);
+  }
+  for (const id of [...records.keys()]) {
+    if (!present.has(id)) records.delete(id);
+  }
+}
+
 // ---- Persistência local (sessão/bridge-store.json, como o WhatsApp) ----
 // O signal-cli não reenvia histórico ao religar: sem isto, reiniciar a
 // bridge perdia as conversas já recebidas.
@@ -90,9 +118,11 @@ function loadStore() {
     }
     for (const [k, v] of Object.entries(store.avatarUrls ?? {})) avatarUrls.set(k, String(v));
     for (const [ext, set] of hiddenByConv) {
+      capSet(set, MAX_HIDDEN_IDS_PER_CONV);
       const list = messagesByConv.get(ext);
       if (list) messagesByConv.set(ext, list.filter((m) => !set.has(m.id)));
     }
+    pruneOrphanRecords();
   } catch (err) {
     console.error("[signal] não consegui ler a store local:", err?.message ?? err);
   }
@@ -267,7 +297,13 @@ function applyNormalized(norm, { broadcastIt = true } = {}) {
   } else {
     stored = norm.message;
     list.push(stored);
-    messagesByConv.set(norm.externalId, list.slice(-100));
+    if (list.length > MAX_MESSAGES_PER_CONV) {
+      const dropped = list.slice(0, list.length - MAX_MESSAGES_PER_CONV);
+      for (const m of dropped) records.delete(m.id);
+      messagesByConv.set(norm.externalId, list.slice(-MAX_MESSAGES_PER_CONV));
+    } else {
+      messagesByConv.set(norm.externalId, list);
+    }
     const hadChat = chats.has(norm.externalId);
     rememberChat(
       norm.externalId,
@@ -567,6 +603,7 @@ async function cacheContactAvatar(externalId, contact, { isGroup = false } = {})
     // Fallback canónico: RPC getAvatar (profile -> contact; grupo -> groupId).
     if (cli.account && !avatarTried.has(externalId)) {
       avatarTried.add(externalId);
+      capSet(avatarTried, MAX_AVATAR_TRIED);
       try {
         const result = await cli.getAvatar(externalId, { isGroup });
         const buffer = result?.dataBase64 ? Buffer.from(result.dataBase64, "base64") : null;
@@ -1255,6 +1292,7 @@ const server = createBridgeServer({
         throw new BridgeError("conversationId e messageId são obrigatórios", 400);
       const set = hiddenByConv.get(externalId) ?? new Set();
       set.add(messageId);
+      capSet(set, MAX_HIDDEN_IDS_PER_CONV);
       hiddenByConv.set(externalId, set);
       messagesByConv.set(externalId, (messagesByConv.get(externalId) ?? []).filter((m) => m.id !== messageId));
       records.delete(messageId);

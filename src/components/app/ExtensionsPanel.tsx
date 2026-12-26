@@ -4,6 +4,7 @@ import {
   AtSign,
   Bell,
   Check,
+  Gauge,
   Info,
   Plus,
   Puzzle,
@@ -26,6 +27,7 @@ import {
   type InstalledExtension,
 } from "../../lib/extensions/manifest";
 import { useProfileStore } from "../../lib/profile";
+import { consumeSettingsTab, subscribeSettingsTab } from "../../lib/settingsNavigation";
 import { useAppStore } from "../../lib/store";
 import {
   getOsPermissionStatus,
@@ -47,6 +49,7 @@ import { SendDelaySettings } from "../preferences/SendDelaySettings";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
 import { NotificationSoundControls } from "../preferences/NotificationSoundControls";
+import { PerformanceSettings } from "../preferences/PerformanceSettings";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
 import { Button } from "../ui/Button";
@@ -63,6 +66,7 @@ const TAB_ORDER = [
   "accounts",
   "extensions",
   "features",
+  "performance",
   "about",
 ] as const;
 
@@ -364,10 +368,19 @@ const SPELL_DICTIONARIES = [
   },
 ];
 
-/** Live spellcheck demo: the very same SpellcheckedTextarea used by the composer. */
+const SPELL_DEMO_FIELD_CLASS =
+  "block w-full resize-none rounded-[12px] border border-line-soft bg-panel px-3 py-2.5 text-[13px] leading-[1.5] text-ink outline-none focus-visible:outline-none";
+
+/**
+ * Live spellcheck demo: the very same SpellcheckedTextarea used by the composer.
+ * Starts as a lightweight static preview so opening Settings never mounts the
+ * real textarea or loads dictionaries until the user interacts with the field.
+ */
 function SpellcheckDemo() {
   const { t, language } = useI18n();
   const [text, setText] = useState(() => t("settings.spellDemoSample"));
+  const [activated, setActivated] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Start from the sample in the current UI language when the interface changes.
   useEffect(() => {
@@ -375,13 +388,34 @@ function SpellcheckDemo() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language]);
 
+  useEffect(() => {
+    if (!activated) return;
+    textareaRef.current?.focus({ preventScroll: true });
+  }, [activated]);
+
+  if (!activated) {
+    return (
+      <textarea
+        readOnly
+        spellCheck={false}
+        rows={3}
+        value={t("settings.spellDemoSample")}
+        aria-label={t("settings.spellDemoAria")}
+        onFocus={() => setActivated(true)}
+        onClick={() => setActivated(true)}
+        className={SPELL_DEMO_FIELD_CLASS}
+      />
+    );
+  }
+
   return (
     <SpellcheckedTextarea
       value={text}
       onValueChange={setText}
+      textareaRef={textareaRef}
       rows={3}
       aria-label={t("settings.spellDemoAria")}
-      className="block w-full resize-none rounded-[12px] border border-line-soft bg-panel px-3 py-2.5 text-[13px] leading-[1.5] text-ink outline-none focus-visible:outline-none"
+      className={SPELL_DEMO_FIELD_CLASS}
     />
   );
 }
@@ -527,8 +561,8 @@ function FeaturesTab() {
 
 /**
  * Settings dialog (Radix Dialog): Perfil + Aparência + Notificações + Contas
- * + Extensões + Funcionalidades + Sobre, com pesquisa local. O separador por
- * defeito é `profile`.
+ * + Extensões + Funcionalidades + Desempenho + Sobre, com pesquisa local. O
+ * separador por defeito é `profile`.
  */
 export function SettingsDialog() {
   const { t, language } = useI18n();
@@ -554,6 +588,14 @@ export function SettingsDialog() {
   const wasOpenRef = useRef(false);
   const confirmReturnRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
 
+  useEffect(() => subscribeSettingsTab(setTab), []);
+
+  useEffect(() => {
+    if (!open) return;
+    const requested = consumeSettingsTab();
+    if (requested) setTab(requested);
+  }, [open]);
+
   const tabMeta = useMemo(
     () => [
       { value: "profile", label: t("settings.tabProfile"), icon: User },
@@ -562,6 +604,7 @@ export function SettingsDialog() {
       { value: "accounts", label: t("settings.tabAccounts"), icon: AtSign },
       { value: "extensions", label: t("settings.tabExtensions"), icon: Puzzle },
       { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
+      { value: "performance", label: t("settings.tabPerformance"), icon: Gauge },
       { value: "about", label: t("settings.tabAbout"), icon: Info },
     ],
     [t],
@@ -772,6 +815,78 @@ export function SettingsDialog() {
         targetId: "setting-images-quality",
       },
       {
+        id: "performance",
+        tab: "performance",
+        title: t("settings.tabPerformance"),
+        keywords:
+          "desempenho performance otimizacao optimization ram memoria memory efeitos effects visual lento slow fraco weak pc computador aparencia appearance",
+        targetId: "setting-performance",
+      },
+      {
+        id: "setting-performance-mode",
+        tab: "performance",
+        title: t("settings.performance.master"),
+        keywords:
+          "preset presets perfil profile padrao default leve light equilibrado balanced maximo maximum modo de desempenho performance mode master visual efeitos effects rapido fast lento slow",
+        targetId: "setting-performance-mode",
+      },
+      {
+        id: "setting-performance-refraction",
+        tab: "performance",
+        title: t("settings.performance.refraction"),
+        keywords:
+          "refracao refraction liquido liquid vidro glass filtro filter svg efeitos effects visual",
+        targetId: "setting-performance-refraction",
+      },
+      {
+        id: "setting-performance-backdrop-blur",
+        tab: "performance",
+        title: t("settings.performance.backdropBlur"),
+        keywords:
+          "desfoque desfoques blur backdrop-filter fundo background vidro glass efeitos effects pesado heavy",
+        targetId: "setting-performance-backdrop-blur",
+      },
+      {
+        id: "setting-performance-ambient-animations",
+        tab: "performance",
+        title: t("settings.performance.ambientAnimations"),
+        keywords:
+          "animações animacoes ambient animations blobs loops decorativas decorative efeitos effects",
+        targetId: "setting-performance-ambient-animations",
+      },
+      {
+        id: "setting-performance-typing-glow",
+        tab: "performance",
+        title: t("settings.performance.typingGlow"),
+        keywords:
+          "brilho glow digitacao typing campos text fields efeitos effects animacoes animations",
+        targetId: "setting-performance-typing-glow",
+      },
+      {
+        id: "setting-performance-spellcheck-ui",
+        tab: "performance",
+        title: t("settings.performance.spellcheckUiLanguage"),
+        keywords:
+          "spellcheck ortografia dicionario dictionary idioma language interface ui escrita writing",
+        targetId: "setting-performance-spellcheck-ui",
+      },
+      {
+        id: "setting-performance-suspend-background",
+        tab: "performance",
+        title: t("settings.performance.suspendBackground"),
+        keywords:
+          "suspender suspend contas accounts segundo plano background oculta hidden minimizada minimized notificacoes notifications mensagens messages",
+        targetId: "setting-performance-suspend-background",
+      },
+      {
+        id: "setting-performance-limit-signal-memory",
+        tab: "performance",
+        title: t("settings.performance.limitSignalMemory"),
+        keywords:
+          "signal signal-cli jvm memoria memory limite limit ram arranque start bridge",
+        targetId: "setting-performance-limit-signal-memory",
+      },
+      {
         id: "about",
         tab: "about",
         title: t("settings.tabAbout"),
@@ -813,6 +928,8 @@ export function SettingsDialog() {
       accounts: "contas accounts",
       extensions: "extensoes extensions",
       features: "funcionalidades features",
+      performance:
+        "desempenho performance otimizacao optimization rapido fast lento slow ram memoria memory efeitos effects pc computador",
       about: "sobre about versao version github licenca license apoio support atualizacoes updates",
     };
     return TAB_ORDER.map((tabId) => ({
@@ -1171,6 +1288,11 @@ export function SettingsDialog() {
                       {/* ------------------------------ Features ----------------------------- */}
                       <TabsContent value="features" className="min-w-0 p-4 outline-none sm:p-5">
                         <FeaturesTab />
+                      </TabsContent>
+
+                      {/* ---------------------------- Performance ---------------------------- */}
+                      <TabsContent value="performance" className="min-w-0 p-4 outline-none sm:p-5">
+                        <PerformanceSettings />
                       </TabsContent>
 
                       {/* ------------------------------- About -------------------------------- */}

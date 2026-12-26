@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { BrandMark } from "../ui/BrandMark";
@@ -92,6 +93,8 @@ const PLATFORMS = [
 
 export function InboxPreview() {
   const reduceMotion = useReducedMotion();
+  const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
+  const disableAmbientAnimations = usePerformanceSettings((s) => s.disableAmbientAnimations);
   const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES);
   const [draft, setDraft] = useState("");
   const [typing, setTyping] = useState(false);
@@ -208,7 +211,10 @@ export function InboxPreview() {
         <div className="relative">
           <div
             aria-hidden
-            className="pointer-events-none absolute -inset-x-6 -top-10 bottom-0 -z-10 opacity-60 blur-3xl"
+            className={cn(
+              "pointer-events-none absolute -inset-x-6 -top-10 bottom-0 -z-10 opacity-60",
+              !disableBackdropBlur && "blur-3xl",
+            )}
             style={{
               background:
                 "radial-gradient(60% 60% at 20% 20%, color-mix(in srgb, var(--accent-blush) 65%, transparent), transparent 70%), radial-gradient(50% 60% at 85% 30%, color-mix(in srgb, var(--accent-peach) 70%, transparent), transparent 70%)",
@@ -217,7 +223,12 @@ export function InboxPreview() {
 
           <div className="overflow-hidden rounded-3xl border border-line bg-panel shadow-float">
             {/* Window chrome */}
-            <div className="flex h-11 items-center gap-3 border-b border-line bg-panel/90 px-4 backdrop-blur">
+            <div
+              className={cn(
+                "flex h-11 items-center gap-3 border-b border-line bg-panel/90 px-4",
+                !disableBackdropBlur && "backdrop-blur",
+              )}
+            >
               <div className="flex items-center gap-1.5">
                 <span className="size-2.5 rounded-full bg-[#ff5f57]" />
                 <span className="size-2.5 rounded-full bg-[#febc2e]" />
@@ -614,7 +625,10 @@ export function InboxPreview() {
                           {[0, 1, 2].map((i) => (
                             <span
                               key={i}
-                              className="size-1.5 animate-typing rounded-full bg-ink-secondary"
+                              className={cn(
+                                "size-1.5 rounded-full bg-ink-secondary",
+                                !disableAmbientAnimations && "animate-typing",
+                              )}
                               style={{ animationDelay: `${i * 0.16}s` }}
                             />
                           ))}

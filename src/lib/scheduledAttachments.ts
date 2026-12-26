@@ -16,6 +16,14 @@ interface StoredAttachments {
   attachments: AttachmentRef[];
 }
 
+/**
+ * Cache em memória dos payloads acabados de agendar nesta sessão: o estado
+ * `scheduledMessages` fica só com metadados (tal como depois de um reload) e
+ * o envio busca os bytes aqui/IndexedDB quando precisa. Evita manter cópias
+ * base64 no heap da store e cobre o caso de o IndexedDB estar indisponível.
+ */
+const memoryPayloads = new Map<string, AttachmentRef[]>();
+
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -83,9 +91,27 @@ function payload(attachments: AttachmentRef[]): AttachmentRef[] {
 export function saveScheduledAttachments(entryId: string, attachments: AttachmentRef[]): void {
   const bytes = payload(attachments);
   if (!bytes.length) return;
+  memoryPayloads.set(entryId, bytes);
   void withStore("readwrite", (store) => store.put({ entryId, attachments: bytes } satisfies StoredAttachments));
 }
 
+/** Ids com payload guardado (leitura leve: não carrega base64 para memória). */
+export async function listScheduledAttachmentIds(): Promise<string[]> {
+  const keys = await withStore<IDBValidKey[]>("readonly", (store) => store.getAllKeys());
+  return (keys ?? []).filter((key): key is string => typeof key === "string");
+}
+
+/** Payload de um agendado específico (memória da sessão → IndexedDB). */
+export async function loadScheduledAttachmentsFor(entryId: string): Promise<AttachmentRef[] | null> {
+  const cached = memoryPayloads.get(entryId);
+  if (cached) return cached;
+  const record = await withStore<StoredAttachments | undefined>("readonly", (store) =>
+    store.get(entryId),
+  );
+  return record && Array.isArray(record.attachments) ? record.attachments : null;
+}
+
+/** Carga completa (API histórica). Preferir `loadScheduledAttachmentsFor` no envio. */
 export async function loadScheduledAttachments(): Promise<Record<string, AttachmentRef[]>> {
   const records = await withStore<StoredAttachments[]>("readonly", (store) => store.getAll());
   const out: Record<string, AttachmentRef[]> = {};
@@ -94,9 +120,13 @@ export async function loadScheduledAttachments(): Promise<Record<string, Attachm
       out[record.entryId] = record.attachments;
     }
   }
+  for (const [entryId, attachments] of memoryPayloads) {
+    if (!out[entryId]) out[entryId] = attachments;
+  }
   return out;
 }
 
 export function deleteScheduledAttachments(entryId: string): void {
+  memoryPayloads.delete(entryId);
   void withStore("readwrite", (store) => store.delete(entryId));
 }

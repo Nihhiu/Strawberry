@@ -8,6 +8,7 @@ import { Sidebar } from "./Sidebar";
 import { initOsNotificationClicks } from "../../lib/notifications";
 import { useScheduledSender } from "../../lib/useScheduledSender";
 import { usePendingSender } from "../../lib/usePendingSender";
+import { useBridgePerformance } from "../../lib/bridgePerformance";
 
 /**
  * App real (Kitchen Sink): sidebar escura 288px + conversa.
@@ -24,22 +25,31 @@ export function DesktopApp() {
   useScheduledSender();
   // Contagem e entrega dos envios pendentes (anular envio / juntar envio).
   usePendingSender();
+  // Interruptores opt-in de desempenho dos bridges (suspender em segundo
+  // plano / limitar memória do signal-cli). Sem efeito com os defaults.
+  const { resumeBridges } = useBridgePerformance();
 
-  // Voltar à app (foco ou visibilidade) = ressincronizar as bridges ligadas:
-  // cobre o tempo em que a janela esteve minimizada/atrás, com eventos que
-  // o push pode ter perdido. Debounced/coalescido na store.
+  // Voltar à app (foco ou visibilidade) = retomar bridges se estavam
+  // suspensas e ressincronizar as contas ligadas: cobre o tempo em que a
+  // janela esteve minimizada/atrás, com eventos que o push pode ter perdido.
+  // Debounced/coalescido na store.
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === "visible") syncConnectedAccounts();
+    const syncAfterResume = () => {
+      void resumeBridges()
+        .catch(() => undefined)
+        .finally(() => syncConnectedAccounts());
     };
-    const onFocus = () => syncConnectedAccounts();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") syncAfterResume();
+    };
+    const onFocus = () => syncAfterResume();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
     };
-  }, [syncConnectedAccounts]);
+  }, [syncConnectedAccounts, resumeBridges]);
 
   // Clique numa notificação do SO: trazer a janela à frente e abrir a conversa.
   useEffect(() => {

@@ -82,8 +82,8 @@ export function SpellcheckedTextarea({
   const mirrorInnerRef = useRef<HTMLDivElement | null>(null);
   const [mirrorWidth, setMirrorWidth] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
-  const [focused, setFocused] = useState(false);
   const [blurred, setBlurred] = useState(false);
+  const [hasUserInput, setHasUserInput] = useState(false);
 
   const issues = useSpellcheckIssues({
     text: value,
@@ -92,7 +92,9 @@ export function SpellcheckedTextarea({
     personalWords,
     ignoredWords,
     finalizeAll: blurred,
-    shouldLoad: enabled && (focused || value.length > 0),
+    // Load dictionaries only after the user actually types non-empty text —
+    // not on focus alone or for a programmatic/prefilled sample value.
+    shouldLoad: enabled && hasUserInput && value.trim().length > 0,
   });
 
   // Latest values for callbacks invoked from timers / DOM handlers.
@@ -542,13 +544,13 @@ export function SpellcheckedTextarea({
         }
       }
       onValueChange(nextValue);
+      if (nextValue.trim().length > 0) setHasUserInput(true);
     },
     [onValueChange],
   );
 
   const handleTextareaFocus = useCallback(
     (event: FocusEvent<HTMLTextAreaElement>) => {
-      setFocused(true);
       setBlurred(false);
       onFocus?.(event);
     },
@@ -557,7 +559,6 @@ export function SpellcheckedTextarea({
 
   const handleTextareaBlur = useCallback(
     (event: FocusEvent<HTMLTextAreaElement>) => {
-      setFocused(false);
       setBlurred(true);
       closePopover();
       onBlur?.(event);

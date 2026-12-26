@@ -5,6 +5,8 @@ import {
   isWordValid,
   subscribeEngine,
 } from "../../lib/spellcheck/engine";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
+import { useProfileStore } from "../../lib/profile";
 import { useSpellcheckStore } from "../../lib/spellcheck/store";
 import { tokenize, type Token } from "../../lib/spellcheck/tokenize";
 import type { DictionaryId } from "../../lib/spellcheck/types";
@@ -16,13 +18,16 @@ export function useSpellcheckSettings() {
   const en = useSpellcheckStore((s) => s.dictionaries.en);
   const personalWords = useSpellcheckStore((s) => s.personalWords);
   const ignoredWords = useSpellcheckStore((s) => s.ignoredWords);
+  const uiLanguageOnly = usePerformanceSettings((s) => s.spellcheckUiLanguageOnly);
+  const language = useProfileStore((s) => s.language);
 
   const activeIds = useMemo<DictionaryId[]>(() => {
     const ids: DictionaryId[] = [];
     if (pt) ids.push("pt");
     if (en) ids.push("en");
+    if (uiLanguageOnly) return ids.filter((id) => id === language);
     return ids;
-  }, [pt, en]);
+  }, [pt, en, uiLanguageOnly, language]);
 
   return { enabled, activeIds, personalWords, ignoredWords };
 }
@@ -35,7 +40,7 @@ export interface SpellcheckIssueOptions {
   ignoredWords: string[];
   /** Blur finalizes the token at the end of the draft. */
   finalizeAll: boolean;
-  /** Lazy-load the dictionaries only once the field is focused or already has content. */
+  /** Lazy-load the dictionaries only once the user actually enters non-empty text. */
   shouldLoad: boolean;
 }
 

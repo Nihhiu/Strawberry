@@ -92,8 +92,9 @@ export class BridgeError extends Error {
  *    presente enquanto houver algo para instalar/erro). Sem handlers.setup,
  *    POST /setup/* e os métodos stdio setupInstall/setupCancel dão 501.
  */
-export function createBridgeServer({ port, capabilities, handlers, onListen, transport, token }) {
+export function createBridgeServer({ port, capabilities, handlers, onListen, transport, token, onShutdown }) {
   const sseClients = new Set();
+  const heartbeatTimers = new Set();
   const useStdio =
     transport === "stdio" || process.env.STRAWBERRY_TRANSPORT === "stdio";
   // M3a: token só tem efeito no transporte HTTP (ver cabeçalho do módulo).
@@ -258,8 +259,10 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
           try { res.write(": ping\n\n"); } catch { /* cliente caído: close limpa */ }
         }, 15_000);
         heartbeat.unref?.();
+        heartbeatTimers.add(heartbeat);
         req.on("close", () => {
           clearInterval(heartbeat);
+          heartbeatTimers.delete(heartbeat);
           sseClients.delete(res);
         });
         return;
@@ -372,6 +375,46 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
     }
   });
 
+  let shuttingDown = false;
+
+  function closeNow() {
+    if (useStdio) {
+      rl?.close();
+    } else {
+      for (const res of sseClients) {
+        try { res.end(); } catch { /* já fechado */ }
+      }
+      for (const timer of heartbeatTimers) clearInterval(timer);
+      heartbeatTimers.clear();
+      sseClients.clear();
+    }
+    return new Promise((resolve) => {
+      if (useStdio || !server.listening) return resolve();
+      server.close(() => resolve());
+    });
+  }
+
+  /**
+   * Paragem graciosa quando o pai morre (EOF no stdin em modo stdio): dá ao
+   * handler da bridge oportunidade de fechar sockets/timers e gravar estado,
+   * fecha o servidor e sai. Sem isto os processos Node ficavam órfãos.
+   */
+  async function shutdown(reason) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    // Rede de segurança: nunca ficar preso se algum cleanup/close pendurar.
+    const forceExit = setTimeout(() => process.exit(0), 250);
+    void forceExit;
+    try {
+      await onShutdown?.(reason);
+    } catch (err) {
+      console.error(`[bridge] shutdown (${reason}) falhou:`, err?.message ?? err);
+    }
+    try {
+      await closeNow();
+    } catch { /* noop */ }
+  }
+
   return {
     broadcast,
     dispatch,
@@ -402,6 +445,9 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
             }
           })();
         });
+        // EOF/erro no stdin = o supervisor Rust morreu; não deixar órfãos.
+        rl.on("close", () => { void shutdown("stdin-eof"); });
+        process.stdin.on("error", () => { void shutdown("stdin-error"); });
         return Promise.resolve(server);
       }
       return new Promise((resolve) => {
@@ -412,12 +458,7 @@ export function createBridgeServer({ port, capabilities, handlers, onListen, tra
       });
     },
     close() {
-      if (useStdio) {
-        rl?.close();
-        return Promise.resolve();
-      }
-      for (const res of sseClients) res.end();
-      return new Promise((resolve) => server.close(resolve));
+      return closeNow();
     },
   };
 }

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { usePerformanceSettings } from "./performanceSettings";
 
 /** How long the focus outline keeps glowing after the last input event. */
 const TYPING_GLOW_MS = 650;
@@ -11,7 +12,16 @@ const TYPING_GLOW_MS = 650;
  * works for Input, the composer and any future `.focus-gradient` consumer.
  */
 export function useTypingGlow() {
+  const disabled = usePerformanceSettings((s) => s.disableTypingGlow);
+
   useEffect(() => {
+    if (disabled) {
+      document
+        .querySelectorAll<HTMLElement>(".focus-gradient[data-typing]")
+        .forEach((host) => delete host.dataset.typing);
+      return;
+    }
+
     const timers = new Map<HTMLElement, number>();
 
     const clearHost = (host: HTMLElement) => {
@@ -59,5 +69,5 @@ export function useTypingGlow() {
       });
       timers.clear();
     };
-  }, []);
+  }, [disabled]);
 }

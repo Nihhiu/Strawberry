@@ -26,13 +26,96 @@ function absolutizeUrl(baseUrl: string, url?: string): string | undefined {
 
 function withAbsoluteAttachmentUrls(baseUrl: string, message: Message): Message {
   if (!message.attachments?.length) return message;
-  return {
-    ...message,
-    attachments: message.attachments.map((a) => {
-      const url = absolutizeUrl(baseUrl, a.url);
-      return url && url !== a.url ? { ...a, url } : a;
-    }),
-  };
+  let changed = false;
+  const attachments = message.attachments.map((a) => {
+    const url = absolutizeUrl(baseUrl, a.url);
+    if (url === a.url) return a;
+    changed = true;
+    return { ...a, url };
+  });
+  return changed ? { ...message, attachments } : message;
+}
+
+/**
+ * Cache de media resolvida (stdio: `/media/:id` → data URL) por conta.
+ * Evita re-descarregar e duplicar payloads base64 a cada sync; o mesmo URL
+ * devolve a mesma string (referência partilhada) enquanto as mensagens a usam.
+ * Bounded (LRU por inserção + teto de caracteres) para não reter media antiga.
+ */
+const MEDIA_CACHE_MAX_ENTRIES = 512;
+const MEDIA_CACHE_MAX_CHARS = 32 * 1024 * 1024;
+const MEDIA_RESOLVE_CONCURRENCY = 4;
+
+interface AccountMediaCache {
+  entries: Map<string, string>;
+  chars: number;
+}
+const mediaCaches = new Map<string, AccountMediaCache>();
+const mediaInFlight = new Map<string, Map<string, Promise<string | undefined>>>();
+
+function mediaCacheGet(runtimeId: string, key: string): string | undefined {
+  const cache = mediaCaches.get(runtimeId);
+  const value = cache?.entries.get(key);
+  if (!cache || value === undefined) return undefined;
+  // LRU: mover para o fim.
+  cache.entries.delete(key);
+  cache.entries.set(key, value);
+  return value;
+}
+
+function mediaCacheSet(runtimeId: string, key: string, value: string): void {
+  let cache = mediaCaches.get(runtimeId);
+  if (!cache) {
+    cache = { entries: new Map(), chars: 0 };
+    mediaCaches.set(runtimeId, cache);
+  }
+  const previous = cache.entries.get(key);
+  if (previous !== undefined) {
+    cache.chars -= previous.length;
+    cache.entries.delete(key);
+  }
+  cache.entries.set(key, value);
+  cache.chars += value.length;
+  while (
+    cache.entries.size > MEDIA_CACHE_MAX_ENTRIES ||
+    (cache.chars > MEDIA_CACHE_MAX_CHARS && cache.entries.size > 1)
+  ) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    const oldValue = cache.entries.get(oldest);
+    cache.entries.delete(oldest);
+    if (oldValue !== undefined) cache.chars -= oldValue.length;
+  }
+}
+
+/** Liberta a cache de media de uma conta (ou de todas, sem argumento). */
+export function clearBridgeMediaCache(runtimeId?: string): void {
+  if (runtimeId === undefined) {
+    mediaCaches.clear();
+    mediaInFlight.clear();
+    return;
+  }
+  mediaCaches.delete(runtimeId);
+  mediaInFlight.delete(runtimeId);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await mapper(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 /** URLs `blob:` são previews locais da app: não fazem sentido para a bridge. */
@@ -109,34 +192,96 @@ export class BridgeAdapter implements ProviderAdapter {
     return conversationId.split(":").slice(1).join(":");
   }
 
-  /** stdio: um URL `/media/:id` vira data URL via RPC (undefined se falhar). */
-  private async resolveMediaUrl(url: string | undefined): Promise<string | undefined> {
-    const match = url?.match(/^\/media\/(.+)$/);
-    if (!match) return url;
+  private async fetchMediaDataUrl(key: string, mediaId: string): Promise<string | undefined> {
     try {
       const media = await this.rpc<{ contentType?: string; dataBase64?: string }>("getMedia", {
-        id: decodeURIComponent(match[1]),
+        id: mediaId,
       });
-      return media.dataBase64
-        ? `data:${media.contentType ?? "application/octet-stream"};base64,${media.dataBase64}`
-        : undefined;
+      if (!media.dataBase64) return undefined;
+      const dataUrl = `data:${media.contentType ?? "application/octet-stream"};base64,${media.dataBase64}`;
+      mediaCacheSet(this.runtimeId, key, dataUrl);
+      return dataUrl;
     } catch {
       return undefined;
     }
   }
 
-  /** stdio: anexos `/media/:id` são descarregados em data URLs via RPC. */
-  private async resolveMediaUrls(messages: Message[]): Promise<Message[]> {
+  /** stdio: um URL `/media/:id` vira data URL via RPC (undefined se falhar).
+   *  Resultados são cacheados por conta; pedidos concorrentes para o mesmo
+   *  media partilham a mesma promise (sem downloads/base64 duplicados). */
+  private async resolveMediaUrl(
+    url: string | undefined,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<string | undefined> {
+    const match = url?.match(/^\/media\/(.+)$/);
+    if (!url || !match) return url;
+    const cached = mediaCacheGet(this.runtimeId, url);
+    if (cached !== undefined) return cached;
+    // O sync já conhece a data URL desta mensagem (estava no estado): reusa-a
+    // em vez de voltar a pedir os bytes à bridge, mesmo depois de a cache LRU
+    // ter libertado a entrada.
+    const known = knownMedia?.get(url);
+    if (known) {
+      mediaCacheSet(this.runtimeId, url, known);
+      return known;
+    }
+    let inFlight = mediaInFlight.get(this.runtimeId);
+    if (!inFlight) {
+      inFlight = new Map();
+      mediaInFlight.set(this.runtimeId, inFlight);
+    }
+    const existing = inFlight.get(url);
+    if (existing) return existing;
+    const task = this.fetchMediaDataUrl(url, decodeURIComponent(match[1]));
+    inFlight.set(url, task);
+    void task.then(() => {
+      const current = mediaInFlight.get(this.runtimeId);
+      if (current?.get(url) === task) current.delete(url);
+    });
+    return task;
+  }
+
+  /** stdio: anexos `/media/:id` são descarregados em data URLs via RPC.
+   *  URLs iguais são resolvidas uma só vez; downloads limitados em paralelo
+   *  para reduzir picos de memória. Mensagens sem media resolvível mantêm a
+   *  mesma referência (sem clones desnecessários). */
+  private async resolveMediaUrls(
+    messages: Message[],
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<Message[]> {
     if (!this.stdio) return messages;
-    return Promise.all(
-      messages.map(async (m) => {
-        if (!m.attachments?.length) return m;
-        const attachments = await Promise.all(
-          m.attachments.map(async (a) => ({ ...a, url: await this.resolveMediaUrl(a.url) })),
-        );
-        return { ...m, attachments };
-      }),
-    );
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    for (const message of messages) {
+      for (const attachment of message.attachments ?? []) {
+        const url = attachment.url;
+        if (url && url.startsWith("/media/") && !seen.has(url)) {
+          seen.add(url);
+          urls.push(url);
+        }
+      }
+    }
+    if (!urls.length) return messages;
+    const resolved = new Map<string, string | undefined>();
+    await mapWithConcurrency(urls, MEDIA_RESOLVE_CONCURRENCY, async (url) => {
+      resolved.set(url, await this.resolveMediaUrl(url, knownMedia));
+    });
+    let anyChanged = false;
+    const out = messages.map((message) => {
+      if (!message.attachments?.length) return message;
+      let changed = false;
+      const attachments = message.attachments.map((attachment) => {
+        if (!attachment.url || !resolved.has(attachment.url)) return attachment;
+        const next = resolved.get(attachment.url);
+        if (next === attachment.url) return attachment;
+        changed = true;
+        return { ...attachment, url: next };
+      });
+      if (!changed) return message;
+      anyChanged = true;
+      return { ...message, attachments };
+    });
+    return anyChanged ? out : messages;
   }
 
   private authHeaders(): Record<string, string> {
@@ -187,34 +332,41 @@ export class BridgeAdapter implements ProviderAdapter {
     const list = this.stdio
       ? await this.rpc<Conversation[]>("conversations", {})
       : await this.get<Conversation[]>("/conversations");
-    return Promise.all(
-      list.map(async (c) => {
-        // A bridge devolve ids prefixados com o id da extensão; na app a
-        // conversa pertence à CONTA (runtimeId) mas mantém providerId da
-        // extensão para capabilities/filtros/ícones.
-        const raw = c.id ?? "";
-        const colon = raw.indexOf(":");
-        const external = colon >= 0 ? raw.slice(colon + 1) : raw;
-        return {
-          ...c,
-          id: `${this.runtimeId}:${external}`,
-          externalId: c.externalId || external,
-          accountId: this.runtimeId,
-          providerId: this.providerId,
-          capabilities: this.capabilities,
-          // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
-          // o avatar em data URL (falha → undefined, a UI usa as iniciais).
-          avatarUrl: this.stdio ? await this.resolveMediaUrl(c.avatarUrl) : absolutizeUrl(this.baseUrl, c.avatarUrl),
-        };
-      }),
-    );
+    const mapConversation = async (c: Conversation): Promise<Conversation> => {
+      // A bridge devolve ids prefixados com o id da extensão; na app a
+      // conversa pertence à CONTA (runtimeId) mas mantém providerId da
+      // extensão para capabilities/filtros/ícones.
+      const raw = c.id ?? "";
+      const colon = raw.indexOf(":");
+      const external = colon >= 0 ? raw.slice(colon + 1) : raw;
+      // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
+      // o avatar em data URL (falha → undefined, a UI usa as iniciais).
+      const avatarUrl = this.stdio
+        ? await this.resolveMediaUrl(c.avatarUrl)
+        : absolutizeUrl(this.baseUrl, c.avatarUrl);
+      return {
+        ...c,
+        id: `${this.runtimeId}:${external}`,
+        externalId: c.externalId || external,
+        accountId: this.runtimeId,
+        providerId: this.providerId,
+        capabilities: this.capabilities,
+        avatarUrl,
+      };
+    };
+    return this.stdio
+      ? mapWithConcurrency(list, MEDIA_RESOLVE_CONCURRENCY, mapConversation)
+      : Promise.all(list.map(mapConversation));
   }
 
-  async listMessages(conversationId: string): Promise<Message[]> {
+  async listMessages(
+    conversationId: string,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<Message[]> {
     const externalId = this.externalId(conversationId);
     if (this.stdio) {
       const list = await this.rpc<Message[]>("messages", { conversationId: externalId });
-      return this.resolveMediaUrls(list);
+      return this.resolveMediaUrls(list, knownMedia);
     }
     const list = await this.get<Message[]>(`/conversations/${encodeURIComponent(externalId)}/messages`);
     return list.map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m));
@@ -223,7 +375,12 @@ export class BridgeAdapter implements ProviderAdapter {
   /** Bridge v1.3 (opcional): pesquisa no histórico do provider. Rejeita com
    *  erro HTTP 501/404 (ou `BridgeError` no stdio) quando sem handler — quem
    *  chama decide o fallback para pesquisa local. */
-  async searchMessages(conversationId: string, query: string, limit?: number): Promise<SearchResult> {
+  async searchMessages(
+    conversationId: string,
+    query: string,
+    limit?: number,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<SearchResult> {
     const externalId = this.externalId(conversationId);
     const params = new URLSearchParams({ q: query });
     if (limit != null) params.set("limit", String(limit));
@@ -235,7 +392,7 @@ export class BridgeAdapter implements ProviderAdapter {
       });
       const list = Array.isArray(data) ? data : data.messages;
       return {
-        messages: await this.resolveMediaUrls(list ?? []),
+        messages: await this.resolveMediaUrls(list ?? [], knownMedia),
         ...(!Array.isArray(data) && data.total != null ? { total: data.total } : {}),
       };
     }

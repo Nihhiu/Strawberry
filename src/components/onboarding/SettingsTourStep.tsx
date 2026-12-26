@@ -378,9 +378,10 @@ function SettingsWireframe() {
  * área principal transforma-se nas definições (onde se personaliza a app e se
  * adicionam extensões). Em movimento reduzido tudo fica estático sobre o alvo.
  */
-export function SettingsTourStep() {
+export function SettingsTourStep({ ambientDisabled = false }: { ambientDisabled?: boolean } = {}) {
   const { t } = useI18n();
   const reduced = useReducedMotion() ?? false;
+  const still = reduced || ambientDisabled;
   const frameRef = useRef<HTMLDivElement>(null);
   const gearRef = useRef<HTMLSpanElement>(null);
   const [points, setPoints] = useState<TourPoints | null>(null);
@@ -438,10 +439,10 @@ export function SettingsTourStep() {
       className="relative isolate h-[252px] w-full overflow-hidden rounded-[18px] border border-line bg-panel shadow-card sm:h-[320px] lg:h-[360px]"
     >
       <div aria-hidden className="flex h-full w-full">
-        <SidebarWireframe gearRef={gearRef} points={points} reduced={reduced} loop={loop} />
+        <SidebarWireframe gearRef={gearRef} points={points} reduced={still} loop={loop} />
 
         <div className="relative min-w-0 flex-1 bg-canvas text-ink">
-          {reduced ? (
+          {still ? (
             <SettingsWireframe />
           ) : (
             <>
@@ -467,7 +468,7 @@ export function SettingsTourStep() {
       </div>
 
       {/* Cursor da visita guiada */}
-      {points && reduced && (
+      {points && still && (
         <div
           aria-hidden
           className="pointer-events-none absolute left-0 top-0 z-20"
@@ -476,7 +477,7 @@ export function SettingsTourStep() {
           <CursorPointer />
         </div>
       )}
-      {points && !reduced && <AnimatedCursor points={points} />}
+      {points && !still && <AnimatedCursor points={points} />}
     </div>
   );
 }

@@ -15,8 +15,13 @@ export type ImageCompressionPreset = (typeof IMAGE_COMPRESSION_PRESETS)[number];
 export const DEFAULT_IMAGE_LIMIT_BYTES = 10 * 1024 * 1024;
 /** Teto de segurança: um manifesto não pode declarar um limite arbitrariamente alto. */
 export const MAX_IMAGE_LIMIT_BYTES = 100 * 1024 * 1024;
-/** Acima disto o ficheiro nem chega a ser descodificado (proteção de memória). */
-export const MAX_IMAGE_SOURCE_BYTES = 100 * 1024 * 1024;
+/**
+ * Acima disto o ficheiro nem chega a ser descodificado (proteção de memória).
+ * Um bitmap RGBA ocupa ~4 bytes por píxel, pelo que um ficheiro comprimido de
+ * 25 MiB já pode descodificar para centenas de MiB; 25 MiB cobre fotos normais
+ * de 12–24 MP sem abrir a porta a picos de memória descontrolados.
+ */
+export const MAX_IMAGE_SOURCE_BYTES = 25 * 1024 * 1024;
 
 export interface ImagePresetSpec {
   /** Lado maior máximo, em píxeis. Nunca amplia imagens mais pequenas. */

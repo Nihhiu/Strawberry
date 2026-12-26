@@ -7,6 +7,7 @@ import {
   IMAGE_COMPRESSION_PRESETS,
   IMAGE_PRESETS,
   MAX_IMAGE_LIMIT_BYTES,
+  MAX_IMAGE_SOURCE_BYTES,
   buildCompressionAttempts,
   computeTargetDimensions,
   effectiveImageLimitBytes,
@@ -49,6 +50,7 @@ const PNG_SIG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 // --- Constantes e limites --------------------------------------------------
 ok(DEFAULT_IMAGE_LIMIT_BYTES === 10 * MiB, "limite por omissão = 10 MiB");
 ok(MAX_IMAGE_LIMIT_BYTES === 100 * MiB, "teto de segurança = 100 MiB");
+ok(MAX_IMAGE_SOURCE_BYTES === 25 * MiB, "origem máxima descodificada = 25 MiB");
 eq([...IMAGE_COMPRESSION_MODES], ["limit", "always", "never"], "modos disponíveis");
 eq([...IMAGE_COMPRESSION_PRESETS], ["smaller", "balanced", "sharper"], "presets disponíveis");
 eq(IMAGE_PRESETS.smaller, { maxEdge: 1280, quality: 0.65 }, "preset smaller");

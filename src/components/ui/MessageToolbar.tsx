@@ -1,13 +1,16 @@
 import {
   Children,
   cloneElement,
+  useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type Ref,
 } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Popover } from "radix-ui";
@@ -49,12 +52,16 @@ export type MessageToolbarProps = {
 };
 
 type AnchorProps = {
+  ref?: Ref<HTMLElement>;
   onPointerEnter?: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerLeave?: (event: ReactPointerEvent<HTMLElement>) => void;
   onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void;
   onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   tabIndex?: number;
+  "aria-haspopup"?: "dialog";
+  "aria-expanded"?: boolean;
+  "aria-controls"?: string;
 };
 
 type OpenReason = "hover" | "context" | "click" | "keyboard";
@@ -93,9 +100,15 @@ export function MessageToolbar({
   const isControlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isOpen = isControlled ? open : uncontrolledOpen;
+  // Radix Popover (positioning + portal + dismissable/focus layers) only
+  // mounts after the first open. Rows that are never hovered/focused keep
+  // only the lightweight anchor handlers; after first open the root stays
+  // mounted so the close animation still plays through Presence.
+  const [everOpened, setEverOpened] = useState(() => isOpen);
 
   const [armedId, setArmedId] = useState<string | null>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
+  const contentId = useId();
   const openReasonRef = useRef<OpenReason>("hover");
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -149,7 +162,12 @@ export function MessageToolbar({
     if (!isOpen) disarm();
   }, [isOpen]);
 
+  useEffect(() => {
+    if (isOpen) setEverOpened(true);
+  }, [isOpen]);
+
   const setOpenState = (next: boolean) => {
+    if (next) setEverOpened(true);
     if (!isControlled) setUncontrolledOpen(next);
     onOpenChange?.(next);
   };
@@ -166,8 +184,7 @@ export function MessageToolbar({
         openTimerRef.current = null;
         openReasonRef.current = reason;
         restoreFocusRef.current = reason === "keyboard";
-        if (!isControlled) setUncontrolledOpen(true);
-        onOpenChange?.(true);
+        setOpenState(true);
       }, delay);
       return;
     }
@@ -239,12 +256,14 @@ export function MessageToolbar({
     anchorProps.onClick?.(event);
     if (event.defaultPrevented) return;
     if (!trigger.includes("click")) {
-      // Radix Trigger toggles on click; keep plain message clicks inert.
+      // Keep plain message clicks inert (no implicit trigger toggle).
       event.preventDefault();
       return;
     }
     anchorRef.current = event.currentTarget;
     openReasonRef.current = "click";
+    if (isOpen) hide();
+    else show("click");
   };
 
   const handlePopoverOpenChange = (next: boolean) => {
@@ -286,8 +305,24 @@ export function MessageToolbar({
     handleAction(action);
   };
 
+  const anchorRefProp = anchorProps.ref;
+  const setAnchorNode = useCallback(
+    (node: HTMLElement | null) => {
+      anchorRef.current = node;
+      if (typeof anchorRefProp === "function") anchorRefProp(node);
+      else if (anchorRefProp && typeof anchorRefProp === "object") {
+        (anchorRefProp as { current: HTMLElement | null }).current = node;
+      }
+    },
+    [anchorRefProp],
+  );
+
   const composedAnchor = cloneElement(anchor, {
+    ref: setAnchorNode,
     tabIndex: anchorProps.tabIndex ?? 0,
+    "aria-haspopup": "dialog",
+    "aria-expanded": isOpen,
+    "aria-controls": isOpen ? contentId : undefined,
     onPointerEnter: handleAnchorPointerEnter,
     onPointerLeave: handleAnchorPointerLeave,
     onContextMenu: handleContextMenu,
@@ -296,49 +331,51 @@ export function MessageToolbar({
   });
 
   return (
-    <Popover.Root open={isOpen} onOpenChange={handlePopoverOpenChange} modal={false}>
-      <Popover.Anchor asChild>
-        <Popover.Trigger asChild>{composedAnchor}</Popover.Trigger>
-      </Popover.Anchor>
+    <>
+      {composedAnchor}
+      {everOpened && (
+        <Popover.Root open={isOpen} onOpenChange={handlePopoverOpenChange} modal={false}>
+          <Popover.Anchor virtualRef={anchorRef} />
 
-      <Popover.Portal>
-        <Popover.Content
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={12}
-          sticky="always"
-          role="dialog"
-          aria-label={label}
-          className="overlay-popover z-[80] outline-none"
-          onOpenAutoFocus={(event) => {
-            if (openReasonRef.current !== "keyboard") event.preventDefault();
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (openReasonRef.current !== "keyboard" || !restoreFocusRef.current) return;
-            const target = anchorRef.current;
-            if (target && !target.contains(document.activeElement)) target.focus();
-          }}
-          onEscapeKeyDown={() => {
-            restoreFocusRef.current = true;
-          }}
-          onKeyDownCapture={(event) => {
-            if (event.key !== "Escape") return;
-            // Close in one press even while a focused action's tooltip is open.
-            event.preventDefault();
-            event.stopPropagation();
-            hide();
-          }}
-          onPointerEnter={(event) => {
-            if (event.pointerType === "touch") return;
-            clearCloseTimer();
-          }}
-          onPointerLeave={(event) => {
-            if (event.pointerType === "touch") return;
-            scheduleHoverClose();
-          }}
-        >
+          <Popover.Portal>
+            <Popover.Content
+              id={contentId}
+              side={side}
+              align={align}
+              sideOffset={sideOffset}
+              collisionPadding={12}
+              sticky="always"
+              role="dialog"
+              aria-label={label}
+              className="overlay-popover z-[80] outline-none"
+              onOpenAutoFocus={(event) => {
+                if (openReasonRef.current !== "keyboard") event.preventDefault();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                if (openReasonRef.current !== "keyboard" || !restoreFocusRef.current) return;
+                const target = anchorRef.current;
+                if (target && !target.contains(document.activeElement)) target.focus();
+              }}
+              onEscapeKeyDown={() => {
+                restoreFocusRef.current = true;
+              }}
+              onKeyDownCapture={(event) => {
+                if (event.key !== "Escape") return;
+                // Close in one press even while a focused action's tooltip is open.
+                event.preventDefault();
+                event.stopPropagation();
+                hide();
+              }}
+              onPointerEnter={(event) => {
+                if (event.pointerType === "touch") return;
+                clearCloseTimer();
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType === "touch") return;
+                scheduleHoverClose();
+              }}
+            >
           <div
             role="toolbar"
             aria-label={label}
@@ -384,8 +421,10 @@ export function MessageToolbar({
               );
             })}
           </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      )}
+    </>
   );
 }

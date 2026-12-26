@@ -109,6 +109,18 @@ async function fetchRecent() {
   return results;
 }
 
+function trimMessages(externalId, list) {
+  if (list.length <= 100) {
+    messagesByConv.set(externalId, list);
+    return list;
+  }
+  const dropped = list.slice(0, list.length - 100);
+  const kept = list.slice(-100);
+  messagesByConv.set(externalId, kept);
+  for (const m of dropped) headersByMsg.delete(m.id);
+  return kept;
+}
+
 async function syncNow() {
   if (syncing) return syncing;
   syncing = (async () => {
@@ -119,7 +131,7 @@ async function syncNow() {
       const list = messagesByConv.get(externalId) ?? [];
       const isNew = !list.some((m) => m.id === item.message.id);
       if (isNew) list.push(item.message); // fetch por intervalo já vem cronológico
-      messagesByConv.set(externalId, list.slice(-100));
+      trimMessages(externalId, list);
       headersByMsg.set(item.message.id, {
         messageId: item.messageIdHeader,
         subject: item.subject,
@@ -234,7 +246,7 @@ const bridge = createBridgeServer({
       headersByMsg.set(message.id, { messageId: info.messageId ?? null, subject });
       const list = messagesByConv.get(to) ?? [];
       list.push(message);
-      messagesByConv.set(to, list.slice(-100));
+      trimMessages(to, list);
       const conv = conversations.get(to) ?? { title: to, ts: 0, preview: "", unread: 0 };
       conv.ts = Date.now();
       conv.preview = text;

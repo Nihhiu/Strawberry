@@ -24,6 +24,41 @@ export interface UpscaleDimensions {
   height: number;
 }
 
+function abortError(): DOMException {
+  return new DOMException("Aborted", "AbortError");
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Dimensões-alvo do bitmap ampliado, ou null quando não há ganho (ou não é upscale). */
 export function computeUpscaleDimensions(
   width: number,
@@ -43,36 +78,53 @@ export function computeUpscaleDimensions(
   return { width: outWidth, height: outHeight };
 }
 
-/** Convolução 3×3 do tipo unsharp mask (mesma ideia do `sharp().sharpen()`). */
+/**
+ * Convolução 3×3 do tipo unsharp mask (mesma ideia do `sharp().sharpen()`).
+ * Processa linha a linha com dois buffers do tamanho de uma linha em vez de
+ * uma cópia integral `width*height*4` (poupa ~13 MiB num upscale 2200px).
+ * O resultado numérico é idêntico ao da cópia integral.
+ */
 export function applyUnsharpMask(
   imageData: ImageData,
   amount: number = SHARPEN_AMOUNT,
 ): void {
   const { width, height, data } = imageData;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return;
+  }
   const center = 1 + 4 * amount;
   const side = -amount;
-  const out = new Uint8ClampedArray(data.length);
+  const rowBytes = width * 4;
+  const prevRow = new Uint8ClampedArray(rowBytes);
+  const outRow = new Uint8ClampedArray(rowBytes);
+  prevRow.set(data.subarray(0, rowBytes));
   for (let y = 0; y < height; y++) {
-    const up = Math.max(0, y - 1) * width;
-    const mid = y * width;
-    const down = Math.min(height - 1, y + 1) * width;
+    const midOffset = y * rowBytes;
+    const downOffset = Math.min(height - 1, y + 1) * rowBytes;
     for (let x = 0; x < width; x++) {
       const left = Math.max(0, x - 1);
       const right = Math.min(width - 1, x + 1);
-      const i = (mid + x) * 4;
+      const x4 = x * 4;
+      const mid = midOffset + x4;
+      const leftEdge = midOffset + left * 4;
+      const rightEdge = midOffset + right * 4;
+      const down = downOffset + x4;
       for (let c = 0; c < 3; c++) {
-        out[i + c] =
-          center * data[i + c] +
+        outRow[x4 + c] =
+          center * data[mid + c] +
           side *
-            (data[(mid + left) * 4 + c] +
-              data[(mid + right) * 4 + c] +
-              data[(up + x) * 4 + c] +
-              data[(down + x) * 4 + c]);
+            (data[leftEdge + c] +
+              data[rightEdge + c] +
+              prevRow[x4 + c] +
+              data[down + c]);
       }
-      out[i + 3] = data[i + 3];
+      outRow[x4 + 3] = data[mid + 3];
     }
+    // Guardar a linha original y (que passa a ser a linha "up" de y+1) antes
+    // de a substituir pela linha processada.
+    prevRow.set(data.subarray(midOffset, midOffset + rowBytes));
+    data.set(outRow, midOffset);
   }
-  imageData.data.set(out);
 }
 
 export interface UpscaleResult {
@@ -91,28 +143,59 @@ interface DecodedSource {
 
 async function decodeBlob(blob: Blob, signal?: AbortSignal): Promise<DecodedSource> {
   if (typeof createImageBitmap === "function") {
-    const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
-    return {
-      source: bitmap,
-      width: bitmap.width,
-      height: bitmap.height,
-      close: () => bitmap.close(),
-    };
+    let bitmapPromise: Promise<ImageBitmap> | undefined;
+    try {
+      bitmapPromise = createImageBitmap(blob, { imageOrientation: "from-image" });
+      const bitmap = await raceAbort(bitmapPromise, signal);
+      let closed = false;
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => {
+          if (closed) return;
+          closed = true;
+          try {
+            bitmap.close();
+          } catch {
+            /* já fechado */
+          }
+        },
+      };
+    } catch (error) {
+      if (bitmapPromise) {
+        void bitmapPromise.then(
+          (bitmap) => {
+            try {
+              bitmap.close();
+            } catch {
+              /* já fechado */
+            }
+          },
+          () => undefined,
+        );
+      }
+      if (isAbortError(error)) throw error;
+      // Descodificador alternativo: cai para <img>.
+    }
   }
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
-      if (signal?.aborted) {
-        onAbort();
-        return;
-      }
       const el = new Image();
       const cleanup = () => {
         el.onload = null;
         el.onerror = null;
         signal?.removeEventListener("abort", onAbort);
       };
+      const onAbort = () => {
+        cleanup();
+        reject(abortError());
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
       signal?.addEventListener("abort", onAbort, { once: true });
       el.onload = () => {
         cleanup();
@@ -124,11 +207,17 @@ async function decodeBlob(blob: Blob, signal?: AbortSignal): Promise<DecodedSour
       };
       el.src = objectUrl;
     });
+    let closed = false;
     return {
       source: img,
       width: img.naturalWidth,
       height: img.naturalHeight,
-      close: () => URL.revokeObjectURL(objectUrl),
+      close: () => {
+        if (closed) return;
+        closed = true;
+        img.src = "";
+        URL.revokeObjectURL(objectUrl);
+      },
     };
   } catch (error) {
     URL.revokeObjectURL(objectUrl);
@@ -138,21 +227,30 @@ async function decodeBlob(blob: Blob, signal?: AbortSignal): Promise<DecodedSour
 
 function canvasToBlob(canvas: HTMLCanvasElement, signal?: AbortSignal): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
     if (signal?.aborted) {
-      onAbort();
+      reject(abortError());
       return;
     }
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
     signal?.addEventListener("abort", onAbort, { once: true });
-    canvas.toBlob(
-      (blob) => {
-        signal?.removeEventListener("abort", onAbort);
-        if (signal?.aborted) onAbort();
-        else if (blob) resolve(blob);
-        else reject(new Error("Canvas encoding failed"));
-      },
-      "image/png",
-    );
+    try {
+      canvas.toBlob(
+        (blob) => {
+          cleanup();
+          if (signal?.aborted) reject(abortError());
+          else if (blob) resolve(blob);
+          else reject(new Error("Canvas encoding failed"));
+        },
+        "image/png",
+      );
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
   });
 }
 
@@ -169,17 +267,21 @@ export async function upscaleImage(
   try {
     const res = await fetch(url, { signal });
     if (!res.ok) return null;
-    const blob = await res.blob();
+    let blob: Blob | null = await res.blob();
     const header = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
     if (isAnimatedImage(header, blob.type)) return null;
 
     const decoded = await decodeBlob(blob, signal);
+    // O bitmap já está descodificado; libertar a referência ao blob comprimido
+    // durante o unsharp mask e o encode PNG.
+    blob = null;
+    let canvas: HTMLCanvasElement | null = null;
     try {
-      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (signal?.aborted) throw abortError();
       const dims = computeUpscaleDimensions(decoded.width, decoded.height, zoom);
       if (!dims) return null;
       const pixels = dims.width * dims.height;
-      const canvas = document.createElement("canvas");
+      canvas = document.createElement("canvas");
       canvas.width = dims.width;
       canvas.height = dims.height;
       const ctx = canvas.getContext("2d", {
@@ -190,24 +292,37 @@ export async function upscaleImage(
       ctx.imageSmoothingQuality = "high";
       ctx.clearRect(0, 0, dims.width, dims.height);
       ctx.drawImage(decoded.source, 0, 0, dims.width, dims.height);
+      // A fonte já está no canvas: libertar o bitmap antes do unsharp/encode.
+      decoded.close();
       if (pixels <= SHARPEN_MAX_PIXELS && zoom >= MIN_SHARPEN_ZOOM) {
-        const imageData = ctx.getImageData(0, 0, dims.width, dims.height);
+        let imageData: ImageData | null = ctx.getImageData(0, 0, dims.width, dims.height);
         applyUnsharpMask(imageData);
         ctx.putImageData(imageData, 0, 0);
+        imageData = null;
       }
       const output = await canvasToBlob(canvas, signal);
+      if (signal?.aborted) throw abortError();
       const objectUrl = URL.createObjectURL(output);
+      let revoked = false;
       return {
         url: objectUrl,
         width: dims.width,
         height: dims.height,
-        revoke: () => URL.revokeObjectURL(objectUrl),
+        revoke: () => {
+          if (revoked) return;
+          revoked = true;
+          URL.revokeObjectURL(objectUrl);
+        },
       };
     } finally {
       decoded.close();
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    if (isAbortError(error)) throw error;
     return null;
   }
 }

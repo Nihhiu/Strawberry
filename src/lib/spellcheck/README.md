@@ -6,8 +6,10 @@ Bilingual, offline spellchecking for the message composer and the Settings live 
 
 - `engine.ts` — lazy loader around **`hunspell-wasm`** (real Hunspell in WASM). The engine chunk,
   the Emscripten glue, the `.wasm` binary (via Vite `?url` + `locateFile`) and the raw dictionaries
-  (`dictionaries.ts`, Vite `?raw`) are all dynamic imports, so nothing loads until a spellchecked
-  field is focused or already has a draft.
+  (`dictionaries.ts`, per-language Vite `?raw` dynamic imports) are all lazy, so only the chunks for
+  the needed language(s) load and nothing loads until the user enters non-empty text in a
+  spellchecked field. With the performance setting `spellcheckUiLanguageOnly`, only the dictionary
+  matching the current UI language is loaded/used (until the setting is turned off).
   - One cached Hunspell instance per dictionary; a word is valid if **any** active dictionary accepts
     it (original, lowercase, Capitalized and UPPERCASE variants are tried).
   - `matchCase` preserves ALL-CAPS / Capitalized style on replacement.

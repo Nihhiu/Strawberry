@@ -37,10 +37,13 @@ let sock = null;
 let authState = { state: "logged_out", detail: OFFLINE ? "modo offline (teste)" : undefined };
 let qrDataUrl = null;
 let logoutRequested = false;
+let shuttingDown = false;
+let reconnectTimer = null;
 
+const MAX_MESSAGES_PER_CHAT = 100;
 const chats = new Map(); // jid -> {title, unread, ts, preview, archived}
 const messagesByChat = new Map(); // jid -> normalized Message[]
-const index = new Map(); // `${jid}:${waId}` -> { waKey, raw, externalId }
+const index = new Map(); // `${jid}:${waId}` -> { waKey, rawMessage, externalId } (sem o wrapper normalizado)
 
 // Persistência local: o WhatsApp não reenvia chats/histórico ao reconectar
 // um dispositivo já sincronizado, por isso o estado vive em disco
@@ -55,20 +58,53 @@ try {
 } catch { /* store ilegível: começa vazio */ }
 
 let persistTimer = null;
+function persistStoreNow() {
+  try {
+    mkdirSync(SESSION_DIR, { recursive: true });
+    writeFileSync(
+      STORE_FILE,
+      JSON.stringify({ chats: [...chats], messages: Object.fromEntries(messagesByChat) }),
+      "utf8",
+    );
+  } catch { /* best-effort */ }
+}
 function persistStore() {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    try {
-      mkdirSync(SESSION_DIR, { recursive: true });
-      writeFileSync(
-        STORE_FILE,
-        JSON.stringify({ chats: [...chats], messages: Object.fromEntries(messagesByChat) }),
-        "utf8",
-      );
-    } catch { /* best-effort */ }
+    persistStoreNow();
   }, 500);
   persistTimer.unref?.();
+}
+
+/**
+ * Substitui a lista de mensagens de um chat e, quando a janela de 100
+ * mensagens descarta antigas, limpa o índice (waKey + objeto cru Baileys)
+ * dessas mensagens. Mantém no índice os ids ainda visíveis e os alvos de
+ * citação (replyTo.id) de mensagens visíveis — o suficiente para enviar
+ * respostas citando qualquer mensagem mostrada.
+ */
+function storeChatMessages(externalId, list) {
+  if (list.length <= MAX_MESSAGES_PER_CHAT) {
+    messagesByChat.set(externalId, list);
+    return list;
+  }
+  const dropped = list.slice(0, list.length - MAX_MESSAGES_PER_CHAT);
+  const kept = list.slice(-MAX_MESSAGES_PER_CHAT);
+  const keep = new Set(kept.map((m) => m.id));
+  for (const m of kept) {
+    if (m.replyTo?.id) keep.add(String(m.replyTo.id));
+  }
+  const candidates = new Set();
+  for (const m of dropped) {
+    candidates.add(m.id);
+    if (m.replyTo?.id) candidates.add(String(m.replyTo.id));
+  }
+  for (const id of candidates) {
+    if (!keep.has(id)) index.delete(id);
+  }
+  messagesByChat.set(externalId, kept);
+  return kept;
 }
 
 
@@ -111,7 +147,7 @@ function applyNormalized(norm, { silent = false, fromHistory = false } = {}) {
     if (!silent) broadcast({ type: "message.updated", conversationId: message.conversationId, message: stored });
   } else {
     list.push(message);
-    messagesByChat.set(externalId, list.slice(-100));
+    storeChatMessages(externalId, list);
     rememberChat(externalId, {
       ts: Math.max(Date.now(), rememberChat(externalId).ts),
       preview: message.text,
@@ -119,7 +155,7 @@ function applyNormalized(norm, { silent = false, fromHistory = false } = {}) {
     });
     if (!silent) broadcast({ type: "message.created", conversationId: message.conversationId, message });
   }
-  index.set(message.id, { waKey: norm.waKey, raw: norm, rawMessage: norm.raw, externalId });
+  index.set(message.id, { waKey: norm.waKey, rawMessage: norm.raw, externalId });
   persistStore();
   return stored;
 }
@@ -137,8 +173,25 @@ function findRecordByReply(externalId, replyTo) {
   return found ? index.get(found.id) : null;
 }
 
+function scheduleConnect(delay, { clearSession = false } = {}) {
+  if (shuttingDown) return;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (shuttingDown) return;
+    if (clearSession) {
+      await rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {});
+      if (shuttingDown) return;
+    }
+    void connect().catch(() => {});
+  }, delay);
+  reconnectTimer.unref?.();
+}
+
 async function connect() {
+  if (shuttingDown) return;
   const baileys = await import("@whiskeysockets/baileys");
+  if (shuttingDown) return;
   const makeWASocket = baileys.default;
   const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
   const QRCode = (await import("qrcode")).default;
@@ -189,13 +242,10 @@ async function connect() {
         // Sem isto a bridge fica presa: as credenciais terminadas voltam a
         // dar 401 a cada arranque e nunca surge um QR novo. Apaga a sessão
         // local e reconecta — o socket novo entra em pairing (QR).
-        setTimeout(async () => {
-          await rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {});
-          void connect().catch(() => {});
-        }, 800);
+        scheduleConnect(800, { clearSession: true });
       } else {
         setAuth("error", `Ligação caiu (${statusCode ?? "?"}); a reconectar…`);
-        setTimeout(() => void connect().catch(() => {}), 3000);
+        scheduleConnect(3000);
       }
     }
   });
@@ -327,6 +377,24 @@ const server = createBridgeServer({
   capabilities: CAPABILITIES,
   onListen: () => {
     console.log(`[whatsapp] bridge em http://127.0.0.1:${PORT} (sessão: ${SESSION_DIR})`);
+  },
+  onShutdown: (reason) => {
+    shuttingDown = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    persistStoreNow();
+    const current = sock;
+    sock = null;
+    try { current?.ev?.removeAllListeners?.(); } catch { /* noop */ }
+    try { current?.end?.(undefined); } catch { /* noop */ }
+    try { current?.ws?.close?.(); } catch { /* noop */ }
+    console.error(`[whatsapp] bridge a terminar (${reason})`);
   },
   handlers: {
     auth: {

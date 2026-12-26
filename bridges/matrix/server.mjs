@@ -188,6 +188,20 @@ function findReply(roomId, eventId) {
   return target ? { id: target.id, author: target.authorName, text: target.text } : undefined;
 }
 
+const MAX_MESSAGES_PER_ROOM = 100;
+function storeRoomMessages(roomId, list) {
+  if (list.length <= MAX_MESSAGES_PER_ROOM) {
+    messagesByRoom.set(roomId, list);
+    return list;
+  }
+  const dropped = list.slice(0, list.length - MAX_MESSAGES_PER_ROOM);
+  const kept = list.slice(-MAX_MESSAGES_PER_ROOM);
+  // Índice eventId só serve mensagens ainda visíveis na janela da sala.
+  for (const m of dropped) messageIndex.delete(m.id);
+  messagesByRoom.set(roomId, kept);
+  return kept;
+}
+
 function ingest(roomId, normalized, { isNewEvent }) {
   const list = messagesByRoom.get(roomId) ?? [];
   const at = list.findIndex((m) => m.id === normalized.id);
@@ -197,7 +211,7 @@ function ingest(roomId, normalized, { isNewEvent }) {
   } else {
     list.push(normalized);
   }
-  messagesByRoom.set(roomId, list.slice(-100));
+  storeRoomMessages(roomId, list);
 
   const room = roomState(roomId);
   room.preview = normalized.text;
@@ -375,7 +389,7 @@ const bridge = createBridgeServer({
         messageIndex.set(normalized.id, { roomId, eventId });
         const list = messagesByRoom.get(roomId) ?? [];
         list.push(normalized);
-        messagesByRoom.set(roomId, list.slice(-100));
+        storeRoomMessages(roomId, list);
         const room = roomState(roomId);
         room.preview = msgText;
         room.ts = Date.now();
