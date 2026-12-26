@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
+mod app_badge;
 mod native_email;
 mod native_matrix;
 mod native_telegram;
@@ -63,22 +64,6 @@ impl BridgeProc {
             stdin: None,
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(AtomicU64::new(1)),
-        }
-    }
-}
-
-/// Interruptores de desempenho/memória geridos pela app (opt-in).
-struct PerformanceSettings {
-    /// Passa STRAWBERRY_SIGNAL_LIMIT_MEMORY=1 aos processos Node das bridges
-    /// para o signal-cli (rpc.mjs) arrancar a JVM com limites conservadores.
-    /// Aplica-se ao próximo arranque do processo (não reinicia um signal-cli já vivo).
-    signal_memory_limit: AtomicBool,
-}
-
-impl PerformanceSettings {
-    fn new() -> Self {
-        Self {
-            signal_memory_limit: AtomicBool::new(false),
         }
     }
 }
@@ -293,7 +278,6 @@ fn spawn_bridge(
     id: &str,
     dir: Option<String>,
     session_dir: Option<PathBuf>,
-    signal_memory_limit: bool,
 ) -> Result<Child, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
@@ -339,9 +323,6 @@ fn spawn_bridge(
         .stderr(stderr);
     if let Some(session) = session_dir {
         cmd.env("STRAWBERRY_SESSION_DIR", session);
-    }
-    if signal_memory_limit {
-        cmd.env("STRAWBERRY_SIGNAL_LIMIT_MEMORY", "1");
     }
     #[cfg(windows)]
     {
@@ -393,7 +374,6 @@ fn spawn_bridge_stdio(
     dir: Option<String>,
     session_dir: Option<PathBuf>,
     app: AppHandle,
-    signal_memory_limit: bool,
 ) -> Result<BridgeProc, String> {
     let root = project_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
@@ -420,9 +400,6 @@ fn spawn_bridge_stdio(
         .stderr(stderr);
     if let Some(session) = session_dir {
         cmd.env("STRAWBERRY_SESSION_DIR", session);
-    }
-    if signal_memory_limit {
-        cmd.env("STRAWBERRY_SIGNAL_LIMIT_MEMORY", "1");
     }
     #[cfg(windows)]
     {
@@ -509,10 +486,8 @@ fn start_bridge(
     session_dir: Option<String>,
     app: AppHandle,
     bridges: State<'_, Bridges>,
-    settings: State<'_, PerformanceSettings>,
 ) -> Result<String, String> {
     let bridges = bridges.inner();
-    let settings = settings.inner();
     let _lifecycle = bridges
         .lifecycle
         .lock()
@@ -533,7 +508,7 @@ fn start_bridge(
             "{id} suspenso (app em segundo plano) — arranca quando a app voltar"
         ));
     }
-    start_bridge_locked(spec, &app, bridges, settings)
+    start_bridge_locked(spec, &app, bridges)
 }
 
 /// Núcleo de arranque (chamado por `start_bridge` e pela retoma após suspensão,
@@ -542,7 +517,6 @@ fn start_bridge_locked(
     spec: BridgeSpawnSpec,
     app: &AppHandle,
     bridges: &Bridges,
-    settings: &PerformanceSettings,
 ) -> Result<String, String> {
     let id = spec.id.clone();
     let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
@@ -647,22 +621,10 @@ fn start_bridge_locked(
 
     let root = project_root()?;
     let session_abs = resolve_session_dir(&root, spec.session_dir.as_deref())?;
-    let signal_memory_limit = settings.signal_memory_limit.load(Ordering::SeqCst);
     let proc_ = if spec.stdio {
-        spawn_bridge_stdio(
-            &id,
-            spec.dir.clone(),
-            session_abs,
-            app.clone(),
-            signal_memory_limit,
-        )?
+        spawn_bridge_stdio(&id, spec.dir.clone(), session_abs, app.clone())?
     } else {
-        BridgeProc::http(spawn_bridge(
-            &id,
-            spec.dir.clone(),
-            session_abs,
-            signal_memory_limit,
-        )?)
+        BridgeProc::http(spawn_bridge(&id, spec.dir.clone(), session_abs)?)
     };
     let (pid, modo) = match &proc_ {
         BridgeProc::Process { child, .. } => (child.id(), if spec.stdio { "stdio" } else { "http" }),
@@ -674,26 +636,6 @@ fn start_bridge_locked(
     Ok(format!("{id} arrancou ({modo}, pid {pid})"))
 }
 
-/// Interruptor opt-in: limites conservadores de memória JVM para o signal-cli.
-/// Aplica-se aos próximos processos Node arrancados (não reinicia um signal-cli
-/// já em execução; para aplicar já, basta desligar/ligar a extensão na app).
-#[tauri::command]
-fn set_signal_memory_limit(
-    enabled: bool,
-    settings: State<'_, PerformanceSettings>,
-) -> Result<String, String> {
-    let settings = settings.inner();
-    let previous = settings.signal_memory_limit.swap(enabled, Ordering::SeqCst);
-    let state_txt = if enabled { "ligado" } else { "desligado" };
-    if previous == enabled {
-        Ok(format!("limite de memória do Signal: {state_txt} (sem alteração)"))
-    } else {
-        Ok(format!(
-            "limite de memória do Signal {state_txt} — aplica-se ao próximo arranque do signal-cli"
-        ))
-    }
-}
-
 /// Suspende/retoma todas as bridges locais geridas (opt-in para segundo plano).
 /// Suspender mata as árvores de processos vivas e guarda os parâmetros de
 /// arranque; retomar volta a arrancar exatamente essas contas (as que entretanto
@@ -703,10 +645,8 @@ fn set_bridges_suspended(
     suspended: bool,
     app: AppHandle,
     bridges: State<'_, Bridges>,
-    settings: State<'_, PerformanceSettings>,
 ) -> Result<String, String> {
     let bridges = bridges.inner();
-    let settings = settings.inner();
     let _lifecycle = bridges
         .lifecycle
         .lock()
@@ -754,7 +694,7 @@ fn set_bridges_suspended(
         let mut errors: Vec<String> = Vec::new();
         for spec in specs {
             let id = spec.id.clone();
-            match start_bridge_locked(spec, &app, bridges, settings) {
+            match start_bridge_locked(spec, &app, bridges) {
                 Ok(_) => started += 1,
                 Err(err) => {
                     eprintln!("[bridges] retomar {id} falhou: {err}");
@@ -1129,7 +1069,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Bridges::new())
-        .manage(PerformanceSettings::new())
         .invoke_handler(tauri::generate_handler![
             start_bridge,
             stop_bridge,
@@ -1137,8 +1076,8 @@ pub fn run() {
             bridge_logs,
             bridge_rpc,
             import_extension_files,
-            set_signal_memory_limit,
-            set_bridges_suspended
+            set_bridges_suspended,
+            app_badge::set_app_badge_count
         ])
         .build(tauri::generate_context!())
         .expect("error while building Strawberry");
@@ -1146,6 +1085,8 @@ pub fn run() {
     app.run(|handle, event| {
         // Ao fechar a app, parar todas as bridges geridas (sem órfãos).
         if matches!(event, RunEvent::Exit) {
+            // Não deixar o badge preso no taskbar/dock depois de fechar.
+            app_badge::clear_app_badge(handle);
             if let Some(state) = handle.try_state::<Bridges>() {
                 if let Ok(mut map) = state.procs.lock() {
                     for (_, proc_) in map.drain() {

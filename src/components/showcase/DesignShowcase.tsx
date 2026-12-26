@@ -162,7 +162,7 @@ export function DesignShowcase() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.6, ease: "easeOut" }}
             >
-              <div className="eyebrow flex flex-wrap items-center gap-2 text-ink-muted">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-ink-muted">
                 <span className="size-1.5 rounded-full bg-berry" />
                 Strawberry · Design OS
                 <span className="text-ink-muted/50">/</span>
@@ -251,7 +251,7 @@ export function DesignShowcase() {
                     !disableBackdropBlur && "blur-3xl",
                   )}
                 />
-                <div className="absolute inset-x-0 top-4 text-center font-mono text-[8px] uppercase tracking-[0.24em] text-ink-on-accent/70">
+                <div className="absolute inset-x-0 top-4 text-center text-[10px] font-medium text-ink-on-accent/70">
                   Every conversation, one quiet place
                 </div>
                 <div className="relative flex h-full flex-col items-center justify-center px-6 pt-4 text-center text-ink-on-accent">
@@ -367,7 +367,7 @@ export function DesignShowcase() {
                   (item) => (
                     <span
                       key={item}
-                      className="inline-flex h-6 items-center rounded-pill border border-line-soft bg-panel px-2.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-secondary"
+                      className="inline-flex h-6 items-center rounded-pill border border-line-soft bg-panel px-2.5 text-[10.5px] font-medium text-ink-secondary"
                     >
                       {item}
                     </span>
@@ -378,7 +378,7 @@ export function DesignShowcase() {
 
             <div className="grid grid-cols-2 gap-6 text-[12.5px]">
               <div>
-                <div className="eyebrow mb-3 text-ink-muted">Penpot source</div>
+                <div className="mb-2 text-[11.5px] font-semibold text-ink-muted">Penpot source</div>
                 <ul className="space-y-2 text-ink-secondary">
                   <li className="flex items-center gap-2">
                     <Check className="size-3.5 text-success" /> Brand OS &amp; App — v1.0
@@ -395,7 +395,7 @@ export function DesignShowcase() {
                 </ul>
               </div>
               <div>
-                <div className="eyebrow mb-3 text-ink-muted">Project files</div>
+                <div className="mb-2 text-[11.5px] font-semibold text-ink-muted">Project files</div>
                 <ul className="space-y-2 text-ink-secondary">
                   <li>
                     <code className="font-mono text-[11px] text-ink">src/index.css</code> — tokens &amp; glass
@@ -413,7 +413,7 @@ export function DesignShowcase() {
               </div>
             </div>
           </div>
-          <div className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5 font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
+          <div className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5 text-[10.5px] text-ink-muted">
             <span>© 2026 Strawberry Labs · Warm · Clear · Brief · Human</span>
             <span>Tema atual: {resolved} · persiste no dispositivo</span>
           </div>

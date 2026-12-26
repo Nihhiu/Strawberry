@@ -18,10 +18,8 @@ const MODES: { id: ThemeMode; label: string }[] = [
 function Label({ index, children }: { index: string; children: ReactNode }) {
   return (
     <div className="mb-2.5 flex items-center gap-2">
-      <span className="font-mono text-[9px] font-semibold tracking-[0.14em] text-berry">{index}</span>
-      <span className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-ink-secondary">
-        {children}
-      </span>
+      <span className="font-mono text-[10px] font-semibold text-berry">{index}</span>
+      <span className="text-[11.5px] font-semibold text-ink-secondary">{children}</span>
     </div>
   );
 }
@@ -74,7 +72,7 @@ export function ThemeCustomizer() {
       <div className="relative">
         <div className="flex flex-col gap-5 border-b border-line/70 pb-6 md:flex-row md:items-end md:justify-between">
           <div>
-            <div className="eyebrow flex items-center gap-2 text-berry">
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-berry">
               <Palette className="size-3.5" />
               Theme studio
               <span className="text-ink-muted">/</span>
@@ -93,7 +91,7 @@ export function ThemeCustomizer() {
             <button
               type="button"
               onClick={copyTokens}
-              className="focus-aura inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-soft bg-panel/70 px-3 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
+              className="focus-aura inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-soft bg-panel/70 px-3 text-[11.5px] font-medium text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
             >
               <Copy className="size-3.5" />
               Copy tokens
@@ -104,7 +102,7 @@ export function ThemeCustomizer() {
                 reset();
                 toast("Theme reset", { description: "Strawberry Aurora · System appearance · Liquid glass (Standard)" });
               }}
-              className="focus-aura inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-soft bg-panel/70 px-3 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
+              className="focus-aura inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-soft bg-panel/70 px-3 text-[11.5px] font-medium text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
             >
               <RotateCcw className="size-3.5" />
               Reset

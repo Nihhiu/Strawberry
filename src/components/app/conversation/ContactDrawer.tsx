@@ -73,19 +73,19 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
             {/* Resumo real da conversa: dá conteúdo útil ao drawer alto (mobile). */}
             <dl className="mt-4 grid grid-cols-3 gap-1.5">
               <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
-                <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
+                <dt className="text-[10px] font-medium leading-none text-ink-muted">
                   {t("chat.statsMessages")}
                 </dt>
                 <dd className="mt-1.5 text-[14px] font-semibold leading-none text-ink">{messages.length}</dd>
               </div>
               <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
-                <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
+                <dt className="text-[10px] font-medium leading-none text-ink-muted">
                   {t("chat.statsFiles")}
                 </dt>
                 <dd className="mt-1.5 text-[14px] font-semibold leading-none text-ink">{sharedFiles.length}</dd>
               </div>
               <div className="rounded-[14px] border border-line-soft bg-inset/60 px-1.5 py-2.5 text-center">
-                <dt className="font-mono text-[8px] font-medium uppercase leading-none tracking-[0.12em] text-ink-muted">
+                <dt className="text-[10px] font-medium leading-none text-ink-muted">
                   {t("chat.statsStatus")}
                 </dt>
                 <dd
@@ -101,7 +101,7 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
 
             <div className="mt-4 space-y-3 text-[13px]">
               <div>
-                <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">{t("chat.sharedFiles")}</h3>
+                <h3 className="text-[12px] font-semibold text-ink-secondary">{t("chat.sharedFiles")}</h3>
                 {sharedFiles.length ? (
                   <ul className="mt-2 space-y-1.5">
                     {sharedFiles.map((f) => (
@@ -125,7 +125,7 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
                 />
               </div>
               <div className="border-t border-line pt-3">
-                <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">{t("chat.linkedPlatform")}</h3>
+                <h3 className="text-[12px] font-semibold text-ink-secondary">{t("chat.linkedPlatform")}</h3>
                 <p className="mt-1.5 flex items-center gap-2">
                   {providerIcon ? (
                     <ProviderIcon

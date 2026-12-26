@@ -40,20 +40,14 @@ async function invokeTauri(
   }
 }
 
-/** Limita (ou deixa de limitar) a memória JVM do signal-cli no próximo arranque. */
-export async function setSignalMemoryLimit(enabled: boolean): Promise<void> {
-  await invokeTauri("set_signal_memory_limit", { enabled });
-}
-
 /** Pede ao núcleo Rust para suspender/retomar as bridges locais. */
 export async function setBridgesSuspended(suspended: boolean): Promise<boolean> {
   return invokeTauri("set_bridges_suspended", { suspended });
 }
 
 /**
- * Integra os interruptores de desempenho dos bridges com o ciclo de vida da
+ * Integra o interruptor de desempenho dos bridges com o ciclo de vida da
  * janela:
- *  - `limitSignalMemory`: sincroniza `set_signal_memory_limit` com a store.
  *  - `suspendBridgesInBackground`: quando a app fica oculta (`visibilityState
  *    === "hidden"`) agenda a suspensão após `BACKGROUND_SUSPEND_GRACE_MS`;
  *    quando volta a ficar visível (ou o interruptor é desligado) retoma
@@ -62,7 +56,6 @@ export async function setBridgesSuspended(suspended: boolean): Promise<boolean> 
  */
 export function useBridgePerformance(): { resumeBridges: () => Promise<void> } {
   const suspendEnabled = usePerformanceSettings((s) => s.suspendBridgesInBackground);
-  const limitSignalMemory = usePerformanceSettings((s) => s.limitSignalMemory);
   const suspendEnabledRef = useRef(suspendEnabled);
   suspendEnabledRef.current = suspendEnabled;
 
@@ -104,11 +97,6 @@ export function useBridgePerformance(): { resumeBridges: () => Promise<void> } {
     clearHideTimer();
     await enqueueSuspend(false);
   }, [clearHideTimer, enqueueSuspend]);
-
-  // Sincroniza o limite de memória do Signal com o backend (sem UI).
-  useEffect(() => {
-    void setSignalMemoryLimit(limitSignalMemory);
-  }, [limitSignalMemory]);
 
   // Listeners de visibilidade + limpeza no unmount.
   useEffect(() => {

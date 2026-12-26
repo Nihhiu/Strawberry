@@ -140,6 +140,9 @@ export interface Message {
   authorName: string;
   text: string;
   atLabel: string;
+  /** Timestamp epoch-ms da mensagem (quando a bridge o fornece). Usado apenas
+   *  para ordenação local de leitura/notificações — nunca para recibos. */
+  ts?: number;
   status: MessageStatus;
   /** Causa da falha de envio (só mensagens `failed`); mostrado como tooltip no meta. */
   error?: string;

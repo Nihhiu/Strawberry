@@ -12,14 +12,7 @@ import { useI18n } from "../../lib/i18n";
 import { openExternalUrl } from "../../lib/links";
 import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
-
-function SectionLabel({ children }: { children: string }) {
-  return (
-    <p className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
-      {children}
-    </p>
-  );
-}
+import { SettingsPage, SettingsSection } from "./SettingsLayout";
 
 function ExternalButton({
   label,
@@ -62,34 +55,23 @@ export function AboutTab() {
   }, []);
 
   return (
-    <div className="space-y-5">
-      <div className="border-b border-line pb-3">
-        <h3 className="font-display text-[24px] leading-none text-ink">{t("settings.tabAbout")}</h3>
-      </div>
-
-      <section
-        data-setting-id="setting-about-version"
-        className="flex scroll-mt-4 items-center gap-3.5"
-      >
-        <div className="flex size-14 shrink-0 items-center justify-center rounded-[18px] border border-line-soft bg-inset/60">
-          <BrandMark size={36} />
-        </div>
-        <div className="min-w-0">
+    <SettingsPage title={t("settings.tabAbout")} settingId="setting-about">
+      <SettingsSection settingId="setting-about-version">
+        <div className="flex items-center gap-3.5">
+          <div className="flex size-14 shrink-0 items-center justify-center rounded-[18px] border border-line-soft bg-inset/60">
+            <BrandMark size={36} />
+          </div>
           <div className="flex items-center gap-2">
             <p className="font-display text-[20px] leading-none text-ink">Strawberry</p>
-            <span className="rounded-full bg-inset px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-muted">
+            <span className="rounded-full bg-inset px-2 py-0.5 text-[10px] font-semibold text-ink-muted">
               v{version}
             </span>
           </div>
         </div>
-      </section>
+      </SettingsSection>
 
-      <section
-        data-setting-id="setting-about-project"
-        className="scroll-mt-4 border-t border-line pt-5"
-      >
-        <SectionLabel>{t("settings.aboutProject")}</SectionLabel>
-        <p className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
+      <SettingsSection title={t("settings.aboutProject")} settingId="setting-about-project">
+        <p className="text-[12px] leading-snug text-ink-muted">
           {t("settings.aboutProjectDesc")}
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -111,14 +93,10 @@ export function AboutTab() {
             variant="ghost"
           />
         </div>
-      </section>
+      </SettingsSection>
 
-      <section
-        data-setting-id="setting-about-updates"
-        className="scroll-mt-4 border-t border-line pt-5"
-      >
-        <SectionLabel>{t("settings.aboutUpdates")}</SectionLabel>
-        <p className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
+      <SettingsSection title={t("settings.aboutUpdates")} settingId="setting-about-updates">
+        <p className="text-[12px] leading-snug text-ink-muted">
           {t("settings.aboutUpdatesDesc")}
         </p>
         <div className="mt-3">
@@ -128,14 +106,10 @@ export function AboutTab() {
             icon={RefreshCw}
           />
         </div>
-      </section>
+      </SettingsSection>
 
-      <section
-        data-setting-id="setting-about-support"
-        className="scroll-mt-4 border-t border-line pt-5"
-      >
-        <SectionLabel>{t("settings.aboutSupport")}</SectionLabel>
-        <p className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
+      <SettingsSection title={t("settings.aboutSupport")} settingId="setting-about-support">
+        <p className="text-[12px] leading-snug text-ink-muted">
           {t("settings.aboutSupportDesc")}
         </p>
         <div className="mt-3">
@@ -145,7 +119,7 @@ export function AboutTab() {
             icon={Heart}
           />
         </div>
-      </section>
-    </div>
+      </SettingsSection>
+    </SettingsPage>
   );
 }

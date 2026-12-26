@@ -259,7 +259,7 @@ export function AccountSetup({
           )}
           {setup.artifacts.length > 0 && (
             <div>
-              <p className="text-[10px] font-semibold tracking-wide text-ink-muted uppercase">
+              <p className="text-[12px] font-semibold text-ink-secondary">
                 {t("ext.setupArtifactsLabel")}
               </p>
               <ul className="mt-1 space-y-1.5">

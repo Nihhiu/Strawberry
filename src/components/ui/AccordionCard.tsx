@@ -178,7 +178,7 @@ export function AccordionSection({
         type="button"
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
-        className="focus-aura flex w-full items-center justify-between gap-2 rounded-[8px] px-1 py-1 text-left font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted transition-colors hover:text-ink-secondary"
+        className="focus-aura flex w-full items-center justify-between gap-2 rounded-[8px] px-1 py-1 text-left text-[12px] font-semibold text-ink-secondary transition-colors hover:text-ink"
       >
         {label}
         <AccordionChevron open={open} className="size-3.5" />

@@ -3,7 +3,7 @@ type SettingsTabListener = (tab: string) => void;
 let pendingTab: string | null = null;
 const listeners = new Set<SettingsTabListener>();
 
-/** Pede ao diálogo de Settings para abrir num separador (ex.: "performance"). */
+/** Pede ao diálogo de Settings para abrir num separador (ex.: "appearance"). */
 export function requestSettingsTab(tab: string) {
   pendingTab = tab;
   for (const listener of listeners) listener(tab);

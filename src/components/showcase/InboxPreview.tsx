@@ -197,7 +197,7 @@ export function InboxPreview() {
       <Reveal>
         <SectionHeading
           index="04"
-          eyebrow="Live composition"
+          label="Live composition"
           title={
             <>
               The calm inbox, <span className="italic text-gradient-aurora">in motion.</span>
@@ -234,12 +234,10 @@ export function InboxPreview() {
                 <span className="size-2.5 rounded-full bg-[#febc2e]" />
                 <span className="size-2.5 rounded-full bg-[#28c840]" />
               </div>
-              <span className="flex-1 text-center font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-muted">
+              <span className="flex-1 text-center text-[11px] font-medium text-ink-muted">
                 Strawberry — Inbox
               </span>
-              <span className="hidden font-mono text-[8.5px] uppercase tracking-[0.14em] text-ink-muted sm:block">
-                1440 × 900
-              </span>
+              <span className="hidden text-[10px] text-ink-muted sm:block">1440 × 900</span>
             </div>
 
             <div className="flex h-[660px] sm:h-[640px]">
@@ -251,7 +249,7 @@ export function InboxPreview() {
                     <span className="font-display text-[26px] leading-none text-sidebar-ink">
                       strawberry
                     </span>
-                    <span className="mt-1 font-mono text-[7.5px] uppercase tracking-[0.12em] text-sidebar-ink-muted">
+                    <span className="mt-1 text-[10px] text-sidebar-ink-muted">
                       Unified inbox
                     </span>
                   </div>
@@ -309,7 +307,7 @@ export function InboxPreview() {
                     ))}
                   </div>
 
-                  <div className="mt-5 px-1 font-mono text-[8.5px] font-medium uppercase tracking-[0.16em] text-sidebar-ink-muted">
+                  <div className="mt-5 px-1 text-[10.5px] font-semibold text-sidebar-ink-muted">
                     Platforms
                   </div>
                   <div className="mt-1.5 flex flex-col gap-0.5">
@@ -445,7 +443,7 @@ export function InboxPreview() {
                       className="shrink-0 overflow-hidden"
                     >
                       <div className="mx-4 mt-4 flex items-start gap-2.5 rounded-xl border border-berry/20 bg-berry/[0.07] px-3.5 py-2.5 sm:mx-6">
-                        <span className="mt-0.5 inline-flex items-center gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-berry">
+                        <span className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-berry">
                           <Sparkles className="size-3" />
                           Catch up
                         </span>
@@ -819,7 +817,7 @@ export function InboxPreview() {
             </div>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-2 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-2 text-[10.5px] text-ink-muted">
             <span className="flex items-center gap-2">
               <Badge variant="soft" className="h-5 px-2 text-[8px]">
                 Light / Dark

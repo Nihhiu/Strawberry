@@ -372,7 +372,7 @@ export function SchedulePopover({
           align="end"
           sideOffset={10}
           collisionPadding={12}
-          aria-label={t("schedule.eyebrow")}
+          aria-label={t("schedule.sendTimeLabel")}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             inputRef.current?.focus();

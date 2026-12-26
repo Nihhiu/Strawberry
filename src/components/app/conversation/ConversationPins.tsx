@@ -207,7 +207,7 @@ export function ConversationPinsDock({
             <div className="overflow-hidden rounded-[16px] border border-line bg-panel/95 shadow-card backdrop-blur-xl">
               <div className="flex min-h-10 items-center gap-1.5 pl-3.5 pr-1.5">
                 <Pin className="size-3 shrink-0 text-berry" strokeWidth={2.2} aria-hidden />
-                <h2 className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-ink-secondary">
+                <h2 className="truncate text-[12px] font-semibold text-ink-secondary">
                   {t("chat.pinnedMessages")}
                 </h2>
                 {pins.length > 0 && (

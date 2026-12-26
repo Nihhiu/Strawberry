@@ -154,6 +154,7 @@ export function buildMessage({
     authorName,
     text,
     atLabel,
+    ...(Number.isFinite(ts) ? { ts } : {}),
     status: status ?? (side === "out" ? "delivered" : "received"),
     ...(edited ? { edited: true } : {}),
     ...(deleted ? { deleted: true } : {}),

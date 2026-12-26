@@ -264,6 +264,7 @@ export class SimulatorAdapter implements ProviderAdapter {
       authorName: "Marina Silva",
       text: input.text,
       atLabel: "Sending…",
+      ts: Date.now(),
       status: "sending",
       replyTo: input.replyTo,
       attachments: input.attachments,
@@ -292,6 +293,7 @@ export class SimulatorAdapter implements ProviderAdapter {
             authorName: title,
             text: pool[idx % pool.length],
             atLabel: "now",
+            ts: Date.now(),
             status: "received",
           },
         });

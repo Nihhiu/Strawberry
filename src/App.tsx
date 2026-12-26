@@ -68,7 +68,7 @@ export default function App() {
         label: t("settings.performance.autoToastOpen"),
         onClick: () => {
           useAppStore.getState().setExtensionsOpen(true);
-          requestSettingsTab("performance");
+          requestSettingsTab("appearance");
         },
       },
       cancel: {

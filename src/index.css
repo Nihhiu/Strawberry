@@ -300,10 +300,8 @@
   --color-signal: var(--platform-signal);
   --color-email: var(--platform-email);
 
-  /* Typography scale */
-  --text-eyebrow: 0.6875rem;
-  --text-eyebrow--line-height: 1.35;
-  --text-eyebrow--letter-spacing: 0.1em;
+  /* Typography scale — não existe token nem utilitário "eyebrow": a app não usa
+     micro-labels em maiúsculas com mono e tracking largo. Ver secção UTILITIES. */
   --text-label: 0.65625rem;
   --text-label--line-height: 1.35;
   --text-label--letter-spacing: 0.08em;
@@ -2738,14 +2736,16 @@
 
 /* ============================== UTILITIES ================================ */
 
-@utility eyebrow {
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  font-weight: 400;
-  line-height: 1.35;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
+/*
+ * REGRA DA APP — SEM EYEBROWS.
+ * Não podem existir eyebrows em lado nenhum: nada de micro-labels pequenas em
+ * maiúsculas, fonte monospace ou tracking largo por cima de títulos, secções,
+ * cartões ou grupos. Usa sempre texto normal em caixa de frase (ex.:
+ * text-[12px] font-semibold text-ink-secondary ou um título de 13px).
+ * Por isso não existe `@utility eyebrow` nem `--text-eyebrow`. Não voltes a
+ * adicionar nem a imitar este estilo inline com `uppercase tracking-[...]`.
+ * Atalhos de teclado (`<kbd>`) são a única exceção funcional.
+ */
 
 @utility focus-aura {
   &:focus-visible {

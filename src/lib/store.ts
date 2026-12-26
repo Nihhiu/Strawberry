@@ -21,11 +21,19 @@ import type {
 } from "./providers/types";
 import { notifyNewMessage } from "./notifications";
 import {
+  bumpReadCutoff,
+  isAlreadyReadLocally,
+  isCoveredByReadCutoff,
+  maxMessageTs,
+  sameNumberRecord,
+} from "./readState";
+import {
   messageMotionKey,
   type LiveMotionKind,
   type MessageLiveEvent,
 } from "./messageMotion";
 import { useReadReceiptsSettings } from "./readReceiptsSettings";
+import { useTypingSettings } from "./typingSettings";
 import { isWithinScheduleGrace } from "./scheduleTime";
 import {
   deleteScheduledAttachments,
@@ -128,6 +136,11 @@ interface AppState {
    *  contador de não-lidas, nunca limpo pela app) não ressuscite o badge
    *  de uma conversa já aberta aqui. */
   readMessageIds: Record<string, string[]>;
+  /** Marcador local de leitura por conversa (epoch ms): mensagens recebidas
+   *  com `ts <= cutoff` já foram vistas aqui, mesmo sem id em `readMessageIds`.
+   *  Cobre replays de histórico no reconnect e leituras/respostas noutro
+   *  cliente. Nunca envia recibos ao servidor (privacidade). */
+  readCutoffs: Record<string, number>;
   /** Ids de mensagens fixadas pelo utilizador, por conversa (ordem de fixação;
    *  a UI ordena pela ordem cronológica das mensagens). Persiste. */
   pinnedMessageIds: Record<string, string[]>;
@@ -708,6 +721,30 @@ const bridgeSyncTimers = new Map<string, ReturnType<typeof setInterval>>();
 const bridgeSyncDebounce = new Map<string, ReturnType<typeof setTimeout>>();
 const bridgeSyncInFlight = new Map<string, Promise<void>>();
 const bridgeSyncQueued = new Set<string>();
+/**
+ * Janela de arranque/reconexão de uma bridge: o SSE pode reemitir
+ * `message.created` de mensagens antigas antes de o sync REST trazer a
+ * resposta nossa (que atualiza o cutoff local). Durante esta janela ainda
+ * atualizamos estado/readMessageIds/cutoffs, mas não disparamos notificação —
+ * só notificações genuinely novas depois do sync são emitidas.
+ * Nunca mexe em recibos nem depende de `sendReadReceipts`.
+ */
+const INITIAL_SYNC_SUPPRESS_MS = 10_000;
+const initialSyncPending = new Map<string, ReturnType<typeof setTimeout>>();
+
+function markInitialSyncPending(accountId: string): void {
+  if (initialSyncPending.has(accountId)) return;
+  const timer = setTimeout(() => {
+    initialSyncPending.delete(accountId);
+  }, INITIAL_SYNC_SUPPRESS_MS);
+  initialSyncPending.set(accountId, timer);
+}
+
+function clearInitialSyncPending(accountId: string): void {
+  const timer = initialSyncPending.get(accountId);
+  if (timer !== undefined) clearTimeout(timer);
+  initialSyncPending.delete(accountId);
+}
 
 /**
  * Typing nos dois sentidos. ENTRADA: quem escreve no provider avisa
@@ -750,6 +787,7 @@ function applyInboundTyping(
 }
 
 function sendOutboundTyping(get: () => AppState, conversationId: string, typing: boolean) {
+  if (typing && !useTypingSettings.getState().sendTypingIndicator) return;
   const conversation = get().conversations.find((c) => c.id === conversationId);
   if (!conversation?.capabilities.includes("typing")) return;
   if (conversation.providerId === SIMULATOR_PROVIDER_ID) return;
@@ -865,6 +903,7 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     pendingSends: drop(state.pendingSends),
     pendingSendInFlight,
     readMessageIds: drop(state.readMessageIds ?? {}),
+    readCutoffs: drop(state.readCutoffs ?? {}),
     hiddenMessageIds: drop(state.hiddenMessageIds ?? {}),
     pinnedMessageIds: drop(state.pinnedMessageIds ?? {}),
     mutedConversationIds: (state.mutedConversationIds ?? []).filter((cid) => !removedConvIds.has(cid)),
@@ -936,6 +975,7 @@ function unwireBridge(id: string) {
   bridgeUnsubs.get(id)?.();
   bridgeUnsubs.delete(id);
   bridgeAdapters.delete(id);
+  clearInitialSyncPending(id);
   for (const [cid, entry] of outboundTypingState) {
     if (cid.startsWith(`${id}:`)) {
       outboundTypingState.delete(cid);
@@ -1236,6 +1276,7 @@ function receiveMessage(
   set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
   conversationId: string,
   message: Message,
+  options?: { suppressNotification?: boolean },
 ) {
   if (state.hiddenConversationIds?.includes(conversationId)) return;
   if (isHiddenMessage(state.hiddenMessageIds, conversationId, message.id)) return;
@@ -1249,19 +1290,22 @@ function receiveMessage(
     ? withoutConversationKey(state.conversationArchiveOverrides, conversationId)
     : undefined;
   const isActive = state.selectedId === conversationId;
-  const alreadyRead =
-    isIncomingVisible(message) &&
-    (state.readMessageIds?.[conversationId]?.includes(message.id) ?? false);
+  const alreadyRead = isIncomingVisible(message) && isAlreadyReadLocally(state, conversationId, message);
   // Conversa aberta ao chegar: fica lida já (regista o id para o próximo
   // sync não a ressuscitar como não-lida).
   const markRead = isIncomingVisible(message) && isActive && !alreadyRead;
+  const registerReadId =
+    (markRead || alreadyRead) && !(state.readMessageIds?.[conversationId]?.includes(message.id) ?? false);
+  const nextReadCutoffs = markRead
+    ? bumpReadCutoff(state.readCutoffs, conversationId, message.ts ?? 0)
+    : state.readCutoffs;
   const conv = state.conversations.find((c) => c.id === conversationId);
   const burst = nextReceiveBurst(conversationId);
   set({
     ...markLive(state, conversationId, messageMotionKey(message), "receive", { burst }),
     messages: { ...state.messages, [conversationId]: [...list, message] },
     ...(conversationArchiveOverrides ? { conversationArchiveOverrides } : {}),
-    ...(markRead
+    ...(registerReadId
       ? {
           readMessageIds: {
             ...state.readMessageIds,
@@ -1272,6 +1316,7 @@ function receiveMessage(
           },
         }
       : {}),
+    ...(nextReadCutoffs !== state.readCutoffs ? { readCutoffs: nextReadCutoffs } : {}),
     conversations: state.conversations.map((c) =>
       c.id === conversationId
         ? {
@@ -1293,7 +1338,7 @@ function receiveMessage(
   if (markRead) sendReadReceipt(() => state, conversationId, [message.id]);
   // Notificação de mensagem nova (toast/sonner + som ou aviso do SO); as
   // regras de foco/conversa ativa/silêncio vivem em notifications.ts.
-  if (isIncomingVisible(message) && !alreadyRead) {
+  if (isIncomingVisible(message) && !alreadyRead && !options?.suppressNotification) {
     notifyNewMessage({
       conversationId,
       title: conv?.title ?? conversationId,
@@ -1317,6 +1362,7 @@ function wireBridge(
 ) {
   const accountId = account.id;
   unwireBridge(accountId); // reconexão não duplica subscrições SSE
+  markInitialSyncPending(accountId);
   const adapter = adapterFor(ext, account);
   bridgeAdapters.set(accountId, adapter);
   const unsub = adapter.subscribe((event) => {
@@ -1336,10 +1382,13 @@ function wireBridge(
     // `conversation.created`/`conversation.updated`, nem por mensagens órfãs).
     if (event.type !== "login.updated" && (state.hiddenConversationIds ?? []).includes(cid)) return;
     if (event.type === "message.created") {
-      receiveMessage(state, set, cid, {
-        ...event.message,
-        conversationId: cid,
-      });
+      receiveMessage(
+        state,
+        set,
+        cid,
+        { ...event.message, conversationId: cid },
+        { suppressNotification: initialSyncPending.has(accountId) },
+      );
       // Conversa desconhecida (primeira mensagem de um DM/grupo novo, ou
       // evento chegado antes do sync inicial): sem sync, a mensagem ficava
       // órfã — guardada mas invisível na sidebar até desligar/ligar.
@@ -1366,6 +1415,7 @@ function wireBridge(
     // Ligação de eventos recuperada (SSE) ou estabelecida (stdio): os
     // eventos do intervalo perderam-se — ressincronizar se já estava ligada.
     onReconnect: () => {
+      markInitialSyncPending(accountId);
       if (canAutoSync(get(), accountId)) scheduleAccountSync(accountId, get, set);
     },
   });
@@ -1440,6 +1490,7 @@ async function runSyncAccountConversations(
     const before = get();
     const syncedIds = new Set(conversations.map((c) => c.id));
     const nextReadMessageIds: Record<string, string[]> = { ...(before.readMessageIds ?? {}) };
+    const nextReadCutoffs: Record<string, number> = { ...(before.readCutoffs ?? {}) };
     const nextPinnedMessageIds: Record<string, string[]> = { ...(before.pinnedMessageIds ?? {}) };
     // Overrides locais de arquivo (precedência sobre `c.archived` da bridge);
     // mensagem nova numa conversa arquivada remove o override automaticamente.
@@ -1450,6 +1501,7 @@ async function runSyncAccountConversations(
     for (const old of before.conversations) {
       if ((old.accountId ?? old.providerId) === accountId && !syncedIds.has(old.id)) {
         delete nextReadMessageIds[old.id];
+        delete nextReadCutoffs[old.id];
         delete nextPinnedMessageIds[old.id];
       }
     }
@@ -1470,9 +1522,19 @@ async function runSyncAccountConversations(
     // bridge declara pode referir uma mensagem apagada/escondida depois.
     const readReceiptDispatches: Array<[string, string[]]> = [];
     const syncedConversations = conversations.map((c) => {
-      const derived = previewFromMessages(messages[c.id] ?? [], hidden[c.id]);
-      const incoming = incomingVisibleIds(messages[c.id] ?? [], hidden[c.id]);
-      const present = new Set((messages[c.id] ?? []).map((m) => m.id));
+      const list = messages[c.id] ?? [];
+      const derived = previewFromMessages(list, hidden[c.id]);
+      const incoming = incomingVisibleIds(list, hidden[c.id]);
+      const byId = new Map(list.map((m) => [m.id, m] as const));
+      const present = new Set(list.map((m) => m.id));
+      // Resposta nossa (aqui ou noutro cliente) = prova local de leitura das
+      // mensagens anteriores; nunca é enviada ao servidor como recibo.
+      const replyCutoff = maxMessageTs(list, (m) => m.side === "out");
+      const activeCutoff =
+        c.id === before.selectedId ? Math.max(Date.now(), maxMessageTs(list)) : 0;
+      const prevCutoff = nextReadCutoffs[c.id] ?? 0;
+      const cutoff = Math.max(prevCutoff, replyCutoff, activeCutoff);
+      if (cutoff !== prevCutoff) nextReadCutoffs[c.id] = cutoff;
       let readIds = nextReadMessageIds[c.id];
       const seeded = readIds === undefined;
       if (seeded) {
@@ -1481,14 +1543,19 @@ async function runSyncAccountConversations(
         // com N = não-lidas atuais (locais, ou as da bridge se for nova).
         const prevUnread = before.conversations.find((p) => p.id === c.id)?.unread ?? c.unread ?? 0;
         const tail = Math.min(Math.max(prevUnread, 0), incoming.length);
-        readIds = incoming.slice(0, incoming.length - tail);
+        readIds = incoming.filter(
+          (mid, idx) => idx < incoming.length - tail || isCoveredByReadCutoff(cutoff, byId.get(mid)),
+        );
       }
       if (c.id === before.selectedId) {
-        // v1.4: só o diff contra os lidos ANTES deste sync (e nunca a
-        // semente de primeira-vista) vai como confirmação ao servidor.
+        // v1.4: só o diff contra os lidos ANTES deste sync e não cobertos pelo
+        // cutoff local (nunca a semente de primeira-vista nem leituras antigas)
+        // vai como confirmação ao servidor.
         if (!seeded) {
           const prevRead = new Set(before.readMessageIds?.[c.id] ?? []);
-          const fresh = incoming.filter((mid) => !prevRead.has(mid));
+          const fresh = incoming.filter(
+            (mid) => !prevRead.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)),
+          );
           if (fresh.length) readReceiptDispatches.push([c.id, fresh]);
         }
         readIds = unionIds(readIds, incoming);
@@ -1504,7 +1571,10 @@ async function runSyncAccountConversations(
           : readIds;
       const readSet = new Set(readIds);
       const computedUnread =
-        c.id === before.selectedId ? 0 : incoming.filter((mid) => !readSet.has(mid)).length;
+        c.id === before.selectedId
+          ? 0
+          : incoming.filter((mid) => !readSet.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)))
+              .length;
       // Marcação explícita de não-lida sobrevive a syncs em que o diff de ids
       // lidos dá 0 (ex.: conversa sem mensagens carregadas ou já lidas).
       const unread = computedUnread === 0 && unreadIds.includes(c.id) ? 1 : computedUnread;
@@ -1549,6 +1619,9 @@ async function runSyncAccountConversations(
       const nextRead = sameRecordOfArrays(s.readMessageIds, nextReadMessageIds)
         ? s.readMessageIds
         : nextReadMessageIds;
+      const nextCutoffs = sameNumberRecord(s.readCutoffs, nextReadCutoffs)
+        ? s.readCutoffs
+        : nextReadCutoffs;
       const nextPins = sameRecordOfArrays(s.pinnedMessageIds, nextPinnedMessageIds)
         ? s.pinnedMessageIds
         : nextPinnedMessageIds;
@@ -1569,6 +1642,7 @@ async function runSyncAccountConversations(
       if (!conversationsSame) partial.conversations = nextConversations;
       if (nextMessages !== s.messages) partial.messages = nextMessages;
       if (nextRead !== s.readMessageIds) partial.readMessageIds = nextRead;
+      if (nextCutoffs !== s.readCutoffs) partial.readCutoffs = nextCutoffs;
       if (nextPins !== s.pinnedMessageIds) partial.pinnedMessageIds = nextPins;
       if (cappedHidden) partial.hiddenMessageIds = cappedHidden;
       if (
@@ -1585,6 +1659,9 @@ async function runSyncAccountConversations(
     for (const [conversationId, messageIds] of readReceiptDispatches) {
       sendReadReceipt(get, conversationId, messageIds);
     }
+    // Sync concluído: o cutoff local já reflete respostas nossas e conversas
+    // abertas, pelo que futuros `message.created` podem voltar a notificar.
+    clearInitialSyncPending(accountId);
   } catch {
     /* sincronização falhou: mantém estado anterior (SSE continua a tentar) */
   }
@@ -1752,6 +1829,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         connectingByAccount: {},
         hiddenMessageIds: {},
         readMessageIds: {},
+        readCutoffs: {},
         pinnedMessageIds: {},
         mutedConversationIds: [],
         hiddenConversationIds: [],
@@ -1767,9 +1845,11 @@ export const useAppStore = create<AppState>()((set, get) => {
           // Diff de recém-lidas ANTES de marcar: só estas vão como
           // confirmação de leitura ao servidor (v1.4, fire-and-forget).
           const beforeOpen = get();
+          const byId = new Map((beforeOpen.messages[id] ?? []).map((m) => [m.id, m] as const));
           const prevRead = new Set(beforeOpen.readMessageIds?.[id] ?? []);
+          const cutoff = beforeOpen.readCutoffs?.[id];
           const freshReadIds = incomingVisibleIds(beforeOpen.messages[id], beforeOpen.hiddenMessageIds?.[id]).filter(
-            (mid) => !prevRead.has(mid),
+            (mid) => !prevRead.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)),
           );
           set((s) => ({
             selectedId: id,
@@ -1788,6 +1868,11 @@ export const useAppStore = create<AppState>()((set, get) => {
                 MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
               ),
             },
+            readCutoffs: bumpReadCutoff(
+              s.readCutoffs,
+              id,
+              Math.max(Date.now(), maxMessageTs(s.messages[id])),
+            ),
           }));
           sendReadReceipt(get, id, freshReadIds);
         },
@@ -1823,12 +1908,15 @@ export const useAppStore = create<AppState>()((set, get) => {
             const incoming = incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]);
             if (unread) {
               const remove = new Set(incoming);
+              const readCutoffs = { ...(s.readCutoffs ?? {}) };
+              delete readCutoffs[id];
               return {
                 // Sem abrir a conversa nem enviar recibos: só o estado local.
                 readMessageIds: {
                   ...s.readMessageIds,
                   [id]: (s.readMessageIds?.[id] ?? []).filter((mid) => !remove.has(mid)),
                 },
+                readCutoffs,
                 conversations: s.conversations.map((c) =>
                   c.id === id ? { ...c, unread: Math.max(1, incoming.length) } : c,
                 ),
@@ -1843,6 +1931,11 @@ export const useAppStore = create<AppState>()((set, get) => {
                   MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
                 ),
               },
+              readCutoffs: bumpReadCutoff(
+                s.readCutoffs,
+                id,
+                Math.max(Date.now(), maxMessageTs(s.messages[id])),
+              ),
               conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
               unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
             };
@@ -1862,6 +1955,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             mutedConversationIds: withoutConversationId(s.mutedConversationIds, id),
             unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
             readMessageIds: withoutConversationKey(s.readMessageIds, id),
+            readCutoffs: withoutConversationKey(s.readCutoffs, id),
             pinnedMessageIds: withoutConversationKey(s.pinnedMessageIds, id),
             conversationArchiveOverrides: withoutConversationKey(s.conversationArchiveOverrides, id),
             ...(s.selectedId === id ? { selectedId: "" } : {}),
@@ -1906,7 +2000,8 @@ export const useAppStore = create<AppState>()((set, get) => {
             }
           }
           stopOutboundTyping(get, conversationId);
-          const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const sentAt = Date.now();
+          const unique = `${sentAt}-${Math.random().toString(36).slice(2, 8)}`;
           const clientId = `client-${conversationId}-${unique}`;
           const optimistic: Message = {
             id: `out-${unique}`,
@@ -1916,6 +2011,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             authorName: useProfileStore.getState().name || defaultName(useProfileStore.getState().language),
             text: input.text.trim(),
             atLabel: "Sending…",
+            ts: sentAt,
             status: "sending",
             replyTo: input.replyTo,
             attachments: input.attachments,
@@ -1923,6 +2019,9 @@ export const useAppStore = create<AppState>()((set, get) => {
           set((s) => ({
             ...markLive(s, conversationId, clientId, "send"),
             messages: { ...s.messages, [conversationId]: [...(s.messages[conversationId] ?? []), optimistic] },
+            // Resposta nossa = prova local de leitura das mensagens anteriores
+            // (sem confirmar leitura ao servidor).
+            readCutoffs: bumpReadCutoff(s.readCutoffs, conversationId, sentAt),
             conversations: s.conversations.map((c) =>
               c.id === conversationId
                 ? {
@@ -1979,6 +2078,7 @@ export const useAppStore = create<AppState>()((set, get) => {
                     id: bridgeId,
                     clientId: m.clientId ?? clientId,
                     atLabel: cleanSent.atLabel || m.atLabel || "Sent",
+                    ts: cleanSent.ts ?? m.ts ?? optimistic.ts,
                     attachments,
                   };
                 });
@@ -1994,6 +2094,7 @@ export const useAppStore = create<AppState>()((set, get) => {
                   id: bridgeId,
                   clientId,
                   atLabel: cleanSent.atLabel || "Sent",
+                  ts: cleanSent.ts ?? optimistic.ts,
                   attachments,
                 };
                 nextList = [
@@ -2016,6 +2117,7 @@ export const useAppStore = create<AppState>()((set, get) => {
                     )
                   : {}),
                 messages: { ...s.messages, [conversationId]: nextList },
+                readCutoffs: bumpReadCutoff(s.readCutoffs, conversationId, cleanSent.ts ?? sentAt),
                 pinnedMessageIds:
                   renamePinnedMessageId(
                     s.pinnedMessageIds,
@@ -2985,6 +3087,7 @@ function buildPersistedState(s: AppState) {
     // `selectedId` não persiste: a app abre sempre sem conversa aberta.
     hiddenMessageIds: s.hiddenMessageIds,
     readMessageIds: s.readMessageIds,
+    readCutoffs: s.readCutoffs,
     pinnedMessageIds: s.pinnedMessageIds ?? {},
     mutedConversationIds: s.mutedConversationIds ?? [],
     hiddenConversationIds: s.hiddenConversationIds ?? [],
@@ -3066,6 +3169,13 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
                 ),
               ];
             },
+          ),
+        );
+        // Cutoffs persistem independentemente dos ids de mensagens (que são
+        // podados na hidratação): são a defesa contra replays no reconnect.
+        const readCutoffs = Object.fromEntries(
+          Object.entries(onlyForConversations(saved.readCutoffs ?? current.readCutoffs ?? {})).filter(
+            ([, at]) => typeof at === "number" && Number.isFinite(at),
           ),
         );
         // Pins persistidos: só conversas existentes, ids ainda presentes e
@@ -3241,6 +3351,7 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           messages,
           hiddenMessageIds,
           readMessageIds,
+          readCutoffs,
           pinnedMessageIds,
           mutedConversationIds: (Array.isArray(saved.mutedConversationIds)
             ? saved.mutedConversationIds
@@ -3364,6 +3475,7 @@ function persistedSlicesChanged(a: AppState, b: AppState): boolean {
     a.accounts !== b.accounts ||
     a.hiddenMessageIds !== b.hiddenMessageIds ||
     a.readMessageIds !== b.readMessageIds ||
+    a.readCutoffs !== b.readCutoffs ||
     a.pinnedMessageIds !== b.pinnedMessageIds ||
     a.mutedConversationIds !== b.mutedConversationIds ||
     a.hiddenConversationIds !== b.hiddenConversationIds ||

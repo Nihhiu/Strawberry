@@ -585,7 +585,7 @@ export function Sidebar({
             aria-label={t("sidebar.existingConversations")}
             className="absolute inset-x-0 top-[calc(100%+8px)] z-30 max-h-72 overflow-y-auto rounded-[18px] border border-white/10 bg-[#231b20] p-1.5 shadow-float"
           >
-            <p className="px-2 pb-1.5 pt-1 font-mono text-[8.5px] font-medium uppercase tracking-[0.14em] text-sidebar-ink-muted">
+            <p className="px-2 pb-1.5 pt-1 text-[11px] font-semibold text-sidebar-ink-muted">
               {t("sidebar.existingConversations")}
             </p>
             {effectiveConversations
@@ -729,7 +729,7 @@ export function Sidebar({
               <button
                 type="button"
                 className={cn(
-                  "focus-aura group -ml-2 inline-flex h-8 min-w-0 items-center gap-1 rounded-sm px-2 font-mono text-[9px] font-medium uppercase leading-none tracking-[0.08em] text-sidebar-ink-muted transition-colors duration-150 hover:bg-white/[0.06] hover:text-sidebar-ink data-[state=open]:bg-sidebar-raised data-[state=open]:text-sidebar-ink",
+                  "focus-aura group -ml-2 inline-flex h-8 min-w-0 items-center gap-1 rounded-sm px-2 text-[11.5px] font-medium leading-none text-sidebar-ink-muted transition-colors duration-150 hover:bg-white/[0.06] hover:text-sidebar-ink data-[state=open]:bg-sidebar-raised data-[state=open]:text-sidebar-ink",
                   filterChoice.kind !== "all" && "text-sidebar-ink",
                 )}
               >
@@ -798,7 +798,7 @@ export function Sidebar({
           (Object.keys(grouped) as GroupLabel[]).map((label) =>
             grouped[label].length > 0 ? (
               <div key={label}>
-                <div className="px-3 pb-1 pt-2 font-mono text-[8px] font-medium uppercase leading-none tracking-[0.13em] text-sidebar-ink-muted">
+                <div className="px-3 pb-1 pt-2 text-[10.5px] font-semibold leading-none text-sidebar-ink-muted">
                   {t(GROUP_LABEL_KEY[label])}
                 </div>
                 <div className="flex flex-col gap-0.5">

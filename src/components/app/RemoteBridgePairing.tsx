@@ -133,7 +133,7 @@ export function RemoteBridgePairing({
 
   return (
     <div className="space-y-2 rounded-[10px] bg-inset/40 p-2.5">
-      <p className="flex items-center gap-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+      <p className="flex items-center gap-1.5 text-[12px] font-semibold text-ink-secondary">
         <KeyRound className="size-3.5" aria-hidden />
         {t("pairing.title")}
       </p>

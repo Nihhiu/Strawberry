@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
 import {
   AtSign,
   Bell,
   Check,
-  Gauge,
   Info,
   Plus,
   Puzzle,
@@ -32,6 +31,7 @@ import { useAppStore } from "../../lib/store";
 import {
   getOsPermissionStatus,
   isNotificationToastTarget,
+  isTauriRuntime,
   requestOsPermission,
   supportsOsNotifications,
   testNotification,
@@ -46,10 +46,17 @@ import { GlassPicker } from "../preferences/GlassPicker";
 import { ImageCompressionSettings } from "../preferences/ImageCompressionSettings";
 import { ReadReceiptsSettings } from "../preferences/ReadReceiptsSettings";
 import { SendDelaySettings } from "../preferences/SendDelaySettings";
+import { TypingIndicatorSettings } from "../preferences/TypingIndicatorSettings";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
 import { NotificationSoundControls } from "../preferences/NotificationSoundControls";
-import { PerformanceSettings } from "../preferences/PerformanceSettings";
+import {
+  PerformanceAppearanceSettings,
+  PerformanceSystemSettings,
+  SpellcheckUiLanguageSetting,
+  requestPerformanceAdvancedOpen,
+} from "../preferences/PerformanceSettings";
+import { SettingsPage, SettingsRow, SettingsSection } from "../preferences/SettingsLayout";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
 import { Button } from "../ui/Button";
@@ -57,16 +64,14 @@ import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
 import { useSpellcheckStore } from "../../lib/spellcheck/store";
-import { SpellcheckedTextarea } from "../spellcheck/SpellcheckedTextarea";
 
 const TAB_ORDER = [
   "profile",
   "appearance",
   "notifications",
+  "features",
   "accounts",
   "extensions",
-  "features",
-  "performance",
   "about",
 ] as const;
 
@@ -96,50 +101,26 @@ function useMediaQuery(query: string) {
   return matches;
 }
 
-function SectionLabel({
-  children,
-  tone = "muted",
-}: {
-  children: ReactNode;
-  /** `secondary` raises contrast for informative labels in the newer surfaces. */
-  tone?: "muted" | "secondary";
-}) {
-  return (
-    <p
-      className={cn(
-        "font-mono text-[9px] font-medium uppercase tracking-[0.12em]",
-        tone === "secondary" ? "text-ink-secondary" : "text-ink-muted",
-      )}
-    >
-      {children}
-    </p>
-  );
-}
+/**
+ * REGRA DA APP: não podem existir eyebrows em lado nenhum — nada de
+ * micro-labels em maiúsculas com fonte mono e tracking largo por cima de
+ * títulos ou secções. Usa sempre texto normal em caixa de frase.
+ */
 
-/** Cabeçalho único e direto de cada separador: só o título, sem descrição. */
-function TabHeader({ children }: { children: ReactNode }) {
-  return (
-    <div className="border-b border-line pb-3">
-      <h3 className="font-display text-[24px] leading-none text-ink">{children}</h3>
-    </div>
-  );
-}
-
-/** Perfil: mesmos controlos do passo 1 do onboarding + rever boas-vindas. */
+/** Perfil: nome, idioma e rever boas-vindas. */
 function ProfileTab({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const resetOnboarding = useProfileStore((s) => s.resetOnboarding);
 
   return (
-    <div className="space-y-5">
-      <TabHeader>{t("settings.tabProfile")}</TabHeader>
-      <div data-setting-id="setting-profile-name" className="scroll-mt-4">
-        <NameField hideHelper />
-      </div>
-      <div data-setting-id="setting-profile-language" className="border-t border-line pt-5 scroll-mt-4">
-        <LanguagePicker compact />
-      </div>
-      <div data-setting-id="setting-profile-revisit" className="border-t border-line pt-5 scroll-mt-4">
+    <SettingsPage title={t("settings.tabProfile")} settingId="setting-profile">
+      <SettingsSection title={t("prefs.nameLabel")} settingId="setting-profile-name">
+        <NameField hideHelper hideLabel />
+      </SettingsSection>
+      <SettingsSection title={t("prefs.languageLabel")} settingId="setting-profile-language">
+        <LanguagePicker compact hideLabel />
+      </SettingsSection>
+      <SettingsSection settingId="setting-profile-revisit">
         <Button
           variant="secondary"
           size="sm"
@@ -152,27 +133,29 @@ function ProfileTab({ onClose }: { onClose: () => void }) {
           <RotateCcw className="size-3.5" aria-hidden />
           {t("settings.revisit")}
         </Button>
-      </div>
-    </div>
+      </SettingsSection>
+    </SettingsPage>
   );
 }
 
-/** Aparência: ThemePicker, GlassPicker e SidebarLayoutPicker. */
+/** Aparência: tema, vidro, sidebar e desempenho visual. */
 function AppearanceTab() {
   const { t } = useI18n();
   return (
-    <div className="space-y-5">
-      <TabHeader>{t("settings.tabAppearance")}</TabHeader>
-      <div data-setting-id="setting-theme" className="scroll-mt-4">
-        <ThemePicker />
-      </div>
-      <div data-setting-id="setting-glass" className="border-t border-line pt-5 scroll-mt-4">
-        <GlassPicker />
-      </div>
-      <div data-setting-id="setting-sidebar-layout" className="border-t border-line pt-5 scroll-mt-4">
-        <SidebarLayoutPicker />
-      </div>
-    </div>
+    <SettingsPage title={t("settings.tabAppearance")} settingId="setting-appearance">
+      <SettingsSection title={t("prefs.themeLabel")} settingId="setting-theme">
+        <ThemePicker hideLabel />
+      </SettingsSection>
+      <SettingsSection title={t("prefs.glassLabel")} settingId="setting-glass">
+        <GlassPicker hideLabel />
+      </SettingsSection>
+      <SettingsSection title={t("prefs.sidebarLabel")} settingId="setting-sidebar-layout">
+        <SidebarLayoutPicker hideLabel />
+      </SettingsSection>
+      <SettingsSection title={t("settings.performance.master")} settingId="setting-performance">
+        <PerformanceAppearanceSettings />
+      </SettingsSection>
+    </SettingsPage>
   );
 }
 
@@ -253,7 +236,10 @@ function NotificationsTab() {
   const setOsEnabled = useNotificationsStore((s) => s.setOsEnabled);
   const showPreview = useNotificationsStore((s) => s.showPreview);
   const setShowPreview = useNotificationsStore((s) => s.setShowPreview);
+  const badgeEnabled = useNotificationsStore((s) => s.badgeEnabled);
+  const setBadgeEnabled = useNotificationsStore((s) => s.setBadgeEnabled);
   const osSupported = supportsOsNotifications();
+  const badgeSupported = isTauriRuntime();
   const [osDenied, setOsDenied] = useState(false);
 
   useEffect(() => {
@@ -267,87 +253,110 @@ function NotificationsTab() {
   }, [osSupported, osEnabled]);
 
   return (
-    <section data-setting-id="setting-notifications" className="scroll-mt-4">
-      <TabHeader>{t("settings.tabNotifications")}</TabHeader>
-
-      <div className="flex items-start justify-between gap-4 py-4">
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-ink">{t("settings.notifMaster")}</p>
-          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifMasterDesc")}</p>
-        </div>
-        <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={t("settings.notifMaster")} />
-      </div>
-
-      <div
-        data-setting-id="setting-notifications-os"
-        className="flex items-start justify-between gap-4 border-t border-line py-4"
-      >
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-ink">{t("settings.notifOs")}</p>
-          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifOsDesc")}</p>
+    <SettingsPage
+      title={t("settings.tabNotifications")}
+      settingId="setting-notifications"
+    >
+      <SettingsSection title={t("settings.notifSectionAlerts")}>
+        <SettingsRow
+          settingId="setting-notifications-master"
+          title={t("settings.notifMaster")}
+          description={t("settings.notifMasterDesc")}
+          trailing={
+            <Switch
+              checked={enabled}
+              onCheckedChange={setEnabled}
+              aria-label={t("settings.notifMaster")}
+            />
+          }
+        />
+        <SettingsRow
+          settingId="setting-notifications-os"
+          title={t("settings.notifOs")}
+          description={t("settings.notifOsDesc")}
+          trailing={
+            <Switch
+              checked={osEnabled}
+              disabled={!osSupported}
+              aria-label={t("settings.notifOs")}
+              onCheckedChange={(v) => {
+                if (!v) {
+                  setOsEnabled(false);
+                  return;
+                }
+                void requestOsPermission().then((p) => {
+                  if (p === "granted") {
+                    setOsDenied(false);
+                    setOsEnabled(true);
+                    toast.success(t("settings.notifPermissionGranted"));
+                  } else {
+                    setOsDenied(true);
+                    toast.error(t("settings.notifPermissionDenied"));
+                  }
+                });
+              }}
+            />
+          }
+        >
           {!osSupported ? (
             <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifOsBrowser")}</p>
           ) : osDenied ? (
             <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifOsBlocked")}</p>
           ) : null}
-        </div>
-        <Switch
-          checked={osEnabled}
-          disabled={!osSupported}
-          aria-label={t("settings.notifOs")}
-          onCheckedChange={(v) => {
-            if (!v) {
-              setOsEnabled(false);
-              return;
-            }
-            void requestOsPermission().then((p) => {
-              if (p === "granted") {
-                setOsDenied(false);
-                setOsEnabled(true);
-                toast.success(t("settings.notifPermissionGranted"));
-              } else {
-                setOsDenied(true);
-                toast.error(t("settings.notifPermissionDenied"));
-              }
-            });
-          }}
+        </SettingsRow>
+        <SettingsRow
+          settingId="setting-notifications-preview"
+          title={t("settings.notifPreview")}
+          description={t("settings.notifPreviewDesc")}
+          trailing={
+            <Switch
+              checked={showPreview}
+              onCheckedChange={setShowPreview}
+              aria-label={t("settings.notifPreview")}
+            />
+          }
         />
-      </div>
-
-      <div
-        data-setting-id="setting-notifications-preview"
-        className="flex items-start justify-between gap-4 border-t border-line py-4"
-      >
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-ink">{t("settings.notifPreview")}</p>
-          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifPreviewDesc")}</p>
-        </div>
-        <Switch
-          checked={showPreview}
-          onCheckedChange={setShowPreview}
-          aria-label={t("settings.notifPreview")}
-        />
-      </div>
-
-      <div data-setting-id="setting-notifications-sound" className="border-t border-line py-4">
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-ink">{t("settings.notifSound")}</p>
-          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">{t("settings.notifSoundDesc")}</p>
-        </div>
-        <NotificationSoundControls className="mt-3" />
-      </div>
-
-      <div className="border-t border-line py-4">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          onClick={() => void testNotification(t("settings.notifTestTitle"), t("settings.notifTestBody"))}
+        <SettingsRow
+          settingId="setting-notifications-badge"
+          title={t("settings.notifBadge")}
+          description={t("settings.notifBadgeDesc")}
+          trailing={
+            <Switch
+              checked={badgeEnabled && badgeSupported}
+              disabled={!badgeSupported}
+              onCheckedChange={setBadgeEnabled}
+              aria-label={t("settings.notifBadge")}
+            />
+          }
         >
-          {t("settings.notifTest")}
-        </Button>
-      </div>
-    </section>
+          {!badgeSupported ? (
+            <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifBadgeBrowser")}</p>
+          ) : null}
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.notifSectionSound")}>
+        <div data-setting-id="setting-notifications-sound" className="scroll-mt-4">
+          <p className="text-[13px] font-semibold text-ink">{t("settings.notifSound")}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-muted">
+            {t("settings.notifSoundDesc")}
+          </p>
+          <NotificationSoundControls className="mt-3" />
+        </div>
+        <div className="mt-4 border-t border-line pt-4">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              void testNotification(t("settings.notifTestTitle"), t("settings.notifTestBody"))
+            }
+          >
+            {t("settings.notifTest")}
+          </Button>
+        </div>
+      </SettingsSection>
+    </SettingsPage>
   );
 }
 
@@ -357,70 +366,16 @@ const SPELL_DICTIONARIES = [
     code: "PT-PT",
     labelKey: "settings.spellDictPt" as const,
     shortKey: "settings.spellDictPtShort" as const,
-    descKey: "settings.spellDictPtDesc" as const,
   },
   {
     id: "en" as const,
     code: "EN",
     labelKey: "settings.spellDictEn" as const,
     shortKey: "settings.spellDictEnShort" as const,
-    descKey: "settings.spellDictEnDesc" as const,
   },
 ];
 
-const SPELL_DEMO_FIELD_CLASS =
-  "block w-full resize-none rounded-[12px] border border-line-soft bg-panel px-3 py-2.5 text-[13px] leading-[1.5] text-ink outline-none focus-visible:outline-none";
-
-/**
- * Live spellcheck demo: the very same SpellcheckedTextarea used by the composer.
- * Starts as a lightweight static preview so opening Settings never mounts the
- * real textarea or loads dictionaries until the user interacts with the field.
- */
-function SpellcheckDemo() {
-  const { t, language } = useI18n();
-  const [text, setText] = useState(() => t("settings.spellDemoSample"));
-  const [activated, setActivated] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  // Start from the sample in the current UI language when the interface changes.
-  useEffect(() => {
-    setText(t("settings.spellDemoSample"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language]);
-
-  useEffect(() => {
-    if (!activated) return;
-    textareaRef.current?.focus({ preventScroll: true });
-  }, [activated]);
-
-  if (!activated) {
-    return (
-      <textarea
-        readOnly
-        spellCheck={false}
-        rows={3}
-        value={t("settings.spellDemoSample")}
-        aria-label={t("settings.spellDemoAria")}
-        onFocus={() => setActivated(true)}
-        onClick={() => setActivated(true)}
-        className={SPELL_DEMO_FIELD_CLASS}
-      />
-    );
-  }
-
-  return (
-    <SpellcheckedTextarea
-      value={text}
-      onValueChange={setText}
-      textareaRef={textareaRef}
-      rows={3}
-      aria-label={t("settings.spellDemoAria")}
-      className={SPELL_DEMO_FIELD_CLASS}
-    />
-  );
-}
-
-/** Funcionalidades → Escrita: spell check master switch, active dictionaries and live demo. */
+/** Funcionalidades: escrita, envio, confirmações de leitura, imagens e aplicação. */
 function FeaturesTab() {
   const { t } = useI18n();
   const enabled = useSpellcheckStore((s) => s.enabled);
@@ -447,36 +402,28 @@ function FeaturesTab() {
   }
 
   return (
-    <section data-setting-id="setting-features" className="scroll-mt-4">
-      <TabHeader>{t("settings.tabFeatures")}</TabHeader>
-
-      <div data-setting-id="setting-spellcheck" className="scroll-mt-4">
-        <div className="pt-4">
-          <SectionLabel tone="secondary">{t("settings.spellSection")}</SectionLabel>
-        </div>
-
-        <div className="flex items-start justify-between gap-4 py-4">
-          <div className="min-w-0">
-            <p className="text-[13px] font-semibold text-ink">{t("settings.spellMaster")}</p>
-            <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
-              {t("settings.spellMasterDesc")}
-            </p>
-          </div>
-          <Switch
-            checked={enabled}
-            onCheckedChange={setEnabled}
-            aria-label={t("settings.spellMaster")}
-          />
-        </div>
-
+    <SettingsPage title={t("settings.tabFeatures")} settingId="setting-features">
+      <SettingsSection title={t("settings.spellSection")} settingId="setting-spellcheck">
+        <SettingsRow
+          title={t("settings.spellMaster")}
+          description={t("settings.spellMasterDesc")}
+          trailing={
+            <Switch
+              checked={enabled}
+              onCheckedChange={setEnabled}
+              aria-label={t("settings.spellMaster")}
+            />
+          }
+        />
+        <SpellcheckUiLanguageSetting />
         <div
           data-setting-id="setting-spellcheck-dictionaries"
           className={cn(
-            "scroll-mt-4 border-t border-line py-4 transition-opacity duration-200",
+            "mt-4 scroll-mt-4 border-t border-line pt-4 transition-opacity duration-200",
             !enabled && "opacity-55",
           )}
         >
-          <SectionLabel tone="secondary">{t("settings.spellDictionaries")}</SectionLabel>
+          <p className="text-[13px] font-semibold text-ink">{t("settings.spellDictionaries")}</p>
           <div
             role="group"
             aria-label={t("settings.spellDictionaries")}
@@ -514,9 +461,8 @@ function FeaturesTab() {
                       <span className="sm:hidden">{t(item.shortKey)}</span>
                       <span className="hidden sm:inline">{t(item.labelKey)}</span>
                     </span>
-                    <span className="mt-0.5 block font-mono text-[9px] uppercase leading-[1.4] tracking-[0.08em] text-ink-secondary sm:text-[9.5px] sm:tracking-[0.1em]">
+                    <span className="mt-0.5 block text-[10.5px] leading-[1.4] text-ink-muted">
                       {item.code}
-                      <span className="hidden sm:inline"> · {t(item.descKey)}</span>
                     </span>
                   </span>
                   {active && (
@@ -526,7 +472,7 @@ function FeaturesTab() {
               );
             })}
           </div>
-          <p className="mt-2.5 text-[11.5px] leading-relaxed text-ink-secondary">
+          <p className="mt-2.5 text-[11.5px] leading-snug text-ink-muted">
             {t("settings.spellHelper")}
           </p>
           {/* Visible hint only while locked; the persistent sr-only live region
@@ -540,28 +486,31 @@ function FeaturesTab() {
             {lockedHint ? t("settings.spellLastDictHint") : ""}
           </span>
         </div>
+      </SettingsSection>
 
-        <div data-setting-id="setting-spellcheck-demo" className="scroll-mt-4 border-t border-line py-4">
-          <SectionLabel tone="secondary">{t("settings.spellTryTitle")}</SectionLabel>
-          <div className="mt-2.5 rounded-[16px] border border-line-soft bg-inset/50 p-3">
-            <SpellcheckDemo />
-          </div>
-          <p className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
-            {t("settings.spellTryHint")}
-          </p>
-        </div>
-      </div>
+      <SettingsSection title={t("settings.messagesSection")} settingId="setting-messages">
+        <SendDelaySettings />
+        <ReadReceiptsSettings />
+        <TypingIndicatorSettings />
+      </SettingsSection>
 
-      <SendDelaySettings />
-      <ReadReceiptsSettings />
-      <ImageCompressionSettings />
-    </section>
+      <SettingsSection title={t("settings.mediaSection")} settingId="setting-images">
+        <ImageCompressionSettings />
+      </SettingsSection>
+
+      <SettingsSection
+        title={t("settings.performance.systemSection")}
+        settingId="setting-performance-system"
+      >
+        <PerformanceSystemSettings />
+      </SettingsSection>
+    </SettingsPage>
   );
 }
 
 /**
- * Settings dialog (Radix Dialog): Perfil + Aparência + Notificações + Contas
- * + Extensões + Funcionalidades + Desempenho + Sobre, com pesquisa local. O
+ * Settings dialog (Radix Dialog): Perfil + Aparência + Notificações +
+ * Funcionalidades + Contas + Extensões + Sobre, com pesquisa local. O
  * separador por defeito é `profile`.
  */
 export function SettingsDialog() {
@@ -601,10 +550,9 @@ export function SettingsDialog() {
       { value: "profile", label: t("settings.tabProfile"), icon: User },
       { value: "appearance", label: t("settings.tabAppearance"), icon: SunMoon },
       { value: "notifications", label: t("settings.tabNotifications"), icon: Bell },
+      { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
       { value: "accounts", label: t("settings.tabAccounts"), icon: AtSign },
       { value: "extensions", label: t("settings.tabExtensions"), icon: Puzzle },
-      { value: "features", label: t("settings.tabFeatures"), icon: Sparkles },
-      { value: "performance", label: t("settings.tabPerformance"), icon: Gauge },
       { value: "about", label: t("settings.tabAbout"), icon: Info },
     ],
     [t],
@@ -731,7 +679,7 @@ export function SettingsDialog() {
         tab: "features",
         title: t("settings.tabFeatures"),
         keywords:
-          "funcionalidades features escrita writing ortografia spellcheck dicionario dictionary",
+          "funcionalidades features escrita writing ortografia spellcheck dicionario dictionary desempenho performance segundo plano background memoria memory",
         targetId: "setting-features",
       },
       {
@@ -751,27 +699,19 @@ export function SettingsDialog() {
         targetId: "setting-spellcheck-dictionaries",
       },
       {
-        id: "setting-spellcheck-demo",
-        tab: "features",
-        title: t("settings.spellTryTitle"),
-        keywords:
-          "experimente try demo exemplo spellcheck ortografia sugestoes suggestions escrever escrita writing",
-        targetId: "setting-spellcheck-demo",
-      },
-      {
         id: "setting-send-delay",
         tab: "features",
-        title: t("settings.sendSection"),
+        title: t("settings.messagesSection"),
         keywords:
-          "envio sending envio atrasado delayed send juntar join anular undo cancelar cancel contagem countdown pausa pause segundos seconds",
+          "mensagens messages envio sending envio atrasado delayed send juntar join anular undo cancelar cancel contagem countdown pausa pause segundos seconds",
         targetId: "setting-send-delay",
       },
       {
         id: "setting-undo-send",
         tab: "features",
-        title: t("settings.undoSendLabel"),
+        title: t("settings.sendDelayLabel"),
         keywords:
-          "anular envio undo send atrasado delayed segundos seconds 5 10 20 imediato immediate cancelar editar tempo",
+          "atraso envio delay send anular undo atrasado delayed segundos seconds 5 10 20 imediato immediate cancelar editar tempo",
         targetId: "setting-undo-send",
       },
       {
@@ -789,6 +729,14 @@ export function SettingsDialog() {
         keywords:
           "leitura read receipts seen vista privacidade privacy confirmacao confirmation servidor server remetente sender azul",
         targetId: "setting-read-receipts",
+      },
+      {
+        id: "setting-typing-indicator",
+        tab: "features",
+        title: t("settings.sendTypingLabel"),
+        keywords:
+          "escrita escrita a escrever typing indicator indicador composing presenca presence escrever writing",
+        targetId: "setting-typing-indicator",
       },
       {
         id: "setting-images",
@@ -816,23 +764,15 @@ export function SettingsDialog() {
       },
       {
         id: "performance",
-        tab: "performance",
-        title: t("settings.tabPerformance"),
+        tab: "appearance",
+        title: t("settings.performance.master"),
         keywords:
           "desempenho performance otimizacao optimization ram memoria memory efeitos effects visual lento slow fraco weak pc computador aparencia appearance",
         targetId: "setting-performance",
       },
       {
-        id: "setting-performance-mode",
-        tab: "performance",
-        title: t("settings.performance.master"),
-        keywords:
-          "preset presets perfil profile padrao default leve light equilibrado balanced maximo maximum modo de desempenho performance mode master visual efeitos effects rapido fast lento slow",
-        targetId: "setting-performance-mode",
-      },
-      {
         id: "setting-performance-refraction",
-        tab: "performance",
+        tab: "appearance",
         title: t("settings.performance.refraction"),
         keywords:
           "refracao refraction liquido liquid vidro glass filtro filter svg efeitos effects visual",
@@ -840,7 +780,7 @@ export function SettingsDialog() {
       },
       {
         id: "setting-performance-backdrop-blur",
-        tab: "performance",
+        tab: "appearance",
         title: t("settings.performance.backdropBlur"),
         keywords:
           "desfoque desfoques blur backdrop-filter fundo background vidro glass efeitos effects pesado heavy",
@@ -848,7 +788,7 @@ export function SettingsDialog() {
       },
       {
         id: "setting-performance-ambient-animations",
-        tab: "performance",
+        tab: "appearance",
         title: t("settings.performance.ambientAnimations"),
         keywords:
           "animações animacoes ambient animations blobs loops decorativas decorative efeitos effects",
@@ -856,7 +796,7 @@ export function SettingsDialog() {
       },
       {
         id: "setting-performance-typing-glow",
-        tab: "performance",
+        tab: "appearance",
         title: t("settings.performance.typingGlow"),
         keywords:
           "brilho glow digitacao typing campos text fields efeitos effects animacoes animations",
@@ -864,7 +804,7 @@ export function SettingsDialog() {
       },
       {
         id: "setting-performance-spellcheck-ui",
-        tab: "performance",
+        tab: "features",
         title: t("settings.performance.spellcheckUiLanguage"),
         keywords:
           "spellcheck ortografia dicionario dictionary idioma language interface ui escrita writing",
@@ -872,19 +812,11 @@ export function SettingsDialog() {
       },
       {
         id: "setting-performance-suspend-background",
-        tab: "performance",
+        tab: "features",
         title: t("settings.performance.suspendBackground"),
         keywords:
           "suspender suspend contas accounts segundo plano background oculta hidden minimizada minimized notificacoes notifications mensagens messages",
         targetId: "setting-performance-suspend-background",
-      },
-      {
-        id: "setting-performance-limit-signal-memory",
-        tab: "performance",
-        title: t("settings.performance.limitSignalMemory"),
-        keywords:
-          "signal signal-cli jvm memoria memory limite limit ram arranque start bridge",
-        targetId: "setting-performance-limit-signal-memory",
       },
       {
         id: "about",
@@ -923,13 +855,13 @@ export function SettingsDialog() {
     const labels = Object.fromEntries(tabMeta.map((meta) => [meta.value, meta.label]));
     const bilingualTabLabels: Record<string, string> = {
       profile: "perfil profile",
-      appearance: "aparencia appearance",
+      appearance:
+        "aparencia appearance desempenho performance efeitos effects visual lento slow fraco weak pc computador",
       notifications: "notificacoes notifications som sound",
       accounts: "contas accounts",
       extensions: "extensoes extensions",
-      features: "funcionalidades features",
-      performance:
-        "desempenho performance otimizacao optimization rapido fast lento slow ram memoria memory efeitos effects pc computador",
+      features:
+        "funcionalidades features escrita writing spellcheck desempenho performance segundo plano background memoria memory signal",
       about: "sobre about versao version github licenca license apoio support atualizacoes updates",
     };
     return TAB_ORDER.map((tabId) => ({
@@ -1038,6 +970,14 @@ export function SettingsDialog() {
   function selectResult(entry: SearchEntry) {
     setQuery("");
     if (entry.targetId === "setting-add-extension") setAddOpen(true);
+    if (
+      entry.targetId === "setting-performance-refraction" ||
+      entry.targetId === "setting-performance-backdrop-blur" ||
+      entry.targetId === "setting-performance-ambient-animations" ||
+      entry.targetId === "setting-performance-typing-glow"
+    ) {
+      requestPerformanceAdvancedOpen();
+    }
     setPendingTargetId(entry.targetId ?? null);
     setTab(entry.tab);
   }
@@ -1165,7 +1105,9 @@ export function SettingsDialog() {
                 <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
                   {query.trim() ? (
                     <div className="p-4 outline-none sm:p-5">
-                      <SectionLabel>{t("settings.searchResults")}</SectionLabel>
+                      <p className="text-[12px] font-semibold text-ink-muted">
+                        {t("settings.searchResults")}
+                      </p>
                       {searchResults.length === 0 ? (
                         <p className="mt-4 text-[12.5px] text-ink-muted">{t("settings.searchEmpty")}</p>
                       ) : (
@@ -1175,7 +1117,9 @@ export function SettingsDialog() {
                             const Icon = meta?.icon;
                             return (
                               <div key={group.tab}>
-                                <SectionLabel>{group.label}</SectionLabel>
+                                <p className="text-[12px] font-semibold text-ink-muted">
+                                  {group.label}
+                                </p>
                                 <div className="mt-2 space-y-1">
                                   {group.entries.map((entry) => (
                                     <button
@@ -1217,17 +1161,10 @@ export function SettingsDialog() {
                         <NotificationsTab />
                       </TabsContent>
 
-                      {/* ------------------------------ Accounts ----------------------------- */}
-                      <TabsContent value="accounts" className="min-w-0 p-4 outline-none sm:p-5">
-                        <AccountsTab onGoToExtensions={() => setTab("extensions")} />
-                      </TabsContent>
-
                       {/* ------------------------------ Extensions -------------------------- */}
                       <TabsContent value="extensions" className="min-w-0 p-4 outline-none sm:p-5">
-                        <div className="space-y-5">
-                          <TabHeader>{t("settings.tabExtensions")}</TabHeader>
-
-                          <section data-setting-id="setting-add-extension" className="scroll-mt-4">
+                        <SettingsPage title={t("settings.tabExtensions")}>
+                          <SettingsSection settingId="setting-add-extension">
                             <Button
                               variant="secondary"
                               size="sm"
@@ -1265,24 +1202,28 @@ export function SettingsDialog() {
                                 {importError}
                               </p>
                             )}
-                          </section>
+                          </SettingsSection>
 
                           {extensions.length > 0 && (
-                            <section data-setting-id="setting-installed" className="scroll-mt-4 space-y-2">
-                              {extensions.map((ext) => (
-                                <ExtensionRow
-                                  key={ext.manifest.id}
-                                  ext={ext}
-                                  onRequestRemove={(target, trigger) => {
-                                    confirmReturnRef.current = { element: trigger, selector: null };
-                                    setPendingRemove(target);
-                                  }}
-                                />
-                              ))}
-                            </section>
+                            <SettingsSection
+                              title={t("settings.installed", { count: extensions.length })}
+                              settingId="setting-installed"
+                            >
+                              <div className="space-y-2">
+                                {extensions.map((ext) => (
+                                  <ExtensionRow
+                                    key={ext.manifest.id}
+                                    ext={ext}
+                                    onRequestRemove={(target, trigger) => {
+                                      confirmReturnRef.current = { element: trigger, selector: null };
+                                      setPendingRemove(target);
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                            </SettingsSection>
                           )}
-
-                        </div>
+                        </SettingsPage>
                       </TabsContent>
 
                       {/* ------------------------------ Features ----------------------------- */}
@@ -1290,9 +1231,9 @@ export function SettingsDialog() {
                         <FeaturesTab />
                       </TabsContent>
 
-                      {/* ---------------------------- Performance ---------------------------- */}
-                      <TabsContent value="performance" className="min-w-0 p-4 outline-none sm:p-5">
-                        <PerformanceSettings />
+                      {/* ------------------------------ Accounts ----------------------------- */}
+                      <TabsContent value="accounts" className="min-w-0 p-4 outline-none sm:p-5">
+                        <AccountsTab onGoToExtensions={() => setTab("extensions")} />
                       </TabsContent>
 
                       {/* ------------------------------- About -------------------------------- */}
@@ -1325,10 +1266,7 @@ export function SettingsDialog() {
           <AlertDialog.Portal>
             <AlertDialog.Overlay className="settings-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px]" />
             <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-panel p-6 text-ink shadow-float outline-none">
-              <p className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-berry">
-                {t("settings.confirmInstall")}
-              </p>
-              <AlertDialog.Title className="mt-1.5 text-[17px] font-semibold tracking-[-0.01em] text-ink">
+              <AlertDialog.Title className="text-[17px] font-semibold tracking-[-0.01em] text-ink">
                 {t("settings.installTitle", { name: pending.manifest.name })}
               </AlertDialog.Title>
               <AlertDialog.Description className="mt-2 text-[12.5px] leading-relaxed text-ink-secondary">
@@ -1378,10 +1316,7 @@ export function SettingsDialog() {
           <AlertDialog.Portal>
             <AlertDialog.Overlay className="settings-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px]" />
             <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-panel p-6 text-ink shadow-float outline-none">
-              <p className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-error">
-                {t("settings.confirmRemove")}
-              </p>
-              <AlertDialog.Title className="mt-1.5 text-[17px] font-semibold tracking-[-0.01em] text-ink">
+              <AlertDialog.Title className="text-[17px] font-semibold tracking-[-0.01em] text-ink">
                 {t("settings.removeTitle", { name: pendingRemove.manifest.name })}
               </AlertDialog.Title>
               <AlertDialog.Description className="mt-2 text-[12.5px] leading-relaxed text-ink-secondary">

@@ -40,10 +40,12 @@ interface NotificationsState {
   enabled: boolean;
   osEnabled: boolean;
   showPreview: boolean;
+  badgeEnabled: boolean;
   sound: NotificationSound;
   setEnabled: (v: boolean) => void;
   setOsEnabled: (v: boolean) => void;
   setShowPreview: (v: boolean) => void;
+  setBadgeEnabled: (v: boolean) => void;
   setSound: (v: NotificationSound) => void;
 }
 
@@ -73,10 +75,12 @@ export const useNotificationsStore = create<NotificationsState>()(
       enabled: true,
       osEnabled: false,
       showPreview: true,
+      badgeEnabled: true,
       sound: "strawberry-1",
       setEnabled: (enabled) => set({ enabled }),
       setOsEnabled: (osEnabled) => set({ osEnabled }),
       setShowPreview: (showPreview) => set({ showPreview }),
+      setBadgeEnabled: (badgeEnabled) => set({ badgeEnabled }),
       setSound: (sound) => set({ sound }),
     }),
     {
@@ -88,7 +92,13 @@ export const useNotificationsStore = create<NotificationsState>()(
         const s = (persisted ?? {}) as Record<string, unknown>;
         return version < 2 && s.sound === "system" ? { ...s, sound: "strawberry-1" } : s;
       },
-      partialize: ({ enabled, osEnabled, showPreview, sound }) => ({ enabled, osEnabled, showPreview, sound }),
+      partialize: ({ enabled, osEnabled, showPreview, badgeEnabled, sound }) => ({
+        enabled,
+        osEnabled,
+        showPreview,
+        badgeEnabled,
+        sound,
+      }),
       merge: (persisted, current) => {
         const s = (persisted ?? {}) as Record<string, unknown>;
         return {
@@ -96,6 +106,7 @@ export const useNotificationsStore = create<NotificationsState>()(
           enabled: typeof s.enabled === "boolean" ? s.enabled : current.enabled,
           osEnabled: typeof s.osEnabled === "boolean" ? s.osEnabled : current.osEnabled,
           showPreview: typeof s.showPreview === "boolean" ? s.showPreview : current.showPreview,
+          badgeEnabled: typeof s.badgeEnabled === "boolean" ? s.badgeEnabled : current.badgeEnabled,
           sound: migrateSound(s),
         };
       },

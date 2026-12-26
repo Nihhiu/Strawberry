@@ -8,10 +8,12 @@ export function NameField({
   autoFocus,
   onEnter,
   hideHelper = false,
+  hideLabel = false,
 }: {
   autoFocus?: boolean;
   onEnter?: () => void;
   hideHelper?: boolean;
+  hideLabel?: boolean;
 }) {
   const { t } = useI18n();
   const name = useProfileStore((s) => s.name);
@@ -28,7 +30,10 @@ export function NameField({
 
   return (
     <div className="space-y-2">
-      <span id={labelId} className="block text-[13px] font-semibold text-ink">
+      <span
+        id={labelId}
+        className={hideLabel ? "sr-only" : "block text-[13px] font-semibold text-ink"}
+      >
         {t("prefs.nameLabel")}
       </span>
       <Input

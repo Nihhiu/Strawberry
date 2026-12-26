@@ -8,6 +8,7 @@ import { isProviderExtension, type InstalledExtension } from "../../lib/extensio
 import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
 import { AccountSetup } from "../preferences/AccountSetup";
+import { SettingsPage } from "../preferences/SettingsLayout";
 import { AccordionCard, AccordionSection } from "../ui/AccordionCard";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { Button } from "../ui/Button";
@@ -190,11 +191,10 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
     : undefined;
 
   return (
-    <div data-setting-id="setting-accounts" className="space-y-4 scroll-mt-4">
-      <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
-        <h3 className="font-display text-[24px] leading-none text-ink">
-          {t("settings.tabAccounts")}
-        </h3>
+    <SettingsPage
+      title={t("settings.tabAccounts")}
+      settingId="setting-accounts"
+      actions={
         <Button
           variant="secondary"
           size="sm"
@@ -207,8 +207,8 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
           <Plus className="size-3.5" aria-hidden />
           {t("accounts.add")}
         </Button>
-      </div>
-
+      }
+    >
       {accounts.length === 0 ? (
         <div className="rounded-[14px] border border-dashed border-line bg-inset/40 p-5 text-center">
           <p className="text-[12px] text-ink-muted">{t("accounts.emptyHint")}</p>
@@ -352,7 +352,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
                 </div>
                 <div className="mt-4">
                   <label className="block space-y-1">
-                    <span className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+                    <span className="text-[12px] font-medium text-ink-secondary">
                       {t("accounts.labelLabel")}
                     </span>
                     <Input
@@ -394,6 +394,6 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-    </div>
+    </SettingsPage>
   );
 }

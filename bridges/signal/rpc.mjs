@@ -33,15 +33,6 @@ const REQUEST_TIMEOUT_MS =
     : 30_000;
 const FINISH_LINK_TIMEOUT_MS = 10 * 60_000;
 
-// Limites conservadores de memória JVM (opt-in pela app: interruptor
-// "limitar memória do Signal" chama set_signal_memory_limit no núcleo Rust,
-// que passa STRAWBERRY_SIGNAL_LIMIT_MEMORY=1 aos processos Node dos bridges).
-// Sem a flag os argumentos do java ficam exatamente como antes.
-const SIGNAL_MEMORY_FLAGS =
-  process.env.STRAWBERRY_SIGNAL_LIMIT_MEMORY === "1"
-    ? ["-Xms32m", "-Xmx192m", "-XX:+UseSerialGC", "-XX:MaxMetaspaceSize=128m", "-XX:ReservedCodeCacheSize=64m"]
-    : [];
-
 function byVersionDesc(a, b) {
   const pa = a.match(/\d+/g)?.map(Number) ?? [];
   const pb = b.match(/\d+/g)?.map(Number) ?? [];
@@ -224,13 +215,13 @@ function commandAndArgs(args) {
   const bin = resolvedBin.bin ?? "signal-cli";
   if (bin.endsWith(".mjs")) return { cmd: process.execPath, args: [bin, ...args], shell: false };
   if (bin.endsWith(".jar"))
-    return { cmd: javaExecutable(), args: [...SIGNAL_MEMORY_FLAGS, "-jar", bin, ...args], shell: false };
+    return { cmd: javaExecutable(), args: ["-jar", bin, ...args], shell: false };
   const lib = javaLauncherLib(bin);
   if (lib) {
     const sep = IS_WIN ? "\\" : "/";
     return {
       cmd: javaExecutable(),
-      args: ["--enable-native-access=ALL-UNNAMED", ...SIGNAL_MEMORY_FLAGS, "-cp", `${lib}${sep}*`, "org.asamk.signal.Main", ...args],
+      args: ["--enable-native-access=ALL-UNNAMED", "-cp", `${lib}${sep}*`, "org.asamk.signal.Main", ...args],
       shell: false,
     };
   }

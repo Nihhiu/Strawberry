@@ -199,7 +199,7 @@ export function Calendar({ selected, onSelect, minDate, language, className }: C
         </button>
         <span
           aria-live="polite"
-          className="font-mono text-[9px] font-medium uppercase tracking-[0.1em] text-ink-secondary"
+          className="text-[12px] font-semibold text-ink-secondary"
         >
           {monthLabel}
         </span>
@@ -219,7 +219,7 @@ export function Calendar({ selected, onSelect, minDate, language, className }: C
             <span
               key={`${label}-${index}`}
               role="columnheader"
-              className="py-1 text-center font-mono text-[8px] font-medium uppercase tracking-[0.08em] text-ink-muted"
+              className="py-1 text-center text-[10px] font-medium text-ink-muted"
             >
               {label}
             </span>

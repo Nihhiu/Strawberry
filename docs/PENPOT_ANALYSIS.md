@@ -55,7 +55,8 @@ os componentes reais ainda têm de ser promovidos no código (e, se desejado, no
 - **Estados semânticos (light → dark):** success `#0E9F6E → #4ADE9B`, warning `#D98A1C → #F7C65B`,
   error `#D7264C → #FF8FA3`, info `#3E6FD8 → #A5B4FF`, com fundos suaves.
 - **Tipografia:** Instrument Serif 400 (+itálico) para display; Geist para UI; Geist Mono para
-  eyebrows/labels/metadados. Type scale 12 → 94 px; eyebrow uppercase com tracking largo.
+  labels/metadados. Type scale 12 → 94 px. Nota: o mockup Penpot tinha eyebrows
+  uppercase com tracking largo, mas a app proíbe esse estilo (ver THEME.md).
 - **Raios:** 6, 10, 12, 16, 18, 22, 28, 999; botão 14. Espaçamentos base 4/8; mensagens gap 4;
   padding de conversa 28; composer 24.
 - **Foco:** borda `#FF5A86` 1.6 px + glow.

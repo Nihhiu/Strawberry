@@ -76,14 +76,14 @@ export const LIGHT_GLASS_PREVIEW_STYLE: Record<GlassMode, CSSProperties> = {
 };
 
 /** Sete miniaturas compactas com amostra visual sobre fundo colorido. */
-export function GlassPicker() {
+export function GlassPicker({ hideLabel = false }: { hideLabel?: boolean }) {
   const { t } = useI18n();
   const glass = useThemeStore((s) => s.glass);
   const setGlass = useThemeStore((s) => s.setGlass);
 
   return (
     <div className="space-y-2">
-      <p className="text-[13px] font-semibold text-ink">{t("prefs.glassLabel")}</p>
+      {!hideLabel && <p className="text-[13px] font-semibold text-ink">{t("prefs.glassLabel")}</p>}
       <div
         role="group"
         aria-label={t("prefs.glassLabel")}

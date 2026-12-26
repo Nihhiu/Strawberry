@@ -107,7 +107,7 @@ export function SidebarWireframe({
 }
 
 /** Cartão compacto e selecionável do layout da sidebar. */
-export function SidebarLayoutPicker() {
+export function SidebarLayoutPicker({ hideLabel = false }: { hideLabel?: boolean }) {
   const { t } = useI18n();
   const layout = useProfileStore((s) => s.sidebarLayout);
   const setLayout = useProfileStore((s) => s.setSidebarLayout);
@@ -115,7 +115,7 @@ export function SidebarLayoutPicker() {
 
   return (
     <div className="space-y-2">
-      <p className="text-[13px] font-semibold text-ink">{t("prefs.sidebarLabel")}</p>
+      {!hideLabel && <p className="text-[13px] font-semibold text-ink">{t("prefs.sidebarLabel")}</p>}
       <button
         type="button"
         aria-pressed={active}

@@ -197,7 +197,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
 
   return (
     <div className="space-y-2.5 px-1 py-1">
-      <p className="flex items-center gap-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+      <p className="flex items-center gap-1.5 text-[12px] font-semibold text-ink-secondary">
         <Package className="size-3.5" aria-hidden />
         {t("catalog.title")}
       </p>
@@ -284,7 +284,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-semibold text-ink">
                     {manifest.platform.name}
-                    <span className="ml-1.5 font-mono text-[9px] font-medium uppercase tracking-wide text-ink-muted">
+                    <span className="ml-1.5 text-[10px] font-medium text-ink-muted">
                       {entry.kind === "remote"
                         ? t("catalog.remote")
                         : entry.kind === "package"

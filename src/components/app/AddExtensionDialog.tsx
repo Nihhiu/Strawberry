@@ -73,7 +73,7 @@ export function AddExtensionDialog({
           </div>
           <Dialog.Description className="sr-only">{t("settings.availableExtensions")}</Dialog.Description>
 
-          <p className="mt-4 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+          <p className="mt-4 text-[12px] font-semibold text-ink-secondary">
             {t("settings.availableExtensions")}
           </p>
           {available.length > 0 ? (
@@ -101,7 +101,7 @@ export function AddExtensionDialog({
           )}
 
           <div className="mt-5 border-t border-line-soft pt-4">
-            <p className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+            <p className="text-[12px] font-semibold text-ink-secondary">
               {t("settings.addManually")}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
@@ -134,7 +134,7 @@ export function AddExtensionDialog({
           </div>
 
           <div className="mt-4 border-t border-line-soft pt-4">
-            <p className="mb-1 flex items-center gap-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+            <p className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-ink-secondary">
               <Upload className="size-3" aria-hidden />
               {t("catalog.title")}
             </p>

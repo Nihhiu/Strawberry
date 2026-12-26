@@ -280,7 +280,7 @@ export function DropdownLabel({ className, ...props }: ComponentProps<typeof Dro
   return (
     <DropdownMenu.Label
       className={cn(
-        "px-2.5 py-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted",
+        "px-2.5 py-1.5 text-[11px] font-semibold text-ink-muted",
         className,
       )}
       {...props}

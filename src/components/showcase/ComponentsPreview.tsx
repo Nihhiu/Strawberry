@@ -35,7 +35,7 @@ function CardTitle({ children, hint }: { children: ReactNode; hint?: string }) {
     <div className="flex items-baseline justify-between gap-3">
       <h3 className="text-[15px] font-semibold text-ink">{children}</h3>
       {hint && (
-        <span className="font-mono text-[8.5px] uppercase tracking-[0.12em] text-ink-muted">{hint}</span>
+        <span className="text-[10.5px] text-ink-muted">{hint}</span>
       )}
     </div>
   );
@@ -43,7 +43,7 @@ function CardTitle({ children, hint }: { children: ReactNode; hint?: string }) {
 
 function SubLabel({ children }: { children: ReactNode }) {
   return (
-    <div className="mb-2.5 font-mono text-[9px] font-medium uppercase tracking-[0.14em] text-ink-muted">
+    <div className="mb-2.5 text-[11.5px] font-semibold text-ink-muted">
       {children}
     </div>
   );
@@ -68,7 +68,7 @@ export function ComponentsPreview() {
       <Reveal>
         <SectionHeading
           index="03"
-          eyebrow="Components"
+          label="Components"
           title={
             <>
               Quiet controls. <span className="italic text-ink-secondary">Clear intent.</span>
@@ -156,7 +156,7 @@ export function ComponentsPreview() {
               </div>
             </div>
 
-            <p className="mt-5 border-t border-line pt-4 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+            <p className="mt-5 border-t border-line pt-4 text-[10.5px] text-ink-muted">
               Radius 14 · height 44 · label 14/600 · icon 16 · focus 2 px offset ring
             </p>
           </GlassPanel>
@@ -384,7 +384,7 @@ export function ComponentsPreview() {
                 </Keycap>
                 new line
               </span>
-              <span className="font-mono text-[8.5px] uppercase tracking-[0.1em] text-ink-muted">
+              <span className="text-[10px] text-ink-muted">
                 bubbles r18 · grouped 4 px gap · one meta per group
               </span>
             </div>

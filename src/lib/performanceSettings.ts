@@ -20,8 +20,6 @@ export type PerformanceSettingsState = {
   spellcheckUiLanguageOnly: boolean;
   /** Suspende os processos dos bridges quando a app está oculta/minimizada. */
   suspendBridgesInBackground: boolean;
-  /** Arranca o signal-cli com limites conservadores de memória JVM. */
-  limitSignalMemory: boolean;
   /** Versão da última avaliação automática do computador. */
   autoTuneVersion: number;
   /** Perfil escolhido pela última avaliação automática. */
@@ -49,7 +47,6 @@ export type PerformanceFlags = Pick<
   | "disableTypingGlow"
   | "spellcheckUiLanguageOnly"
   | "suspendBridgesInBackground"
-  | "limitSignalMemory"
 >;
 
 export const VISUAL_PERFORMANCE_KEYS = [
@@ -68,11 +65,12 @@ export const PERFORMANCE_PRESET_IDS: readonly PerformancePresetId[] = [
   "max",
 ] as const;
 
-/** Campos controlados pelos presets; spellcheck e suspensão ficam manuais. */
-export const PRESET_MANAGED_KEYS = [
-  ...VISUAL_PERFORMANCE_KEYS,
-  "limitSignalMemory",
-] as const;
+/**
+ * Campos controlados pelos presets de desempenho visual. Spellcheck e suspensão
+ * em segundo plano ficam sempre manuais em Funcionalidades e nunca são
+ * alterados por um preset.
+ */
+export const PRESET_MANAGED_KEYS = [...VISUAL_PERFORMANCE_KEYS] as const;
 
 export type PresetManagedKey = (typeof PRESET_MANAGED_KEYS)[number];
 
@@ -83,20 +81,17 @@ export const PERFORMANCE_PRESETS: Record<
   off: {},
   light: {
     disableAmbientAnimations: true,
-    limitSignalMemory: true,
   },
   balanced: {
     disableAmbientAnimations: true,
     disableTypingGlow: true,
     disableLiquidRefraction: true,
-    limitSignalMemory: true,
   },
   max: {
     disableAmbientAnimations: true,
     disableTypingGlow: true,
     disableLiquidRefraction: true,
     disableBackdropBlur: true,
-    limitSignalMemory: true,
   },
 };
 
@@ -107,7 +102,6 @@ export const PERFORMANCE_DEFAULTS: PerformanceFlags = {
   disableTypingGlow: false,
   spellcheckUiLanguageOnly: false,
   suspendBridgesInBackground: false,
-  limitSignalMemory: false,
 };
 
 const AUTO_TUNE_DEFAULTS = {
@@ -170,7 +164,6 @@ export const usePerformanceSettings = create<PerformanceSettingsState>()(
         disableTypingGlow: state.disableTypingGlow,
         spellcheckUiLanguageOnly: state.spellcheckUiLanguageOnly,
         suspendBridgesInBackground: state.suspendBridgesInBackground,
-        limitSignalMemory: state.limitSignalMemory,
         autoTuneVersion: state.autoTuneVersion,
         autoTuneTier: state.autoTuneTier,
         autoTuneNoticePending: state.autoTuneNoticePending,

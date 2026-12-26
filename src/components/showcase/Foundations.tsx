@@ -142,23 +142,23 @@ const REFRACTION_ITEMS = [
 
 export function SectionHeading({
   index,
-  eyebrow,
+  label,
   title,
   description,
   id,
 }: {
   index?: string;
-  eyebrow: string;
+  label: string;
   title: ReactNode;
   description?: string;
   id?: string;
 }) {
   return (
     <div id={id} className="scroll-mt-28">
-      <div className="eyebrow flex items-center gap-2 text-berry">
+      <div className="flex items-center gap-2 text-[12px] font-semibold text-berry">
         {index && <span className="text-ink-muted">{index}</span>}
         {index && <span className="h-px w-5 bg-berry/50" />}
-        {eyebrow}
+        {label}
       </div>
       <h2 className="mt-3 max-w-3xl font-display text-[40px] leading-[1.02] tracking-[-0.01em] text-ink sm:text-[52px]">
         {title}
@@ -180,7 +180,7 @@ export function Foundations() {
       <Reveal>
         <SectionHeading
           index="02"
-          eyebrow="Foundations"
+          label="Foundations"
           title={
             <>
               Warm by default. <span className="italic text-ink-secondary">Night-ready.</span>
@@ -196,7 +196,7 @@ export function Foundations() {
           <GlassPanel variant="plain" radius="2xl" className="h-full p-5 sm:p-6">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-[15px] font-semibold text-ink">Cor — papéis semânticos</h3>
-              <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
+              <span className="text-[10.5px] font-medium text-ink-muted">
                 {resolved} theme
               </span>
             </div>
@@ -223,7 +223,7 @@ export function Foundations() {
               ))}
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
-              <span className="eyebrow text-ink-muted">Semantic</span>
+              <span className="text-[11.5px] font-semibold text-ink-muted">Semantic</span>
               {[
                 ["Success", "bg-success-bg text-success"],
                 ["Warning", "bg-warning-bg text-warning"],
@@ -249,7 +249,7 @@ export function Foundations() {
           <GlassPanel variant="plain" radius="2xl" className="flex h-full flex-col p-5 sm:p-6">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-[15px] font-semibold text-ink">Marca — acentos & gradientes</h3>
-              <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
+              <span className="text-[10.5px] font-medium text-ink-muted">
                 derived from --brand
               </span>
             </div>
@@ -271,8 +271,8 @@ export function Foundations() {
 
             <div className="mt-5 overflow-hidden rounded-xl border border-line">
               <div className="flex h-11 items-center justify-between gap-3 bg-white px-4 text-ink-on-accent">
-                <span className="font-mono text-[9px] uppercase tracking-[0.12em]">Aurora / 9 stops</span>
-                <span className="font-mono text-[9px] uppercase tracking-[0.1em] opacity-70">
+                <span className="text-[10.5px] font-medium">Aurora / 9 stops</span>
+                <span className="font-mono text-[10px] opacity-70">
                   #FF2D55 → #FFF2EF → #FFE3DA
                 </span>
               </div>
@@ -292,7 +292,7 @@ export function Foundations() {
 
             <div className="mt-5 grid gap-2.5 sm:grid-cols-2">
               <div className="rounded-xl border border-line-soft bg-inset/50 p-3.5">
-                <div className="eyebrow text-ink-muted">Typography</div>
+                <div className="text-[11.5px] font-semibold text-ink-muted">Typography</div>
                 <div className="mt-2 font-display text-[30px] leading-none text-ink">
                   Quietly intelligent.
                 </div>
@@ -302,20 +302,18 @@ export function Foundations() {
                 <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <span className="font-display text-[13px] text-ink-muted">Instrument Serif</span>
                   <span className="text-[12.5px] font-medium text-ink">Geist</span>
-                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-muted">
-                    Geist Mono
-                  </span>
+                  <span className="font-mono text-[10px] text-ink-muted">Geist Mono</span>
                 </div>
               </div>
               <div className="flex flex-col justify-between gap-3 rounded-xl border border-line-soft bg-inset/50 p-3.5">
                 <div>
-                  <div className="eyebrow text-ink-muted">Type scale</div>
+                  <div className="text-[11.5px] font-semibold text-ink-muted">Type scale</div>
                   <div className="mt-2 space-y-1.5">
                     {[
                       ["Display", "64 / 1.05", "font-display text-[25px] leading-none"],
                       ["Heading", "28 / 1.25", "text-[21px] font-semibold leading-tight tracking-[-0.02em]"],
                       ["Body", "15 / 1.55", "text-[15px] leading-[1.55]"],
-                      ["Label", "10.5 / 1.35", "font-mono text-[10.5px] uppercase tracking-[0.08em]"],
+                      ["Label", "11.5 / 1.35", "text-[11.5px] font-semibold"],
                     ].map(([name, spec, cls]) => (
                       <div key={name} className="flex items-baseline justify-between gap-3">
                         <span className={cn("text-ink", cls)}>{name}</span>
@@ -325,7 +323,7 @@ export function Foundations() {
                   </div>
                 </div>
                 <p className="text-[11px] leading-relaxed text-ink-muted">
-                  Instrument Serif para voz de marca; Geist para UI; Geist Mono para labels, atalhos e
+                  Instrument Serif para voz de marca; Geist para UI; Geist Mono para atalhos e
                   tokens.
                 </p>
               </div>
@@ -339,7 +337,7 @@ export function Foundations() {
         <GlassPanel variant="plain" radius="2xl" className="p-5 sm:p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div>
-              <div className="eyebrow text-ink-muted">Raio, espaçamento & ritmo</div>
+              <div className="text-[11.5px] font-semibold text-ink-muted">Raio, espaçamento & ritmo</div>
               <h3 className="mt-1.5 text-[15px] font-semibold text-ink">Soft shapes, clear intent.</h3>
               <p className="mt-1 max-w-lg text-[12.5px] leading-relaxed text-ink-secondary">
                 Base 4 px, ritmo 8 px, gap de mensagens agrupadas 4 px. Bolhas r18, composer r22, botões r14.
@@ -369,7 +367,7 @@ export function Foundations() {
         <div className="overflow-hidden rounded-3xl border border-line bg-panel shadow-card">
           <div className="flex flex-col gap-3 border-b border-line/70 p-5 sm:flex-row sm:items-end sm:justify-between sm:p-7">
             <div>
-              <div className="eyebrow text-berry">Glass lab</div>
+              <div className="text-[12px] font-semibold text-berry">Glass lab</div>
               <h3 className="mt-2 font-display text-[36px] leading-none text-ink sm:text-[42px]">
                 Transparency, in seven materials.
               </h3>
@@ -400,7 +398,7 @@ export function Foundations() {
                       <item.icon className="size-4" />
                       <span className="text-[13px] font-semibold">{item.name}</span>
                     </div>
-                    <p className="mt-1.5 font-mono text-[8.5px] uppercase tracking-[0.08em] opacity-65">
+                    <p className="mt-1.5 text-[10px] opacity-65">
                       {item.note}
                     </p>
                     <div className="mt-4 space-y-1.5">
@@ -423,7 +421,7 @@ export function Foundations() {
                       >
                         {item.tag}
                       </span>
-                      <span className="truncate font-mono text-[8px] uppercase tracking-[0.08em] opacity-55">
+                      <span className="truncate font-mono text-[8.5px] opacity-55">
                         .{item.cls}
                       </span>
                     </div>
@@ -440,7 +438,7 @@ export function Foundations() {
                     <span className="font-mono text-[10px] text-white/80">@nkzw/liquid-glass</span> desloca
                     o fundo nas bordas, com blur e aberração cromática — não é só transparência.
                   </p>
-                  <span className="mt-3 font-mono text-[8.5px] uppercase tracking-[0.1em] text-white/55">
+                  <span className="mt-3 text-[10px] text-white/55">
                     ↓ edge lens · real distortion
                   </span>
                 </div>
@@ -450,7 +448,7 @@ export function Foundations() {
               <div className="mt-7 border-t border-white/15 pt-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                   <div className="max-w-2xl rounded-2xl border border-white/10 bg-[#0b0714]/45 p-4 backdrop-blur-md">
-                    <div className="font-mono text-[9px] uppercase tracking-[0.16em] text-white/70">
+                    <div className="text-[11px] font-semibold text-white/70">
                       Refraction lab · Standard = Liquid default
                     </div>
                     <h4 className="mt-2 font-display text-[30px] leading-none text-white sm:text-[36px]">
@@ -476,7 +474,7 @@ export function Foundations() {
                           aria-pressed={active}
                           onClick={() => setRefractionMode(item.id)}
                           className={cn(
-                            "focus-aura rounded-pill px-3 py-1.5 font-mono text-[9.5px] uppercase tracking-[0.1em] transition-colors",
+                            "focus-aura rounded-pill px-3 py-1.5 text-[11.5px] font-medium transition-colors",
                             active
                               ? "bg-white text-[#1a1420]"
                               : "text-white/65 hover:text-white",
@@ -525,7 +523,7 @@ export function Foundations() {
                   ))}
                 </div>
 
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-2 font-mono text-[8.5px] uppercase tracking-[0.1em] text-white/55">
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-2 text-[10px] text-white/55">
                   <span>@nkzw/liquid-glass · {refractionMode} mode</span>
                   <span>displacement + blur + chromatic aberration · Chromium</span>
                 </div>

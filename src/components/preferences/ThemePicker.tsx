@@ -11,14 +11,14 @@ const MODES: { id: ThemeMode; labelKey: "prefs.themeLight" | "prefs.themeDark" |
 ];
 
 /** Light / Dark / System em 3 miniaturas — usado no onboarding e em Settings. */
-export function ThemePicker() {
+export function ThemePicker({ hideLabel = false }: { hideLabel?: boolean }) {
   const { t } = useI18n();
   const mode = useThemeStore((s) => s.mode);
   const setMode = useThemeStore((s) => s.setMode);
 
   return (
     <div className="space-y-2">
-      <p className="text-[13px] font-semibold text-ink">{t("prefs.themeLabel")}</p>
+      {!hideLabel && <p className="text-[13px] font-semibold text-ink">{t("prefs.themeLabel")}</p>}
       <div role="group" aria-label={t("prefs.themeLabel")} className="grid grid-cols-3 gap-2">
         {MODES.map(({ id, labelKey, noteKey }) => {
           const active = mode === id;

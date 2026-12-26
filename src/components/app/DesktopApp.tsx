@@ -6,6 +6,7 @@ import { ConversationView } from "./ConversationView";
 import { SettingsDialog } from "./ExtensionsPanel";
 import { Sidebar } from "./Sidebar";
 import { initOsNotificationClicks } from "../../lib/notifications";
+import { useAppBadge } from "../../lib/appBadge";
 import { useScheduledSender } from "../../lib/useScheduledSender";
 import { usePendingSender } from "../../lib/usePendingSender";
 import { useBridgePerformance } from "../../lib/bridgePerformance";
@@ -25,6 +26,8 @@ export function DesktopApp() {
   useScheduledSender();
   // Contagem e entrega dos envios pendentes (anular envio / juntar envio).
   usePendingSender();
+  // Número de não lidas no ícone da app (taskbar / dock / launcher).
+  useAppBadge();
   // Interruptores opt-in de desempenho dos bridges (suspender em segundo
   // plano / limitar memória do signal-cli). Sem efeito com os defaults.
   const { resumeBridges } = useBridgePerformance();

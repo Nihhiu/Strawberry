@@ -54,9 +54,13 @@ type ThemeState = {
   <button className="aurora aurora-button aurora-interactive shadow-aura text-ink-on-accent">
     Send
   </button>
-  <span className="font-mono text-eyebrow text-berry">EYEBROW</span>
+  <span className="text-[12px] font-semibold text-berry">Label</span>
 </div>
 ```
+
+> **Proibido: eyebrows.** A app não usa micro-labels em maiúsculas, monospace ou
+> tracking largo por cima de títulos, secções ou grupos. Não existe `.eyebrow`
+> nem `--text-eyebrow`; usa texto normal em caixa de frase.
 
 Mapeamento principal (`@theme inline`):
 
@@ -187,10 +191,13 @@ Cores extra de atenção usadas nos ecrãs: destrutivo `#D7264C` / `#C92A4A`;
 | Display | Instrument Serif | 400 | 64 / 1.05 (brand board usa 72–132) | Voz de marca, títulos de secção |
 | Heading | Geist | 600 | 28 / 1.25 | Títulos de UI |
 | Body | Geist | 400 | 15 / 1.55 | Mensagens, copy |
-| Label | Geist Mono | 500 | 10.5 / 1.35 · letter-spacing +8% | Eyebrows, tokens, timestamps, keycaps |
+| Label | Geist | 600 | 11.5 / 1.35 | Títulos de grupo e labels — sempre em caixa de frase |
+
+> **Sem eyebrows:** nunca usar uppercase + monospace + tracking largo em labels.
+> Geist Mono fica reservado para tokens, contadores, timestamps e keycaps.
 
 A UI de produto no mockup usa Geist 10.5–18 px, pesos 400/500/600/700, e Geist Mono
-7.2–12.8 px para labels, contadores, tempos e keycaps. Instrument Serif aparece na
+7.2–12.8 px para tokens, contadores, tempos e keycaps. Instrument Serif aparece na
 wordmark, títulos de contacto e superfícies de marca.
 
 Fontes self-hosted via `@fontsource`: `@fontsource/instrument-serif` (400 + italic),

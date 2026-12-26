@@ -57,8 +57,8 @@ function detectSoftwareGpu(): { renderer: string | null; software: boolean } {
 
 /**
  * Avalia o computador por escalões, começando pelas reduções menos visíveis:
- * leve → animações ambiente + limite do Signal; equilibrado → + brilho de
- * digitação e refração; máximo → + desfoques de fundo.
+ * leve → animações ambiente; equilibrado → + brilho de digitação e refração;
+ * máximo → + desfoques de fundo. Só o desempenho visual é ajustado.
  */
 export function assessDevice(): DeviceAssessment {
   const nav = typeof navigator !== "undefined" ? navigator : null;
@@ -150,7 +150,7 @@ export function initPerformanceAutoTune(): DeviceAssessment | null {
   return applyAssessment(assessDevice(), true);
 }
 
-/** Reavaliação explícita em Settings → Desempenho; substitui o preset atual. */
+/** Reavaliação explícita em Settings → Aparência → Desempenho visual; substitui o preset atual. */
 export function reassessPerformance(): DeviceAssessment {
   return applyAssessment(assessDevice(), false);
 }

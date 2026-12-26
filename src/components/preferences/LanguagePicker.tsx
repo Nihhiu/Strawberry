@@ -9,21 +9,29 @@ const LANGUAGES = [
 ] as const;
 
 /** Seletor PT-PT / EN partilhado entre onboarding e Settings. */
-export function LanguagePicker({ compact = false }: { compact?: boolean }) {
+export function LanguagePicker({
+  compact = false,
+  hideLabel = false,
+}: {
+  compact?: boolean;
+  hideLabel?: boolean;
+}) {
   const { t } = useI18n();
   const language = useProfileStore((s) => s.language);
   const setLanguage = useProfileStore((s) => s.setLanguage);
 
   return (
     <div className="space-y-2">
-      <div>
-        <p className="text-[13px] font-semibold text-ink">{t("prefs.languageLabel")}</p>
-        {!compact && (
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-            {t("prefs.languageHelper")}
-          </p>
-        )}
-      </div>
+      {(hideLabel || !compact) && (
+        <div>
+          {!hideLabel && <p className="text-[13px] font-semibold text-ink">{t("prefs.languageLabel")}</p>}
+          {!compact && (
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
+              {t("prefs.languageHelper")}
+            </p>
+          )}
+        </div>
+      )}
       <div role="group" aria-label={t("prefs.languageLabel")} className="grid grid-cols-2 gap-2">
         {LANGUAGES.map((item) => {
           const active = language === item.id;
@@ -45,9 +53,7 @@ export function LanguagePicker({ compact = false }: { compact?: boolean }) {
                 <span className="block truncate text-[13px] font-semibold text-ink">
                   {item.native}
                 </span>
-                <span className="mt-0.5 block font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-muted">
-                  {item.locale}
-                </span>
+                <span className="mt-0.5 block text-[10.5px] text-ink-muted">{item.locale}</span>
               </span>
               {active && <Check className="size-4 shrink-0 text-berry" strokeWidth={2.4} aria-hidden />}
             </button>
