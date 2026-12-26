@@ -141,7 +141,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **AccountCard** | Ver 2.3 | — | 🧩 |
 | **TokenSwatch / SwatchRow** | Apenas no Design OS (documentação de tokens); não é UI de produto | `Design Tokens / Core` | 🧩 Foundations (não generalizar para a app) |
 | **DataTable / KeyValue** | Tabelas de especificações/tokens apenas na documentação | `Specs / Variants Matrix`, `Design Tokens / Core` | ⬜ P2 se houver página de definições |
-| **RichText / Markdown** | Mensagens com formatação, links, código, listas (não desenhado; texto simples no mockup) | — | ⬜ P2 |
+| **RichText / Markdown** | Mensagens com formatação (negrito/itálico/riscado/código/citação) via `formatting` do manifesto; parser em `src/lib/formatting.ts`. Listas/markdown completo ainda não | `formatting` no manifesto (ver `docs/EXTENSIONS.md`) | 🟡 parcial |
 
 ### 2.7 Fundações visuais (não são componentes de produto, mas reutilizáveis)
 

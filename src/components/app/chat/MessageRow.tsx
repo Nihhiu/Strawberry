@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useAnimationControls, useIsPresent } from "mot
 import { Copy, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
+import type { TextFormatting } from "../../../lib/formatting";
 import { useI18n } from "../../../lib/i18n";
 import type { Capability, Message } from "../../../lib/providers/types";
 import {
@@ -118,6 +119,7 @@ export interface MessageRowProps {
   next?: Message;
   index: number;
   caps: Capability[];
+  formatting?: TextFormatting;
   platformName: string;
   selfLabel: string;
   isLastOutgoing: boolean;
@@ -151,6 +153,7 @@ export const MessageRow = memo(function MessageRow({
   next,
   index,
   caps,
+  formatting,
   platformName,
   selfLabel,
   isLastOutgoing,
@@ -473,6 +476,7 @@ export const MessageRow = memo(function MessageRow({
                   pinned={pinned}
                   hits={hits}
                   activeOrdinal={activeOrdinal}
+                  formatting={formatting}
                   liveEvent={liveEvent}
                   mountSeq={mountSeq}
                   reduceMotion={reduceMotion}

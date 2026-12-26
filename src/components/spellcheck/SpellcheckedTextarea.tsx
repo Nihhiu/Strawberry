@@ -39,6 +39,17 @@ export interface SpellcheckedTextareaProps
   onBlur?: (event: FocusEvent<HTMLTextAreaElement>) => void;
   onFocus?: (event: FocusEvent<HTMLTextAreaElement>) => void;
   onScroll?: (event: UIEvent<HTMLTextAreaElement>) => void;
+  /**
+   * Chamado no botão direito sobre uma seleção não vazia do textarea (ou de
+   * uma palavra realçada). Devolver `true` significa que o clique foi tratado
+   * (o menu nativo e o popover de ortografia não abrem).
+   */
+  onSelectionContextMenu?: (selection: {
+    start: number;
+    end: number;
+    x: number;
+    y: number;
+  }) => boolean;
 }
 
 interface OpenPopover {
@@ -69,6 +80,8 @@ export function SpellcheckedTextarea({
   onBlur,
   onFocus,
   onScroll,
+  onSelectionContextMenu,
+  onContextMenu,
   className,
   spellCheck = false,
   ...rest
@@ -104,6 +117,8 @@ export function SpellcheckedTextarea({
   activeIdsRef.current = activeIds;
   const issuesRef = useRef(issues);
   issuesRef.current = issues;
+  const selectionContextMenuRef = useRef(onSelectionContextMenu);
+  selectionContextMenuRef.current = onSelectionContextMenu;
 
   // ---------------------------------------------------------------- refs ----
   const setTextareaRef = useCallback(
@@ -402,14 +417,41 @@ export function SpellcheckedTextarea({
     [openFor],
   );
 
+  const trySelectionContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>): boolean => {
+      const handler = selectionContextMenuRef.current;
+      const sourceEl = innerRef.current;
+      if (!handler || !sourceEl) return false;
+      const start = sourceEl.selectionStart ?? 0;
+      const end = sourceEl.selectionEnd ?? 0;
+      if (start === end || !sourceEl.value.slice(start, end).trim()) return false;
+      if (!handler({ start, end, x: event.clientX, y: event.clientY })) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      closePopover();
+      return true;
+    },
+    [closePopover],
+  );
+
   const handleWordContextMenu = useCallback(
     (event: MouseEvent<HTMLSpanElement>, token: Token) => {
+      if (trySelectionContextMenu(event)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!enabledRef.current) return;
       openFor(token, event.currentTarget);
     },
-    [openFor],
+    [openFor, trySelectionContextMenu],
+  );
+
+  const handleTextareaContextMenu = useCallback(
+    (event: MouseEvent<HTMLTextAreaElement>) => {
+      onContextMenu?.(event);
+      if (event.defaultPrevented) return;
+      trySelectionContextMenu(event);
+    },
+    [onContextMenu, trySelectionContextMenu],
   );
 
   const handlePopoverPointerEnter = useCallback(
@@ -637,6 +679,7 @@ export function SpellcheckedTextarea({
         value={value}
         onChange={handleTextareaChange}
         onKeyDown={handleTextareaKeyDown}
+        onContextMenu={handleTextareaContextMenu}
         onFocus={handleTextareaFocus}
         onBlur={handleTextareaBlur}
         onScroll={handleTextareaScroll}

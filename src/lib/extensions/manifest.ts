@@ -1,4 +1,12 @@
 import { ALL_CAPABILITIES, type Capability } from "../providers/types.ts";
+import {
+  isTextFormat,
+  isValidFormatRule,
+  TEXT_FORMATS,
+  type FormatRule,
+  type TextFormat,
+  type TextFormatting,
+} from "../formatting.ts";
 
 /**
  * Manifesto de extensão Strawberry (`.strawberry-extension`).
@@ -73,6 +81,14 @@ export interface ExtensionManifest {
    * tamanho final (pode rejeitar; o erro aparece na bolha falhada).
    */
   limits?: { imageBytes?: number };
+  /**
+   * Sintaxe de formatação suportada pela plataforma (ex.: WhatsApp usa
+   * `*negrito*`, Signal usa `**negrito**`). Opcional: extensões sem este
+   * campo continuam a funcionar e a app não mostra ações de formatação.
+   * O texto enviado/recebido pela bridge continua a ser uma string simples;
+   * a bridge traduz entre esta sintaxe declarada e o formato nativo.
+   */
+  formatting?: TextFormatting;
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9.-]+$/i;
@@ -184,6 +200,34 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
     }
   }
 
+  let formatting: TextFormatting | undefined;
+  if (m.formatting !== undefined) {
+    if (typeof m.formatting !== "object" || m.formatting === null || Array.isArray(m.formatting)) {
+      errors.push('formatting tem de ser um objeto (ex.: { "bold": { "type": "wrap", "start": "*", "end": "*" } }).');
+    } else {
+      const formattingRaw = m.formatting as Record<string, unknown>;
+      const normalized: TextFormatting = {};
+      for (const key of Object.keys(formattingRaw)) {
+        if (!isTextFormat(key)) {
+          errors.push(`formatting.${key} não é um formato conhecido (${TEXT_FORMATS.join("|")}).`);
+          continue;
+        }
+        const format: TextFormat = key;
+        const rule = formattingRaw[key];
+        if (!isValidFormatRule(format, rule)) {
+          errors.push(
+            format === "quote"
+              ? 'formatting.quote tem de ser { "type": "line", "prefix": "> " } (prefixo não vazio, máx. 16 caracteres).'
+              : `formatting.${format} tem de ser { "type": "wrap", "start": "...", "end": "..." } (marcadores não vazios, sem espaços, máx. 16 caracteres).`,
+          );
+          continue;
+        }
+        normalized[format] = rule as FormatRule;
+      }
+      if (Object.keys(normalized).length > 0) formatting = normalized;
+    }
+  }
+
   if (errors.length > 0) return { manifest: null, errors };
 
   return {
@@ -210,6 +254,7 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
       protocol: typeof m.protocol === "string" ? m.protocol : undefined,
       sessionDirHint: typeof m.sessionDirHint === "string" ? m.sessionDirHint : undefined,
       ...(limits ? { limits } : {}),
+      ...(formatting ? { formatting } : {}),
     },
     errors: [],
   };

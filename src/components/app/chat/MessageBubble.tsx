@@ -12,6 +12,7 @@ import {
 import { motion, useAnimationControls, type TargetAndTransition } from "motion/react";
 import { Paperclip, Pin } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import { stripFormatting, type TextFormatting } from "../../../lib/formatting";
 import { useI18n } from "../../../lib/i18n";
 import type { AttachmentRef, Message } from "../../../lib/providers/types";
 import {
@@ -81,6 +82,7 @@ export function MessageBubble({
   reduceMotion,
   onOpenImage,
   exitMotion,
+  formatting,
   ...anchorProps
 }: {
   message: Message;
@@ -95,6 +97,7 @@ export function MessageBubble({
   reduceMotion: boolean;
   onOpenImage: (image: LightboxImage) => void;
   exitMotion?: TargetAndTransition;
+  formatting?: TextFormatting;
 } & ToolbarAnchorProps) {
   const { t } = useI18n();
   const { ref: forwardedRef, ...anchorRest } = anchorProps;
@@ -550,7 +553,7 @@ export function MessageBubble({
                   isOutgoing ? "text-white/85" : "text-ink-secondary",
                 )}
               >
-                {message.replyTo.text}
+                {formatting ? stripFormatting(message.replyTo.text, formatting) : message.replyTo.text}
               </span>
             </span>
           </div>
@@ -563,7 +566,7 @@ export function MessageBubble({
                 <BubbleImage
                   key={`${a.name}-${attachIndex}`}
                   attachment={a}
-                  caption={message.text || undefined}
+                  caption={message.text ? (formatting ? stripFormatting(message.text, formatting) : message.text) : undefined}
                   onOpen={onOpenImage}
                 />
               ))}
@@ -585,6 +588,7 @@ export function MessageBubble({
                 ranges={hits}
                 activeOrdinal={activeOrdinal}
                 clickableLinks
+                formatting={formatting}
               />
             </motion.span>
           </div>
@@ -644,7 +648,7 @@ export function MessageBubble({
                 : { duration: MOTION.editOldOut, ease: "easeOut" }
             }
           >
-            {editGhost.text}
+            {formatting ? stripFormatting(editGhost.text, formatting) : editGhost.text}
           </motion.span>
         </span>
       )}

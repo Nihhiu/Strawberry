@@ -34,6 +34,13 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
+import {
+  applyTextFormat,
+  getActiveTextFormats,
+  hasTextFormatting,
+  type TextFormat,
+  type TextFormatting,
+} from "../../../lib/formatting";
 import { useI18n } from "../../../lib/i18n";
 import {
   effectiveImageLimitBytes,
@@ -62,6 +69,7 @@ import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from "../../
 import { FocusVapor } from "../../ui/FocusVapor";
 import { Keycap } from "../../ui/Keycap";
 import { ReplyHeader } from "../../ui/ReplyHeader";
+import { SelectionFormatToolbar } from "../../ui/SelectionFormatToolbar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/Tabs";
 import { Tooltip } from "../../ui/Tooltip";
 import { SpellcheckedTextarea } from "../../spellcheck/SpellcheckedTextarea";
@@ -101,6 +109,8 @@ function isCompressionBusy(a: PendingAttachment): boolean {
 interface ConversationComposerProps {
   conversation: Conversation;
   caps: Capability[];
+  /** Sintaxe de formatação declarada pela extensão (ausente = sem ações). */
+  formatting?: TextFormatting;
   columnClass: string;
   selfLabel: string;
   replyTarget: Message | null;
@@ -118,6 +128,7 @@ interface ConversationComposerProps {
 export function ConversationComposer({
   conversation,
   caps,
+  formatting,
   columnClass,
   selfLabel,
   replyTarget,
@@ -186,6 +197,13 @@ export function ConversationComposer({
   const [trayOpen, setTrayOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [rescheduleId, setRescheduleId] = useState<string | null>(null);
+  const [formatMenu, setFormatMenu] = useState<{
+    start: number;
+    end: number;
+    x: number;
+    y: number;
+    autoFocus?: boolean;
+  } | null>(null);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const mountedRef = useRef(true);
@@ -519,8 +537,30 @@ export function ConversationComposer({
     }
   }
 
+  const formatReadOnly = pending?.source === "undo" || pendingInFlight;
+  const formattingAvailable = hasTextFormatting(formatting);
+
+  useEffect(() => {
+    if (formatReadOnly) setFormatMenu(null);
+  }, [formatReadOnly]);
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
+    if (
+      formattingAvailable &&
+      !formatReadOnly &&
+      (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+    ) {
+      const el = event.currentTarget;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      if (end > start && draft.slice(start, end).trim()) {
+        event.preventDefault();
+        const rect = el.getBoundingClientRect();
+        setFormatMenu({ start, end, x: rect.left + 24, y: rect.top + 20, autoFocus: true });
+        return;
+      }
+    }
     if (pending) {
       // Undo-send: o texto está em leitura; Enter envia já. Juntar envio:
       // Enter com linha escrita junta-a como parágrafo; vazio envia o combinado.
@@ -581,6 +621,36 @@ export function ConversationComposer({
     }
     // Undo-send: o texto está bloqueado até editar/anular.
   }
+
+  function handleSelectionContextMenu(selection: { start: number; end: number; x: number; y: number }) {
+    if (!formattingAvailable || formatReadOnly) return false;
+    setFormatMenu(selection);
+    return true;
+  }
+
+  function handleFormat(format: TextFormat) {
+    if (!formattingAvailable || formatReadOnly || !formatMenu) return;
+    const current = useAppStore.getState().drafts[conversation.id] ?? "";
+    const result = applyTextFormat(current, formatMenu.start, formatMenu.end, format, formatting);
+    if (result.text !== current) handleDraftChange(result.text);
+    setFormatMenu((menu) =>
+      menu ? { ...menu, start: result.selectionStart, end: result.selectionEnd } : menu,
+    );
+    window.requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      node.focus({ preventScroll: true });
+      node.setSelectionRange(result.selectionStart, result.selectionEnd);
+    });
+  }
+
+  const activeFormats = useMemo(
+    () =>
+      formatMenu && formatting
+        ? getActiveTextFormats(draft, formatMenu.start, formatMenu.end, formatting)
+        : [],
+    [draft, formatMenu, formatting],
+  );
 
   function handleAppendJoinDraft() {
     if (pendingInFlight) return;
@@ -1225,10 +1295,14 @@ export function ConversationComposer({
               <SpellcheckedTextarea
                 textareaRef={textareaRef}
                 value={draft}
-                onValueChange={handleDraftChange}
+                onValueChange={(next) => {
+                  if (formatMenu) setFormatMenu(null);
+                  handleDraftChange(next);
+                }}
+                onSelectionContextMenu={handleSelectionContextMenu}
                 onBlur={() => stopLocalTyping(conversation.id)}
                 onKeyDown={handleKeyDown}
-                readOnly={pending?.source === "undo" || pendingInFlight}
+                readOnly={formatReadOnly}
                 onPaste={(e) => {
                   const pasted = [...(e.clipboardData.files ?? [])].filter((f) =>
                     f.type.startsWith("image/"),
@@ -1249,6 +1323,32 @@ export function ConversationComposer({
                 aria-label={t("chat.messageAria", { title: conversation.title })}
                 className="block w-full resize-none bg-transparent px-4 pb-1.5 pt-4 text-[14px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none sm:px-[18px] sm:pt-[18px] sm:text-[14.5px]"
               />
+              {formattingAvailable && (
+                <SelectionFormatToolbar
+                  open={formatMenu !== null}
+                  onOpenChange={(open) => {
+                    if (open) return;
+                    const menu = formatMenu;
+                    setFormatMenu(null);
+                    if (!menu?.autoFocus) return;
+                    window.requestAnimationFrame(() => {
+                      const active = document.activeElement;
+                      if (active && active !== document.body && active !== document.documentElement) return;
+                      const node = textareaRef.current;
+                      if (!node) return;
+                      node.focus({ preventScroll: true });
+                      node.setSelectionRange(menu.start, menu.end);
+                    });
+                  }}
+                  anchorPoint={formatMenu ? { x: formatMenu.x, y: formatMenu.y } : null}
+                  formatting={formatting}
+                  activeFormats={activeFormats}
+                  onFormat={handleFormat}
+                  autoFocus={formatMenu?.autoFocus}
+                  label={t("chat.formatSelection")}
+                  formatLabel={(format) => t(`chat.format.${format}`)}
+                />
+              )}
               <input
                 ref={fileRef}
                 type="file"

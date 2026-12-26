@@ -59,6 +59,9 @@ export function ConversationPane({
   const extensionCaps = useAppStore((s) =>
     s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.capabilities,
   );
+  const extensionFormatting = useAppStore((s) =>
+    s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.formatting,
+  );
   const messages = useAppStore((s) => s.messages[conversation.id] ?? EMPTY_MESSAGES);
   const liveEvents = useAppStore((s) => s.liveEvents);
   // Só a ÚLTIMA mensagem enviada mostra o estado (sent/delivered/seen);
@@ -566,6 +569,7 @@ export function ConversationPane({
                       next={next}
                       index={index}
                       caps={caps}
+                      formatting={extensionFormatting}
                       platformName={conversation.platformName}
                       selfLabel={selfLabel}
                       isLastOutgoing={message.id === lastOutgoingId}
@@ -653,6 +657,7 @@ export function ConversationPane({
         ref={composerRef}
         conversation={conversation}
         caps={caps}
+        formatting={extensionFormatting}
         columnClass={columnClass}
         selfLabel={selfLabel}
         replyTarget={replyTarget}

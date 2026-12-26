@@ -9,6 +9,10 @@
   "localBridgeDir": "templates/extension-bridge",
   "protocol": "bridge/1.1",
   "capabilities": ["sendText", "reply", "typing"],
+  "formatting": {
+    "bold": { "type": "wrap", "start": "**", "end": "**" },
+    "italic": { "type": "wrap", "start": "_", "end": "_" }
+  },
   "auth": { "type": "none" },
   "permissions": ["network:127.0.0.1"]
 }

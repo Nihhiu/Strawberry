@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { AnimatePresence, motion, useReducedMotion, type Transition } from "motion/react";
 import { AlertDialog, Dialog } from "radix-ui";
 import {
   AlertCircle,
@@ -20,6 +21,7 @@ import {
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
+import { fadeTransition, reducedTransition } from "../../lib/messageMotion";
 import { extensionDescription } from "../../lib/extensions/description";
 import {
   fetchCatalog,
@@ -657,6 +659,65 @@ function FeaturesTab() {
   );
 }
 
+/** Efeitos de navegação do painel ativo: repor o scroll e focar/realçar um
+ *  resultado de pesquisa assim que o painel entra (depois do fade-out do
+ *  anterior), sem provocar deslocamento visível durante a transição. */
+function SettingsPanelEffects({
+  contentRef,
+  pendingTargetId,
+  onTargetHandled,
+}: {
+  contentRef: RefObject<HTMLDivElement | null>;
+  pendingTargetId: string | null;
+  onTargetHandled: () => void;
+}) {
+  const isInitialMount = useRef(true);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+    isInitialMount.current = true;
+    return () => {
+      isInitialMount.current = false;
+    };
+  }, [contentRef]);
+
+  useEffect(() => {
+    if (!pendingTargetId) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-id]") ?? [])]
+        .find((node) => node.dataset.settingId === pendingTargetId);
+      if (target) {
+        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({
+          behavior: isInitialMount.current || reduce ? "auto" : "smooth",
+          block: "center",
+        });
+        document
+          .querySelectorAll<HTMLElement>("[data-setting-highlight]")
+          .forEach((node) => delete node.dataset.settingHighlight);
+        target.dataset.settingHighlight = "true";
+        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          delete target.dataset.settingHighlight;
+        }, 1400);
+      }
+      isInitialMount.current = false;
+      onTargetHandled();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pendingTargetId, contentRef, onTargetHandled]);
+
+  return null;
+}
+
 /**
  * Settings dialog (Radix Dialog): Perfil + Aparência + Notificações +
  * Funcionalidades + Contas + Extensões + Sobre, com pesquisa local. O
@@ -675,7 +736,6 @@ export function SettingsDialog() {
   const dialogRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const importTriggerRef = useRef<HTMLElement | null>(null);
-  const highlightTimerRef = useRef<number | null>(null);
   const [tab, setTab] = useState<string>("profile");
   const [addOpen, setAddOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -688,6 +748,18 @@ export function SettingsDialog() {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const isMobile = useMediaQuery("(max-width: 767px)");
+  const reduceMotion = useReducedMotion() ?? false;
+  const exitTransition: Transition = reduceMotion
+    ? reducedTransition()
+    : { duration: 0.18, ease: "easeIn" };
+  const panelMotion = {
+    initial: { opacity: 0 },
+    animate: {
+      opacity: 1,
+      transition: reduceMotion ? reducedTransition() : fadeTransition(0.22),
+    },
+    exit: { opacity: 0, transition: exitTransition },
+  };
   const wasOpenRef = useRef(false);
   const confirmReturnRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
 
@@ -1109,12 +1181,6 @@ export function SettingsDialog() {
   }, [open]);
 
   useEffect(() => {
-    return () => {
-      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
     if (!open) return;
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
@@ -1126,32 +1192,6 @@ export function SettingsDialog() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
-
-  useEffect(() => {
-    if (!query.trim()) contentRef.current?.scrollTo({ top: 0 });
-  }, [tab]);
-
-  useEffect(() => {
-    if (!pendingTargetId) return;
-    const frame = window.requestAnimationFrame(() => {
-      const target = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-id]") ?? [])]
-        .find((node) => node.dataset.settingId === pendingTargetId);
-      if (target) {
-        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
-        document
-          .querySelectorAll<HTMLElement>("[data-setting-highlight]")
-          .forEach((node) => delete node.dataset.settingHighlight);
-        target.dataset.settingHighlight = "true";
-        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-        highlightTimerRef.current = window.setTimeout(() => {
-          delete target.dataset.settingHighlight;
-        }, 1400);
-      }
-      setPendingTargetId(null);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [pendingTargetId, tab, query]);
 
   // Sem Dialog.Trigger (abre pela engrenagem da sidebar via store),
   // devolvemos o foco ao botão visível da engrenagem.
@@ -1321,186 +1361,179 @@ export function SettingsDialog() {
 
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
-                  {query.trim() ? (
-                    <div className="p-4 outline-none sm:p-5">
-                      <p className="text-[12px] font-semibold text-ink-muted">
-                        {t("settings.searchResults")}
-                      </p>
-                      {searchResults.length === 0 ? (
-                        <p className="mt-4 text-[12.5px] text-ink-muted">{t("settings.searchEmpty")}</p>
-                      ) : (
-                        <div className="mt-3 space-y-5">
-                          {searchResults.map((group) => {
-                            const meta = tabMeta.find((m) => m.value === group.tab);
-                            const Icon = meta?.icon;
-                            return (
-                              <div key={group.tab}>
-                                <p className="text-[12px] font-semibold text-ink-muted">
-                                  {group.label}
-                                </p>
-                                <div className="mt-2 space-y-1">
-                                  {group.entries.map((entry) => (
-                                    <button
-                                      key={entry.id}
-                                      type="button"
-                                      onClick={() => selectResult(entry)}
-                                      className="focus-aura flex w-full items-center gap-2.5 rounded-[12px] border border-transparent px-2.5 py-2 text-left transition-colors hover:border-line-soft hover:bg-inset/70"
-                                    >
-                                      {Icon && <Icon className="size-3.5 shrink-0 text-ink-muted" aria-hidden />}
-                                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
-                                        {entry.title}
-                                      </span>
-                                      <span className="shrink-0 font-mono text-[9.5px] text-ink-muted">
-                                        {group.label}
-                                      </span>
-                                    </button>
-                                  ))}
+                  {/* Fade in/out sem deslocamento entre páginas de Settings,
+                      ao mesmo ritmo da transição principal da app. */}
+                  <AnimatePresence mode="wait" initial={false}>
+                    {query.trim() ? (
+                      <motion.div key="search" {...panelMotion} className="p-4 outline-none sm:p-5">
+                        <SettingsPanelEffects
+                          contentRef={contentRef}
+                          pendingTargetId={pendingTargetId}
+                          onTargetHandled={() => setPendingTargetId(null)}
+                        />
+                        <p className="text-[12px] font-semibold text-ink-muted">
+                          {t("settings.searchResults")}
+                        </p>
+                        {searchResults.length === 0 ? (
+                          <p className="mt-4 text-[12.5px] text-ink-muted">{t("settings.searchEmpty")}</p>
+                        ) : (
+                          <div className="mt-3 space-y-5">
+                            {searchResults.map((group) => {
+                              const meta = tabMeta.find((m) => m.value === group.tab);
+                              const Icon = meta?.icon;
+                              return (
+                                <div key={group.tab}>
+                                  <p className="text-[12px] font-semibold text-ink-muted">
+                                    {group.label}
+                                  </p>
+                                  <div className="mt-2 space-y-1">
+                                    {group.entries.map((entry) => (
+                                      <button
+                                        key={entry.id}
+                                        type="button"
+                                        onClick={() => selectResult(entry)}
+                                        className="focus-aura flex w-full items-center gap-2.5 rounded-[12px] border border-transparent px-2.5 py-2 text-left transition-colors hover:border-line-soft hover:bg-inset/70"
+                                      >
+                                        {Icon && <Icon className="size-3.5 shrink-0 text-ink-muted" aria-hidden />}
+                                        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
+                                          {entry.title}
+                                        </span>
+                                        <span className="shrink-0 font-mono text-[9.5px] text-ink-muted">
+                                          {group.label}
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      {/* ------------------------------ Profile ------------------------------ */}
-                      <TabsContent value="profile" className="min-w-0 p-4 outline-none sm:p-5">
-                        <ProfileTab onClose={() => setOpen(false)} />
-                      </TabsContent>
-
-                      {/* ------------------------------ Appearance --------------------------- */}
-                      <TabsContent value="appearance" className="min-w-0 p-4 outline-none sm:p-5">
-                        <AppearanceTab />
-                      </TabsContent>
-
-                      {/* ------------------------------ Notifications ------------------------------ */}
-                      <TabsContent value="notifications" className="min-w-0 p-4 outline-none sm:p-5">
-                        <NotificationsTab />
-                      </TabsContent>
-
-                      {/* ------------------------------ Extensions -------------------------- */}
-                      <TabsContent value="extensions" className="min-w-0 p-4 outline-none sm:p-5">
-                        <SettingsPage title={t("settings.tabExtensions")}>
-                          <SettingsSection settingId="setting-add-extension">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                data-settings-import
-                                aria-expanded={addOpen}
-                                className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
-                                onClick={(event) => {
-                                  importTriggerRef.current = event.currentTarget;
-                                  setAddOpen(true);
-                                }}
-                              >
-                                <Plus className="size-4" aria-hidden />
-                                {t("settings.addExtension")}
-                              </Button>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={checkingUpdates || updatingId !== null}
-                                className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
-                                onClick={() => void refreshUpdates(true)}
-                              >
-                                <RefreshCw
-                                  className={cn("size-3.5", checkingUpdates && "animate-spin")}
-                                  aria-hidden
-                                />
-                                {checkingUpdates ? t("catalog.checkingUpdates") : t("catalog.checkUpdates")}
-                              </Button>
-                            </div>
-
-                            {updateMessage && (
-                              <p
-                                role="status"
-                                className={cn(
-                                  "mt-2 rounded-[10px] px-2.5 py-1.5 text-[11px] leading-relaxed",
-                                  updateMessage.kind === "error"
-                                    ? "bg-error-bg text-error"
-                                    : "bg-success-bg text-success",
-                                )}
-                              >
-                                {updateMessage.text}
-                              </p>
-                            )}
-
-                            <AddExtensionDialog
-                              open={addOpen}
-                              onOpenChange={setAddOpen}
-                              onSelectManifest={(ext) => {
-                                setAddOpen(false);
-                                confirmReturnRef.current = {
-                                  element: importTriggerRef.current,
-                                  selector: "[data-settings-import]",
-                                };
-                                setPending(ext);
-                              }}
-                              onInstalled={() => setAddOpen(false)}
-                            />
-
-                            {importError && (
-                              <p
-                                role="alert"
-                                className="mt-2 rounded-[10px] bg-error-bg px-2.5 py-1.5 text-[11px] leading-snug text-error"
-                              >
-                                {importError}
-                              </p>
-                            )}
-                          </SettingsSection>
-
-                          {extensions.length === 0 ? (
-                            <div className="rounded-[14px] border border-dashed border-line bg-inset/40 px-4 py-6 text-center">
-                              <p className="text-[12.5px] font-medium text-ink">
-                                {t("extensions.emptyTitle")}
-                              </p>
-                              <p className="mt-1 text-[11.5px] text-ink-muted">
-                                {t("extensions.emptyHint")}
-                              </p>
-                            </div>
-                          ) : (
-                            <SettingsSection
-                              title={t("settings.installed", { count: extensions.length })}
-                              settingId="setting-installed"
-                            >
-                              <div className="space-y-2">
-                                {extensions.map((ext) => (
-                                  <ExtensionRow
-                                    key={ext.manifest.id}
-                                    ext={ext}
-                                    updateVersion={updates[ext.manifest.id]?.version}
-                                    updating={updatingId === ext.manifest.id}
-                                    onUpdate={() => void onUpdateExtension(ext)}
-                                    onRequestRemove={(target, trigger) => {
-                                      confirmReturnRef.current = { element: trigger, selector: null };
-                                      setPendingRemove(target);
-                                    }}
-                                  />
-                                ))}
-                              </div>
-                            </SettingsSection>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </motion.div>
+                    ) : (
+                      <TabsContent key={tab} value={tab} forceMount asChild>
+                        <motion.div {...panelMotion} className="min-w-0 p-4 outline-none sm:p-5">
+                          <SettingsPanelEffects
+                            contentRef={contentRef}
+                            pendingTargetId={pendingTargetId}
+                            onTargetHandled={() => setPendingTargetId(null)}
+                          />
+                          {tab === "profile" && <ProfileTab onClose={() => setOpen(false)} />}
+                          {tab === "appearance" && <AppearanceTab />}
+                          {tab === "notifications" && <NotificationsTab />}
+                          {tab === "features" && <FeaturesTab />}
+                          {tab === "accounts" && (
+                            <AccountsTab onGoToExtensions={() => setTab("extensions")} />
                           )}
-                        </SettingsPage>
-                      </TabsContent>
+                          {tab === "about" && <AboutTab />}
+                          {tab === "extensions" && (
+                            <SettingsPage title={t("settings.tabExtensions")}>
+                              <SettingsSection settingId="setting-add-extension">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    data-settings-import
+                                    aria-expanded={addOpen}
+                                    className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
+                                    onClick={(event) => {
+                                      importTriggerRef.current = event.currentTarget;
+                                      setAddOpen(true);
+                                    }}
+                                  >
+                                    <Plus className="size-4" aria-hidden />
+                                    {t("settings.addExtension")}
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={checkingUpdates || updatingId !== null}
+                                    className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
+                                    onClick={() => void refreshUpdates(true)}
+                                  >
+                                    <RefreshCw
+                                      className={cn("size-3.5", checkingUpdates && "animate-spin")}
+                                      aria-hidden
+                                    />
+                                    {checkingUpdates ? t("catalog.checkingUpdates") : t("catalog.checkUpdates")}
+                                  </Button>
+                                </div>
 
-                      {/* ------------------------------ Features ----------------------------- */}
-                      <TabsContent value="features" className="min-w-0 p-4 outline-none sm:p-5">
-                        <FeaturesTab />
-                      </TabsContent>
+                                {updateMessage && (
+                                  <p
+                                    role="status"
+                                    className={cn(
+                                      "mt-2 rounded-[10px] px-2.5 py-1.5 text-[11px] leading-relaxed",
+                                      updateMessage.kind === "error"
+                                        ? "bg-error-bg text-error"
+                                        : "bg-success-bg text-success",
+                                    )}
+                                  >
+                                    {updateMessage.text}
+                                  </p>
+                                )}
 
-                      {/* ------------------------------ Accounts ----------------------------- */}
-                      <TabsContent value="accounts" className="min-w-0 p-4 outline-none sm:p-5">
-                        <AccountsTab onGoToExtensions={() => setTab("extensions")} />
-                      </TabsContent>
+                                <AddExtensionDialog
+                                  open={addOpen}
+                                  onOpenChange={setAddOpen}
+                                  onSelectManifest={(ext) => {
+                                    setAddOpen(false);
+                                    confirmReturnRef.current = {
+                                      element: importTriggerRef.current,
+                                      selector: "[data-settings-import]",
+                                    };
+                                    setPending(ext);
+                                  }}
+                                  onInstalled={() => setAddOpen(false)}
+                                />
 
-                      {/* ------------------------------- About -------------------------------- */}
-                      <TabsContent value="about" className="min-w-0 p-4 outline-none sm:p-5">
-                        <AboutTab />
+                                {importError && (
+                                  <p
+                                    role="alert"
+                                    className="mt-2 rounded-[10px] bg-error-bg px-2.5 py-1.5 text-[11px] leading-snug text-error"
+                                  >
+                                    {importError}
+                                  </p>
+                                )}
+                              </SettingsSection>
+
+                              {extensions.length === 0 ? (
+                                <div className="rounded-[14px] border border-dashed border-line bg-inset/40 px-4 py-6 text-center">
+                                  <p className="text-[12.5px] font-medium text-ink">
+                                    {t("extensions.emptyTitle")}
+                                  </p>
+                                  <p className="mt-1 text-[11.5px] text-ink-muted">
+                                    {t("extensions.emptyHint")}
+                                  </p>
+                                </div>
+                              ) : (
+                                <SettingsSection
+                                  title={t("settings.installed", { count: extensions.length })}
+                                  settingId="setting-installed"
+                                >
+                                  <div className="space-y-2">
+                                    {extensions.map((ext) => (
+                                      <ExtensionRow
+                                        key={ext.manifest.id}
+                                        ext={ext}
+                                        updateVersion={updates[ext.manifest.id]?.version}
+                                        updating={updatingId === ext.manifest.id}
+                                        onUpdate={() => void onUpdateExtension(ext)}
+                                        onRequestRemove={(target, trigger) => {
+                                          confirmReturnRef.current = { element: trigger, selector: null };
+                                          setPendingRemove(target);
+                                        }}
+                                      />
+                                    ))}
+                                  </div>
+                                </SettingsSection>
+                              )}
+                            </SettingsPage>
+                          )}
+                        </motion.div>
                       </TabsContent>
-                    </>
-                  )}
+                    )}
+                  </AnimatePresence>
                 </div>
 
                 <input

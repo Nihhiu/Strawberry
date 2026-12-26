@@ -25,6 +25,7 @@ Ver `samples/echo-bridge/manifest.json`. Esquema validado em
 | `protocol` | — | Versão do protocolo (`bridge/1.1` nas extensões atuais) |
 | `sessionDirHint` | — | Onde a bridge guarda a sessão local (mostrado ao remover) |
 | `limits` | — | Limites de conteúdo da bridge em bytes (objeto; ex.: `{ "imageBytes": 10485760 }`). Ausente = a app assume 10 MiB. Ver "Media" |
+| `formatting` | — | Sintaxe de formatação que a plataforma usa (objeto por formato; ver "Formatação"). Ausente = sem ações de formatação e bolhas em texto simples |
 
 ## Endpoints da bridge
 
@@ -281,6 +282,40 @@ retoma o login normal (ex.: QR). `manifest.permissions` continua informativo
 endpoint local). Implementação de referência: `bridges/signal/setup.mjs`
 (versões e SHA-256 fixos; `win32-x64`, `darwin-x64`, `darwin-arm64`,
 `linux-x64`, `linux-arm64`).
+
+### Formatação (`formatting`) — opcional, declarativa
+
+Cada plataforma usa marcadores próprios (WhatsApp: `*negrito*`, `_itálico_`,
+`~riscado~`, ```` ```código``` ````; Signal: `**negrito**`, `*itálico*`,
+`~~riscado~~`, `` `código` `` e sem citação). O manifesto declara o subconjunto
+que a extensão suporta; a app usa **só** esses formatos nas ações de seleção do
+composer e no rendering das bolhas. Formatos omitidos não aparecem ao
+utilizador e os respetivos marcadores ficam como texto literal.
+
+```jsonc
+"formatting": {
+  "bold":          { "type": "wrap", "start": "*",  "end": "*"  },
+  "italic":        { "type": "wrap", "start": "_",  "end": "_"  },
+  "strikethrough": { "type": "wrap", "start": "~",  "end": "~"  },
+  "code":          { "type": "wrap", "start": "```", "end": "```" },
+  "quote":         { "type": "line", "prefix": "> " }
+}
+```
+
+- Chaves permitidas: `bold`, `italic`, `strikethrough`, `code` (regra
+  `{ "type": "wrap", "start", "end" }`; marcadores não vazios, sem espaços nem
+  caracteres de controlo, máx. 16 caracteres) e `quote` (regra
+  `{ "type": "line", "prefix": "> " }`; prefixo não vazio, máx. 16).
+- O texto no contrato da bridge continua a ser **uma string simples** em
+  `Message.text` e nos payloads de envio/edição: a bridge recebe o texto já com
+  a sintaxe declarada no envio/edição e devolve texto com essa sintaxe (a
+  bridge traduz de/para o formato nativo do provider, ex.: segmentos de estilo
+  do Signal). A app não conhece sintaxes nativas.
+- Sem `formatting` (ou objeto vazio) nada muda: comportamento de texto simples.
+- A app aplica os marcadores no rascunho do composer (seleção + botão direito
+  ou Shift+F10) e renderiza os formatos declarados nas bolhas (incluindo
+  citações por linha e código inline). Realce de pesquisa e links continuam a
+  funcionar dentro do texto formatado.
 
 ### Media (`media` capability) — imagens e anexos
 

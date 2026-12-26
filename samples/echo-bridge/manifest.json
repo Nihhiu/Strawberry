@@ -7,6 +7,13 @@
   "transport": "bridge",
   "endpoint": "http://127.0.0.1:8787",
   "localBridgeDir": "samples/echo-bridge",
+  "formatting": {
+    "bold": { "type": "wrap", "start": "**", "end": "**" },
+    "italic": { "type": "wrap", "start": "*", "end": "*" },
+    "strikethrough": { "type": "wrap", "start": "~~", "end": "~~" },
+    "code": { "type": "wrap", "start": "`", "end": "`" },
+    "quote": { "type": "line", "prefix": "> " }
+  },
   "capabilities": ["sendText", "media", "reply", "typing", "edit", "reactions", "delete", "readReceipts"],
   "auth": { "type": "none", "fields": [] },
   "permissions": ["network:127.0.0.1"]
