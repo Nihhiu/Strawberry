@@ -418,7 +418,7 @@ function LightboxBody({
         onPointerCancel={onPointerUp}
         onDoubleClick={onDoubleClick}
         className={cn(
-          "lightbox-stage relative h-[min(66vh,660px)] w-full touch-none select-none overflow-hidden rounded-[14px] border border-white/10",
+          "lightbox-stage relative h-[min(66vh,660px)] w-full touch-none select-none overflow-hidden border border-white/10",
           view.zoom > MIN_ZOOM + 0.001
             ? dragging
               ? "cursor-grabbing"
@@ -438,7 +438,7 @@ function LightboxBody({
                 setNatural({ width: el.naturalWidth, height: el.naturalHeight });
               }
             }}
-            className="max-w-none shrink-0 rounded-[8px] shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
+            className="max-w-none shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
             style={{
               width: baseWidth || undefined,
               height: baseHeight || undefined,

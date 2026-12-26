@@ -41,19 +41,62 @@ ok(validateManifest(base).manifest.formatting === undefined, "sem formatting o c
 ok(validateManifest({ ...base, formatting: {} }).manifest.formatting === undefined, "formatting vazio fica ausente");
 {
   const { manifest, errors } = validateManifest({ ...base, formatting: whatsapp });
-  ok(errors.length === 0, "formatting WhatsApp válido");
-  ok(manifest.formatting?.bold?.type === "wrap" && manifest.formatting.bold.start === "*", "bold preservado");
-  ok(manifest.formatting?.quote?.type === "line" && manifest.formatting.quote.prefix === "> ", "quote preservado");
-  ok(manifest.formatting?.italic !== undefined, "italic preservado");
+  ok(errors.length === 0, "formatting WhatsApp válido (forma antiga)");
+  ok(manifest.formatting?.rules?.bold?.type === "wrap" && manifest.formatting.rules.bold.start === "*", "bold preservado e normalizado para rules");
+  ok(manifest.formatting?.rules?.quote?.type === "line" && manifest.formatting.rules.quote.prefix === "> ", "quote preservado");
+  ok(manifest.formatting?.rules?.italic !== undefined, "italic preservado");
 }
 {
   const { manifest, errors } = validateManifest({ ...base, formatting: signal });
-  ok(errors.length === 0 && manifest.formatting?.bold?.start === "**", "formatting Signal válido");
-  ok(manifest.formatting?.quote === undefined, "formatos omitidos continuam ausentes");
+  ok(errors.length === 0 && manifest.formatting?.rules?.bold?.start === "**", "formatting Signal válido");
+  ok(manifest.formatting?.rules?.quote === undefined, "formatos omitidos continuam ausentes");
 }
 {
   const { manifest, errors } = validateManifest({ ...base, formatting: { bold: { type: "wrap", start: "<b>", end: "</b>" } } });
-  ok(errors.length === 0 && manifest.formatting?.bold?.start === "<b>" && manifest.formatting.bold.end === "</b>", "marcadores distintos são aceites");
+  ok(errors.length === 0 && manifest.formatting?.rules?.bold?.start === "<b>" && manifest.formatting.rules.bold.end === "</b>", "marcadores distintos são aceites");
+}
+{
+  const { manifest, errors } = validateManifest({
+    ...base,
+    formatting: {
+      rules: whatsapp,
+      escape: "\\",
+      combinations: [["bold", "italic"], ["code", "bold"]],
+    },
+  });
+  ok(errors.length === 0, "formatting na forma nova é válido");
+  ok(manifest.formatting?.escape === "\\", "escape preservado");
+  ok(JSON.stringify(manifest.formatting?.combinations) === JSON.stringify([["bold", "italic"], ["code", "bold"]]), "combinations válidas preservadas");
+}
+{
+  const { manifest, errors } = validateManifest({
+    ...base,
+    formatting: { rules: whatsapp, combinations: [] },
+  });
+  ok(errors.length === 0 && Array.isArray(manifest.formatting?.combinations) && manifest.formatting.combinations.length === 0, "combinations vazia (nenhuma combinação) é aceite");
+}
+for (const bad of [
+  { rules: whatsapp, escape: "" },
+  { rules: whatsapp, escape: "ab" },
+  { rules: whatsapp, escape: " " },
+  { rules: whatsapp, combinations: "bold" },
+  { rules: whatsapp, combinations: [["bold"]] },
+  { rules: whatsapp, combinations: [["bold", "nope"]] },
+  { rules: whatsapp, combinations: [["bold", "bold"]] },
+  { rules: whatsapp, combinations: [["bold", "italic", "italic"]] },
+  { rules: whatsapp, escape: "\\", extra: true },
+  { rules: "bold" },
+]) {
+  const { manifest, errors } = validateManifest({ ...base, formatting: bad });
+  ok(manifest === null && errors.length > 0, `formatting novo inválido rejeitado: ${JSON.stringify(bad)}`);
+}
+{
+  const { manifest, errors } = validateManifest({ ...base, formatting: { rules: { bold: whatsapp.bold, nope: {} } } });
+  ok(manifest === null && errors.some((e) => e.includes("formatting.rules.nope")), "formato desconhecido em rules é rejeitado");
+}
+{
+  const { manifest, errors } = validateManifest({ ...base, formatting: { rules: {}, escape: "\\" } });
+  ok(errors.length === 0 && manifest.formatting === undefined, "rules vazias omitem formatting");
 }
 
 for (const bad of [

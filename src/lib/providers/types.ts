@@ -51,7 +51,9 @@ export type Capability =
   | "videoCalls"
   | "schedule"
   /** Bridge v1.3 (opcional): pesquisa de mensagens no histórico do provider. */
-  | "search";
+  | "search"
+  /** Bridge v1.6 (aditivo): envio de notas de voz — distinto de `media`. */
+  | "voiceNotes";
 
 export const ALL_CAPABILITIES: Capability[] = [
   "sendText",
@@ -67,6 +69,7 @@ export const ALL_CAPABILITIES: Capability[] = [
   "videoCalls",
   "schedule",
   "search",
+  "voiceNotes",
 ];
 
 export interface Conversation {
@@ -114,6 +117,8 @@ export interface AttachmentRef {
   mimeType?: string;
   /** Duração em ms (áudio/nota de voz), quando a bridge a conhece. */
   durationMs?: number;
+  /** Picos normalizados (0..1) da forma de onda (nota de voz), quando conhecidos. */
+  waveform?: number[];
   sizeBytes?: number;
   width?: number;
   height?: number;
@@ -127,6 +132,21 @@ export interface AttachmentRef {
    * persistidas (ver partialize na store).
    */
   dataBase64?: string;
+}
+
+/** Versão local de uma mensagem editada (a versão atual é `Message.text`). */
+export interface MessageEditVersion {
+  text: string;
+  /** Timestamp epoch-ms em que esta versão foi gravada localmente. */
+  at: number;
+}
+
+/** Reação observada localmente, com autor e hora (quando disponíveis). */
+export interface MessageReactionEvent {
+  emoji: string;
+  by: string;
+  at: number;
+  removed?: boolean;
 }
 
 export interface Message {
@@ -156,6 +176,19 @@ export interface Message {
   replyTo?: { id?: string; author: string; text: string; authorIsYou?: boolean };
   reactions?: string[];
   attachments?: AttachmentRef[];
+  /** Metadados LOCAIS (nunca enviados ao provider, persistidos com a mensagem). */
+  /** Hora local em que a mensagem foi enviada/recebida pela primeira vez. */
+  sentAt?: number;
+  /** Versões anteriores + atual, por ordem cronológica, guardadas ao editar. */
+  editHistory?: MessageEditVersion[];
+  /** Hora local da última edição. */
+  editedAt?: number;
+  /** Hora local em que a leitura foi observada (recibo ou abertura da conversa). */
+  readAt?: number;
+  /** Nomes locais de quem leu a mensagem, quando observado. */
+  readBy?: string[];
+  /** Reações alternadas localmente com autor e hora. */
+  reactionEvents?: MessageReactionEvent[];
 }
 
 export interface SendInput {

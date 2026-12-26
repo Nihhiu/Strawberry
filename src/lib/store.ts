@@ -9,6 +9,7 @@ import {
   type Account,
 } from "./extensions/accounts";
 import type { InstalledExtension } from "./extensions/manifest";
+import { applyRefreshedExtensionManifests } from "./extensions/refresh";
 import { defaultName, useProfileStore } from "./profile";
 import { DEFAULT_EXTENSION_ENDPOINT, isProviderExtension } from "./extensions/manifest";
 import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
@@ -19,7 +20,8 @@ import type {
   Message,
   SendInput,
 } from "./providers/types";
-import { notifyNewMessage } from "./notifications";
+import { isWindowFocused, notifyNewMessage } from "./notifications";
+import { messageTimestamp } from "./messageGrouping";
 import {
   bumpReadCutoff,
   isAlreadyReadLocally,
@@ -228,6 +230,12 @@ interface AppState {
   dismissCatchUp: (conversationId: string) => void;
 
   installExtension: (ext: InstalledExtension) => void;
+  /**
+   * Relê os manifestos das extensões instaladas com bridge local a partir do
+   * disco. Campos novos do manifesto (ex.: `formatting`) passam a valer sem
+   * reinstalar o pacote. Só tem efeito no desktop (Tauri).
+   */
+  refreshInstalledExtensionManifests: () => Promise<void>;
   /** Desinstala a extensão e todas as contas/conversas dela. */
   removeExtension: (id: string) => void;
   /** Cria uma conta nova (desligada) para a extensão provider. */
@@ -310,6 +318,53 @@ function stripForPersistence(message: Message): Message {
   if (clean.clientId === undefined) return clean;
   const { clientId: _clientId, ...rest } = clean;
   return rest;
+}
+
+/** Campos LOCAIS que a bridge não conhece e devem sobreviver a syncs e
+ *  atualizações de estado: hora local de envio, histórico de edições,
+ *  leitura observada e eventos de reação. */
+function preserveLocalMessageFields(incoming: Message, previous?: Message): Message {
+  const local: Partial<Message> = {};
+  const sentAt = messageTimestamp(incoming) ?? previous?.sentAt;
+  if (sentAt !== undefined) local.sentAt = sentAt;
+  if (previous) {
+    if (previous.editHistory?.length) {
+      local.editHistory = previous.editHistory;
+      // Edições locais não são confirmadas por bridges antigas: mantém o
+      // marcador enquanto existir histórico guardado.
+      if (previous.edited && !incoming.edited) local.edited = true;
+    }
+    if (previous.editedAt !== undefined) local.editedAt = previous.editedAt;
+    if (previous.readAt !== undefined) local.readAt = previous.readAt;
+    if (previous.readBy?.length) local.readBy = previous.readBy;
+    if (previous.reactionEvents?.length) local.reactionEvents = previous.reactionEvents;
+  }
+  return Object.keys(local).length ? { ...incoming, ...local } : incoming;
+}
+
+function localReaderName(): string {
+  const profile = useProfileStore.getState();
+  return profile.name?.trim() || defaultName(profile.language);
+}
+
+/** Carimba a leitura LOCAL de mensagens específicas (sem enviar recibos). */
+function stampLocalRead(
+  messages: Record<string, Message[]>,
+  conversationId: string,
+  ids: Iterable<string>,
+  by: string,
+  at: number,
+): Record<string, Message[]> | undefined {
+  const list = messages[conversationId];
+  if (!list?.length) return undefined;
+  const idSet = new Set(ids);
+  let changed = false;
+  const next = list.map((m) => {
+    if (!idSet.has(m.id) || m.readAt !== undefined) return m;
+    changed = true;
+    return { ...m, readAt: at, readBy: [by] };
+  });
+  return changed ? { ...messages, [conversationId]: next } : undefined;
 }
 
 /** Anexos de agendados no localStorage: só metadados; os bytes vivem no IndexedDB. */
@@ -924,6 +979,7 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
 
 const accountConnectInFlight = new Map<string, Promise<void>>();
 let bootConnectPromise: Promise<void> | null = null;
+let refreshManifestsPromise: Promise<void> | null = null;
 
 /** A bridge pode ressincronizar sozinha? Conta ligada e (sem auth conhecida
  *  ou com sessão iniciada) — nunca durante a espera de QR/login. */
@@ -1173,11 +1229,18 @@ function applyUpdatedMessage(
       )
     : previous.attachments;
   const merged: Message = {
-    ...clean,
+    ...preserveLocalMessageFields(clean, previous),
     id: clean.id || previous.id,
     clientId: previous.clientId ?? clean.clientId,
     attachments,
   };
+  // Recibo de leitura recebido do provider: o destinatário leu a mensagem.
+  const becameRead = merged.status === "read" && previous.status !== "read";
+  if (becameRead) {
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    merged.readAt = Date.now();
+    merged.readBy = [conv?.title ?? merged.authorName];
+  }
   const key = messageMotionKey(previous);
   const next = list.map((m) => (m === previous ? merged : m));
   const wasDeleted = Boolean(previous.deleted || previous.text === "[mensagem apagada]");
@@ -1280,10 +1343,14 @@ function receiveMessage(
     ? withoutConversationKey(state.conversationArchiveOverrides, conversationId)
     : undefined;
   const isActive = state.selectedId === conversationId;
+  // Aberta mas minimizada/sem foco não foi vista: não fica lida já — conta
+  // como não-lida (e notifica; ver notifications.ts). Ao recuperar o foco,
+  // o sync da conversa selecionada volta a marcá-la como lida.
+  const seen = isActive && isWindowFocused();
   const alreadyRead = isIncomingVisible(message) && isAlreadyReadLocally(state, conversationId, message);
-  // Conversa aberta ao chegar: fica lida já (regista o id para o próximo
+  // Conversa aberta e à vista ao chegar: fica lida já (regista o id para o próximo
   // sync não a ressuscitar como não-lida).
-  const markRead = isIncomingVisible(message) && isActive && !alreadyRead;
+  const markRead = isIncomingVisible(message) && seen && !alreadyRead;
   const registerReadId =
     (markRead || alreadyRead) && !(state.readMessageIds?.[conversationId]?.includes(message.id) ?? false);
   const nextReadCutoffs = markRead
@@ -1291,9 +1358,20 @@ function receiveMessage(
     : state.readCutoffs;
   const conv = state.conversations.find((c) => c.id === conversationId);
   const burst = nextReceiveBurst(conversationId);
+  const sentAt = messageTimestamp(message);
+  const storedMessage: Message = {
+    ...message,
+    ...(sentAt !== undefined ? { sentAt } : {}),
+    ...(markRead || alreadyRead
+      ? {
+          readAt: markRead ? Date.now() : (state.readCutoffs?.[conversationId] ?? Date.now()),
+          readBy: [localReaderName()],
+        }
+      : {}),
+  };
   set({
     ...markLive(state, conversationId, messageMotionKey(message), "receive", { burst }),
-    messages: { ...state.messages, [conversationId]: [...list, message] },
+    messages: { ...state.messages, [conversationId]: [...list, storedMessage] },
     ...(conversationArchiveOverrides ? { conversationArchiveOverrides } : {}),
     ...(registerReadId
       ? {
@@ -1318,13 +1396,13 @@ function receiveMessage(
                 : message.text || (message.attachments?.length ? `📎 ${message.attachments[0].name}` : ""),
             lastAtLabel: message.atLabel.split("·").pop()?.trim() ?? "now",
             sortKey: Date.now(),
-            unread: message.deleted ? c.unread : isActive ? 0 : alreadyRead ? c.unread : c.unread + 1,
+            unread: message.deleted ? c.unread : seen ? 0 : alreadyRead ? c.unread : c.unread + 1,
           }
         : c,
     ),
   });
-  // Conversa aberta ao chegar: a leitura local já ficou registada acima —
-  // avisar o provider (v1.4) é fire-and-forget e nunca a condiciona.
+  // Conversa aberta e à vista ao chegar: a leitura local já ficou registada
+  // acima — avisar o provider (v1.4) é fire-and-forget e nunca a condiciona.
   if (markRead) sendReadReceipt(() => state, conversationId, [message.id]);
   // Notificação de mensagem nova (toast/sonner + som ou aviso do SO); as
   // regras de foco/conversa ativa/silêncio vivem em notifications.ts.
@@ -1461,8 +1539,10 @@ async function runSyncAccountConversations(
           .map(stripAttachmentBytes)
           .filter((m) => !isHiddenMessage(hidden, c.id, m.id))
           .map((m) => {
-            const clientId = m.clientId ?? previousById.get(m.id)?.clientId;
-            return clientId ? { ...m, clientId } : m;
+            const previous = previousById.get(m.id);
+            const preserved = preserveLocalMessageFields(m, previous);
+            const clientId = preserved.clientId ?? previous?.clientId;
+            return clientId ? { ...preserved, clientId } : preserved;
           });
         const candidate = mergeLocalOptimisticMessages(synced, current, hidden[c.id]);
         messages[c.id] = reconcileMessages(current, candidate);
@@ -1520,8 +1600,11 @@ async function runSyncAccountConversations(
       // Resposta nossa (aqui ou noutro cliente) = prova local de leitura das
       // mensagens anteriores; nunca é enviada ao servidor como recibo.
       const replyCutoff = maxMessageTs(list, (m) => m.side === "out");
-      const activeCutoff =
-        c.id === before.selectedId ? Math.max(Date.now(), maxMessageTs(list)) : 0;
+      // Selecionada mas minimizada/sem foco não foi vista: o sync não a pode
+      // dar como lida (fica não-lida e notificada); volta a sê-lo no próximo
+      // sync depois de recuperar o foco (DesktopApp ressincroniza ao focar).
+      const seenSelected = c.id === before.selectedId && isWindowFocused();
+      const activeCutoff = seenSelected ? Math.max(Date.now(), maxMessageTs(list)) : 0;
       const prevCutoff = nextReadCutoffs[c.id] ?? 0;
       const cutoff = Math.max(prevCutoff, replyCutoff, activeCutoff);
       if (cutoff !== prevCutoff) nextReadCutoffs[c.id] = cutoff;
@@ -1537,7 +1620,7 @@ async function runSyncAccountConversations(
           (mid, idx) => idx < incoming.length - tail || isCoveredByReadCutoff(cutoff, byId.get(mid)),
         );
       }
-      if (c.id === before.selectedId) {
+      if (seenSelected) {
         // v1.4: só o diff contra os lidos ANTES deste sync e não cobertos pelo
         // cutoff local (nunca a semente de primeira-vista nem leituras antigas)
         // vai como confirmação ao servidor.
@@ -1560,11 +1643,10 @@ async function runSyncAccountConversations(
           ? previousReadIds
           : readIds;
       const readSet = new Set(readIds);
-      const computedUnread =
-        c.id === before.selectedId
-          ? 0
-          : incoming.filter((mid) => !readSet.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)))
-              .length;
+      const computedUnread = seenSelected
+        ? 0
+        : incoming.filter((mid) => !readSet.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)))
+            .length;
       // Marcação explícita de não-lida sobrevive a syncs em que o diff de ids
       // lidos dá 0 (ex.: conversa sem mensagens carregadas ou já lidas).
       const unread = computedUnread === 0 && unreadIds.includes(c.id) ? 1 : computedUnread;
@@ -1604,6 +1686,15 @@ async function runSyncAccountConversations(
         messageKeys.some((key) => s.messages[key] !== messages[key])
       ) {
         nextMessages = messages;
+      }
+      // Ids recém-lidos na conversa aberta: carimba a leitura local observada.
+      if (readReceiptDispatches.length) {
+        const at = Date.now();
+        const by = localReaderName();
+        for (const [cid, ids] of readReceiptDispatches) {
+          const stamped = stampLocalRead(nextMessages, cid, ids, by, at);
+          if (stamped) nextMessages = stamped;
+        }
       }
 
       const nextRead = sameRecordOfArrays(s.readMessageIds, nextReadMessageIds)
@@ -1863,6 +1954,7 @@ export const useAppStore = create<AppState>()((set, get) => {
               id,
               Math.max(Date.now(), maxMessageTs(s.messages[id])),
             ),
+            ...(stampLocalRead(s.messages, id, freshReadIds, localReaderName(), Date.now()) ?? {}),
           }));
           sendReadReceipt(get, id, freshReadIds);
         },
@@ -2182,6 +2274,13 @@ export const useAppStore = create<AppState>()((set, get) => {
             }
           }
           const key = messageMotionKey(before);
+          const editedAt = Date.now();
+          const editHistory = [
+            ...(before.editHistory?.length
+              ? before.editHistory
+              : [{ text: before.text, at: before.sentAt ?? before.editedAt ?? editedAt }]),
+            { text, at: editedAt },
+          ];
           set((s) => ({
             ...markLive(s, conversationId, key, "edit-commit", {
               previousText: before.text,
@@ -2190,7 +2289,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             messages: {
               ...s.messages,
               [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
-                m.id === messageId ? { ...m, text, edited: true } : m,
+                m.id === messageId ? { ...m, text, edited: true, editedAt, editHistory } : m,
               ),
             },
           }));
@@ -2221,6 +2320,8 @@ export const useAppStore = create<AppState>()((set, get) => {
                         ...m,
                         text: before.text,
                         edited: before.edited,
+                        editedAt: before.editedAt,
+                        editHistory: before.editHistory,
                         clientId: m.clientId ?? before.clientId,
                       }
                     : m,
@@ -2241,12 +2342,23 @@ export const useAppStore = create<AppState>()((set, get) => {
         reactToMessage: (conversationId, messageId, reaction) => {
           const before = get().messages[conversationId]?.find((m) => m.id === messageId);
           if (!before) return;
+          const removed = before.reactions?.includes(reaction) ?? false;
+          const reactionEvents = [
+            ...(before.reactionEvents ?? []),
+            { emoji: reaction, by: localReaderName(), at: Date.now(), removed },
+          ].slice(-100);
           set((s) => ({
             messages: {
               ...s.messages,
               [conversationId]: (s.messages[conversationId] ?? []).map((m) =>
                 m.id === messageId
-                  ? { ...m, reactions: m.reactions?.includes(reaction) ? m.reactions.filter((r) => r !== reaction) : [...(m.reactions ?? []), reaction] }
+                  ? {
+                      ...m,
+                      reactions: removed
+                        ? m.reactions?.filter((r) => r !== reaction)
+                        : [...(m.reactions ?? []), reaction],
+                      reactionEvents,
+                    }
                   : m,
               ),
             },
@@ -2972,6 +3084,46 @@ export const useAppStore = create<AppState>()((set, get) => {
             ),
           ).then(() => undefined);
           return bootConnectPromise;
+        },
+
+        refreshInstalledExtensionManifests: () => {
+          if (refreshManifestsPromise) return refreshManifestsPromise;
+          const candidates = get().extensions;
+          if (!isTauriRuntime() || candidates.length === 0) {
+            return Promise.resolve();
+          }
+          refreshManifestsPromise = (async () => {
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              const diskById: Record<string, unknown> = {};
+              await Promise.all(
+                candidates.map(async (ext) => {
+                  try {
+                    const raw = await invoke<string | null>("read_extension_manifest", {
+                      id: ext.manifest.id,
+                    });
+                    if (typeof raw !== "string") return;
+                    try {
+                      diskById[ext.manifest.id] = JSON.parse(raw) as unknown;
+                    } catch {
+                      // JSON inválido: mantém o snapshot instalado.
+                    }
+                  } catch {
+                    // Sem manifesto em disco acessível: mantém o snapshot instalado.
+                  }
+                }),
+              );
+              set((s) => {
+                const result = applyRefreshedExtensionManifests(s.extensions, diskById);
+                return result.changed ? { extensions: result.extensions } : s;
+              });
+            } catch {
+              // Tauri indisponível ou leitura falhou: mantém os manifestos atuais.
+            } finally {
+              refreshManifestsPromise = null;
+            }
+          })();
+          return refreshManifestsPromise;
         },
 
         refreshAccountAuth: async (accountId) => {

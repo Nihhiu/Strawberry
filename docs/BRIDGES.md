@@ -42,6 +42,22 @@ handler: 501 honesto do harness e capability `readReceipts` **não**
 declarada. A app só chama com a definição ligada (por omissão) e só com ids
 recém-lidos — sem reenvio retroativo.
 
+**Typing remoto (indicador de entrada):** WhatsApp e Signal declaram a
+capability `typing` e emitem o evento `{ "type": "typing", conversationId,
+typing }` quando **o outro lado** está a escrever. No Signal, o signal-cli
+entrega `typingMessage` (START/STOP_TYPING) no mesmo stream `receive` das
+mensagens — sem subscrição extra — e a bridge normaliza com `typingOf`
+(`normalize.mjs`; os aliases número↔UUID canonicalizam o remetente para a
+conversa aberta). No WhatsApp, o Baileys entrega `presence.update`
+(`composing`/`paused`/`available`), normalizado por `presenceTypingOf`
+(`normalize.mjs`; `recording` também conta como a escrever) — mas o
+WhatsApp **só envia presença de conversas subscritas**: a bridge tem de
+chamar `presenceSubscribe(jid)` por cada conversa conhecida (e renovar a
+cada reconexão); sem subscrição nenhum `composing` chega e o indicador
+nunca aparece. Parar de escrever chega muitas vezes como `available` (não
+`paused`) e tem de sair como `typing: false`, senão a bolha fica presa. Em
+grupos o evento é por conversa — não identifica quem escreve.
+
 **Envio de media (M1b) + stdio (M2):** Telegram envia media por multipart
 (`sendPhoto`/`sendAudio`/`sendVoice`/`sendVideo`/`sendDocument`) e o Matrix
 faz upload `mxc://` + eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
@@ -56,6 +72,23 @@ No desktop, as bridges do harness correm em **modo stdio** (NDJSON sobre
 stdin/stdout, zero portas; `STRAWBERRY_TRANSPORT=stdio`, supervisor Rust em
 `src-tauri/src/lib.rs`); browser/dev mantém HTTP pelo hub e a bridge echo
 continua HTTP.
+
+**Notas de voz (Bridge v1.6):** WhatsApp e Signal **declaram `voiceNotes`**
+(manifestos v0.2.0) e aceitam anexos `kind: "voice"` no envio. **WhatsApp:**
+`audio/ogg;codecs=opus` (incl. webm/opus transcodificado) sai como nota PTT
+nativa (`ptt: true`, com `seconds` da duração); webm/opus do `MediaRecorder`
+Chromium é transcodificado bridge-side com **ffmpeg, se existir no PATH do
+runtime** (deteção com timeout, nunca falha o envio) — sem ffmpeg ou se a
+transcodificação falhar, degrada para mensagem de áudio normal reproduzível
+(`ptt: false`), nunca um PTT fingido. **Signal:** o anexo sai tal como gravado
+pelo signal-cli (sem transcodificação nesta fase); a reprodução de webm em
+alguns clientes Signal está por verificar — ogg/opus é o formato seguro.
+**Instagram** (só `sendText` de verdade, resto 501) e **Messenger** (spike
+honesto: upstream **NOT_VALIDATED**, `/capabilities` vazio) não suportam voz
+de todo. Sem a capability declarada, o botão de microfone **não aparece** na
+UI (gating honesto) e nenhuma nota é fingida. O simulador declara `voiceNotes`
+via `ALL_CAPABILITIES`. Nota: envio real depende de contas live — verificado
+offline/testes, não ponta-a-ponta com contas reais.
 
 **Token em bridges remotas (M3a):** com `STRAWBERRY_BRIDGE_TOKEN` definido
 no processo da bridge, o harness HTTP exige `Authorization: Bearer <token>`

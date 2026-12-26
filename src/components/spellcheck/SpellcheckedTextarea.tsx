@@ -11,10 +11,19 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  type SyntheticEvent,
   type TextareaHTMLAttributes,
   type UIEvent,
 } from "react";
 import { Popover } from "radix-ui";
+import {
+  findFormattingSpans,
+  getTextFormattingEscape,
+  getTextFormattingRules,
+  hasTextFormatting,
+  type TextFormat,
+  type TextFormatting,
+} from "../../lib/formatting";
 import { BookOpen, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
@@ -50,6 +59,22 @@ export interface SpellcheckedTextareaProps
     x: number;
     y: number;
   }) => boolean;
+  /**
+   * Chamado quando a seleção do textarea muda (`select`) ou um arrasto do
+   * rato termina sobre o campo/espelho (`mouseup`, com `x`/`y` do rato).
+   * Devolver `true` fecha o popover de ortografia (a seleção foi tratada,
+   * ex.: abriu a toolbar de formatação).
+   */
+  onSelectionSettled?: (selection: {
+    start: number;
+    end: number;
+    x?: number;
+    y?: number;
+  }) => boolean;
+  /** Sintaxe declarada pela extensão; quando presente mostra preview rico. */
+  formatting?: TextFormatting;
+  /** Avisa o composer quando o popover de sugestões ortográficas abre/fecha. */
+  onSpellOpenChange?: (open: boolean) => void;
 }
 
 interface OpenPopover {
@@ -81,8 +106,13 @@ export function SpellcheckedTextarea({
   onFocus,
   onScroll,
   onSelectionContextMenu,
+  onSelectionSettled,
+  onSpellOpenChange,
+  onSelect,
   onContextMenu,
   className,
+  formatting,
+  placeholder,
   spellCheck = false,
   ...rest
 }: SpellcheckedTextareaProps) {
@@ -119,6 +149,8 @@ export function SpellcheckedTextarea({
   issuesRef.current = issues;
   const selectionContextMenuRef = useRef(onSelectionContextMenu);
   selectionContextMenuRef.current = onSelectionContextMenu;
+  const selectionSettledRef = useRef(onSelectionSettled);
+  selectionSettledRef.current = onSelectionSettled;
 
   // ---------------------------------------------------------------- refs ----
   const setTextareaRef = useCallback(
@@ -134,6 +166,10 @@ export function SpellcheckedTextarea({
 
   // -------------------------------------------------------------- popover ----
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    onSpellOpenChange?.(open);
+  }, [open, onSpellOpenChange]);
   const [popover, setPopover] = useState<OpenPopover | null>(null);
   const [activeIndex, setActiveIndexState] = useState(0);
   const activeIndexRef = useRef(0);
@@ -434,6 +470,34 @@ export function SpellcheckedTextarea({
     [closePopover],
   );
 
+  const notifySelectionSettled = useCallback(
+    (point?: { x: number; y: number }) => {
+      const handler = selectionSettledRef.current;
+      const sourceEl = innerRef.current;
+      if (!handler || !sourceEl) return;
+      const start = sourceEl.selectionStart ?? 0;
+      const end = sourceEl.selectionEnd ?? 0;
+      const handled = handler({ start, end, x: point?.x, y: point?.y });
+      if (handled) closePopover();
+    },
+    [closePopover],
+  );
+
+  const handleTextareaSelect = useCallback(
+    (event: SyntheticEvent<HTMLTextAreaElement>) => {
+      onSelect?.(event);
+      notifySelectionSettled();
+    },
+    [notifySelectionSettled, onSelect],
+  );
+
+  const handleSelectionMouseUp = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      notifySelectionSettled({ x: event.clientX, y: event.clientY });
+    },
+    [notifySelectionSettled],
+  );
+
   const handleWordContextMenu = useCallback(
     (event: MouseEvent<HTMLSpanElement>, token: Token) => {
       if (trySelectionContextMenu(event)) return;
@@ -618,8 +682,157 @@ export function SpellcheckedTextarea({
   );
 
   // ---------------------------------------------------------------- mirror ---
+  const richPreview = hasTextFormatting(formatting);
   const mirrorContent: ReactNode[] = [];
-  if (enabled && issues.length > 0) {
+  if (richPreview && value) {
+    const spans = findFormattingSpans(value, formatting);
+    const markerChars = new Array<boolean>(value.length).fill(false);
+    const escapeChars = new Array<boolean>(value.length).fill(false);
+    const charFormats = new Array<TextFormat[] | undefined>(value.length);
+    const boundaries = new Set<number>([0, value.length]);
+    const escapeChar = getTextFormattingEscape(formatting);
+    if (escapeChar) {
+      const escapable = new Set<string>();
+      const rules = getTextFormattingRules(formatting);
+      for (const rule of Object.values(rules)) {
+        if (!rule) continue;
+        if (rule.type === "wrap") {
+          if (rule.start[0]) escapable.add(rule.start[0]);
+          if (rule.end[0]) escapable.add(rule.end[0]);
+        } else {
+          const first = rule.prefix.trimStart()[0];
+          if (first) escapable.add(first);
+        }
+      }
+      for (let i = 0; i + 1 < value.length; i++) {
+        if (value[i] === escapeChar && escapable.has(value[i + 1]!)) {
+          escapeChars[i] = true;
+          boundaries.add(i);
+          boundaries.add(i + 1);
+          if (i + 2 <= value.length) boundaries.add(i + 2);
+          i++;
+        }
+      }
+    }
+    for (const span of spans) {
+      for (const range of span.markerRanges) {
+        const from = Math.max(0, range.start);
+        const to = Math.min(value.length, range.end);
+        for (let i = from; i < to; i++) markerChars[i] = true;
+        boundaries.add(from);
+        boundaries.add(to);
+      }
+      const from = Math.max(0, span.contentStart);
+      const to = Math.min(value.length, span.contentEnd);
+      for (let i = from; i < to; i++) {
+        const list = charFormats[i] ?? (charFormats[i] = []);
+        for (const format of span.formats) {
+          if (!list.includes(format)) list.push(format);
+        }
+      }
+      boundaries.add(from);
+      boundaries.add(to);
+    }
+    if (enabled) {
+      for (const token of issues) {
+        if (token.start >= 0 && token.start <= value.length) boundaries.add(token.start);
+        if (token.end >= 0 && token.end <= value.length) boundaries.add(token.end);
+      }
+    }
+    const points = [...boundaries].sort((a, b) => a - b);
+
+    let activeToken: Token | null = null;
+    let activeNodes: ReactNode[] = [];
+    const flushWord = () => {
+      if (!activeToken) return;
+      const token = activeToken;
+      const isActive =
+        open &&
+        popover !== null &&
+        popover.token.start === token.start &&
+        popover.token.end === token.end;
+      mirrorContent.push(
+        <span
+          key={`word-${token.start}-${token.end}`}
+          data-spell-word=""
+          data-spell-start={token.start}
+          data-spell-end={token.end}
+          data-active={isActive ? "true" : undefined}
+          className="spell-word"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => handleWordClick(event, token)}
+          onContextMenu={(event) => handleWordContextMenu(event, token)}
+          onPointerEnter={(event) => handleWordPointerEnter(event, token)}
+          onPointerLeave={handleWordPointerLeave}
+        >
+          {activeNodes}
+        </span>,
+      );
+      activeToken = null;
+      activeNodes = [];
+    };
+
+    for (let p = 0; p + 1 < points.length; p++) {
+      const from = points[p]!;
+      const to = points[p + 1]!;
+      if (to <= from) continue;
+      const token = enabled
+        ? (issues.find((item) => item.start <= from && item.end >= to) ?? null)
+        : null;
+      if (token !== activeToken) flushWord();
+      activeToken = token;
+      const slice = value.slice(from, to);
+      let node: ReactNode;
+      const formats = charFormats[from];
+      if (escapeChars[from]) {
+        node = (
+          <span key={`e-${from}-${to}`} className="rich-escape">
+            {slice}
+          </span>
+        );
+      } else if (markerChars[from]) {
+        node = (
+          <span key={`m-${from}-${to}`} className="rich-marker">
+            {slice}
+          </span>
+        );
+      } else if (formats && formats.length > 0) {
+        const classes = [
+          formats.includes("quote") && "rich-quote",
+          formats.includes("code") && "rich-code",
+          formats.includes("strikethrough") && "rich-strike",
+          formats.includes("italic") && "rich-italic",
+          formats.includes("bold") && "rich-bold",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        node = (
+          <span
+            key={`r-${from}-${to}`}
+            className={classes}
+            data-rich-from={from}
+            data-rich-to={to}
+            data-rich-formats={formats.join(" ")}
+          >
+            {slice}
+          </span>
+        );
+      } else {
+        node = <Fragment key={`p-${from}-${to}`}>{slice}</Fragment>;
+      }
+      if (activeToken) activeNodes.push(node);
+      else mirrorContent.push(node);
+    }
+    flushWord();
+  } else if (richPreview) {
+    if (placeholder) {
+      mirrorContent.push(
+        <span key="placeholder" className="text-ink-muted">
+          {placeholder}
+        </span>,
+      );
+    }
+  } else if (enabled && issues.length > 0) {
     let cursor = 0;
     for (const token of issues) {
       if (token.start < cursor) continue;
@@ -671,25 +884,31 @@ export function SpellcheckedTextarea({
       : undefined;
 
   return (
-    <div className="relative">
+    <div className="relative" onMouseUp={handleSelectionMouseUp}>
       <textarea
         spellCheck={spellCheck}
         {...rest}
+        placeholder={placeholder}
         ref={setTextareaRef}
         value={value}
         onChange={handleTextareaChange}
+        onSelect={handleTextareaSelect}
         onKeyDown={handleTextareaKeyDown}
         onContextMenu={handleTextareaContextMenu}
         onFocus={handleTextareaFocus}
         onBlur={handleTextareaBlur}
         onScroll={handleTextareaScroll}
-        className={cn(className, "relative")}
+        className={cn(className, "relative", richPreview && "rich-textarea")}
       />
 
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-[1] select-none overflow-hidden"
-        style={{ color: "transparent", caretColor: "transparent", WebkitTextFillColor: "transparent" }}
+        style={
+          richPreview
+            ? { caretColor: "transparent" }
+            : { color: "transparent", caretColor: "transparent", WebkitTextFillColor: "transparent" }
+        }
       >
         <div
           ref={mirrorInnerRef}
@@ -700,14 +919,22 @@ export function SpellcheckedTextarea({
             // would hide it). Borders stay (transparent) to keep the same box
             // metrics as a bordered textarea.
             "whitespace-pre-wrap break-words select-none border-transparent bg-transparent shadow-none",
+            richPreview && "rich-mirror",
           )}
-          style={{
-            width: mirrorWidth > 0 ? `${mirrorWidth}px` : undefined,
-            transform: `translateY(${-scrollTop}px)`,
-            color: "transparent",
-            caretColor: "transparent",
-            WebkitTextFillColor: "transparent",
-          }}
+          style={
+            richPreview
+              ? {
+                  width: mirrorWidth > 0 ? `${mirrorWidth}px` : undefined,
+                  transform: `translateY(${-scrollTop}px)`,
+                }
+              : {
+                  width: mirrorWidth > 0 ? `${mirrorWidth}px` : undefined,
+                  transform: `translateY(${-scrollTop}px)`,
+                  color: "transparent",
+                  caretColor: "transparent",
+                  WebkitTextFillColor: "transparent",
+                }
+          }
         >
           {mirrorContent}
         </div>

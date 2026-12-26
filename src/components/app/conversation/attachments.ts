@@ -28,6 +28,8 @@ export interface PendingAttachment {
   kind?: "image" | "audio" | "voice" | "file";
   mimeType?: string;
   durationMs?: number;
+  /** Picos normalizados (0..1) da nota de voz já gravada (só `kind: "voice"`). */
+  waveform?: number[];
   sizeBytes?: number;
   width?: number;
   height?: number;
@@ -202,6 +204,38 @@ export async function pendingFromFile(
   }
 }
 
+export interface PendingFromVoiceInput {
+  blob: Blob;
+  mimeType: string;
+  durationMs: number;
+  waveform: number[];
+}
+
+/**
+ * Anexo pendente a partir de uma nota de voz já gravada (ver
+ * `useVoiceRecorder`). O `previewUrl` (blob:) é propriedade do chamador:
+ * revogá-lo na remoção/limpeza dos pendentes, como em `pendingFromFile` —
+ * não criar URLs duplicadas nem revogar duas vezes.
+ */
+export function pendingFromVoice(recording: PendingFromVoiceInput): PendingAttachment {
+  const { blob, mimeType, durationMs, waveform } = recording;
+  const baseMimeType = mimeType.split(";")[0]?.trim().toLowerCase() || "audio";
+  const extension =
+    baseMimeType.split("/").pop()?.replace(/[^a-z0-9]/g, "") || "audio";
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: `voice-note.${extension}`,
+    meta: formatFileMeta(baseMimeType, blob.size),
+    kind: "voice",
+    mimeType: mimeType || undefined,
+    durationMs,
+    ...(waveform ? { waveform: [...waveform] } : {}),
+    sizeBytes: blob.size,
+    previewUrl: URL.createObjectURL(blob),
+    effectiveBlob: blob,
+  };
+}
+
 /**
  * Mapeamento explícito para o contrato de envio (`AttachmentRef`). Só campos
  * de wire: estados de compressão, File/Blob originais e snapshots ficam locais.
@@ -220,6 +254,7 @@ export async function toAttachmentRef(pending: PendingAttachment): Promise<Attac
     ...(pending.kind ? { kind: pending.kind } : {}),
     ...(pending.mimeType ? { mimeType: pending.mimeType } : {}),
     ...(pending.durationMs !== undefined ? { durationMs: pending.durationMs } : {}),
+    ...(pending.waveform !== undefined ? { waveform: pending.waveform } : {}),
     ...(pending.sizeBytes !== undefined ? { sizeBytes: pending.sizeBytes } : {}),
     ...(pending.width !== undefined ? { width: pending.width } : {}),
     ...(pending.height !== undefined ? { height: pending.height } : {}),
@@ -242,6 +277,7 @@ export function pendingFromAttachmentRef(ref: AttachmentRef): PendingAttachment 
     ...(ref.kind ? { kind: ref.kind } : {}),
     ...(ref.mimeType ? { mimeType: ref.mimeType } : {}),
     ...(ref.durationMs !== undefined ? { durationMs: ref.durationMs } : {}),
+    ...(ref.waveform !== undefined ? { waveform: [...ref.waveform] } : {}),
     ...(ref.sizeBytes !== undefined ? { sizeBytes: ref.sizeBytes } : {}),
     ...(ref.width !== undefined ? { width: ref.width } : {}),
     ...(ref.height !== undefined ? { height: ref.height } : {}),

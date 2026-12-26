@@ -12,6 +12,7 @@ import type { LightboxImage } from "../chat/BubbleImage";
 import { MessageRow } from "../chat/MessageRow";
 import { TypingBubble } from "../chat/TypingBubble";
 import { ContactDrawer } from "./ContactDrawer";
+import { MessageInspectorDrawer, type MessageInspectorMode } from "./MessageInspectorDrawer";
 import { ConversationComposer, type ConversationComposerHandle } from "./ConversationComposer";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPinsDock, useConversationPins } from "./ConversationPins";
@@ -100,6 +101,10 @@ export function ConversationPane({
   const [replyToId, setReplyToId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [contactOpen, setContactOpen] = useState(false);
+  const [inspector, setInspector] = useState<{
+    mode: MessageInspectorMode;
+    messageId: string;
+  } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const dragCounterRef = useRef(0);
@@ -114,6 +119,7 @@ export function ConversationPane({
     if (!contactInfoRequest || contactInfoRequest.conversationId !== conversationId) return;
     if (lastContactInfoSeqRef.current === contactInfoRequest.seq) return;
     lastContactInfoSeqRef.current = contactInfoRequest.seq;
+    setInspector(null);
     setContactOpen(true);
     clearContactInfoRequest();
   }, [contactInfoRequest, conversationId, clearContactInfoRequest]);
@@ -245,6 +251,7 @@ export function ConversationPane({
     reduceMotion: Boolean(reduceMotion),
     onBeforeOpen: () => {
       setContactOpen(false);
+      setInspector(null);
       pinsRef.current?.closePins(false);
     },
   });
@@ -255,15 +262,19 @@ export function ConversationPane({
     reduceMotion: Boolean(reduceMotion),
     onBeforeOpen: () => {
       setContactOpen(false);
+      setInspector(null);
       search.closeSearch(false);
     },
   });
   pinsRef.current = { closePins: pins.closePins };
   const pinsApiRef = useRef(pins);
   pinsApiRef.current = pins;
+  const searchApiRef = useRef(search);
+  searchApiRef.current = search;
 
   const replyTarget = replyToId ? (messageById.get(replyToId) ?? null) : null;
   const editingTarget = editingId ? (messageById.get(editingId) ?? null) : null;
+  const inspectorMessage = inspector ? (messageById.get(inspector.messageId) ?? null) : null;
   const recentRowStart = Math.max(0, messages.length - RECENT_ROW_WINDOW);
 
   // Callbacks estáveis para as rows memoizadas: o mapa de props só muda nas
@@ -321,6 +332,27 @@ export function ConversationPane({
   }, []);
   const handleOpenImage = useCallback((image: LightboxImage) => {
     setLightbox(image);
+  }, []);
+  const closeInspector = useCallback(() => setInspector(null), []);
+  const openInspector = useCallback(
+    (m: Message, mode: MessageInspectorMode) => {
+      setContactOpen(false);
+      searchApiRef.current.closeSearch(false);
+      pinsApiRef.current.closePins(false);
+      setInspector({ mode, messageId: m.id });
+    },
+    [],
+  );
+  const handleOpenDetails = useCallback(
+    (m: Message) => openInspector(m, "details"),
+    [openInspector],
+  );
+  const handleOpenEditHistory = useCallback(
+    (m: Message) => openInspector(m, "history"),
+    [openInspector],
+  );
+  const handleSwitchInspectorMode = useCallback((mode: MessageInspectorMode) => {
+    setInspector((prev) => (prev ? { ...prev, mode } : prev));
   }, []);
 
   // Salto para o fundo: o "no fundo" (e a limpeza dos pendentes) confirma-se
@@ -445,6 +477,7 @@ export function ConversationPane({
           if (!contactOpen) {
             search.closeSearch(false);
             pins.closePins(false);
+            setInspector(null);
           }
           setContactOpen((v) => !v);
         }}
@@ -595,6 +628,8 @@ export function ConversationPane({
                       onRetrySend={handleRetrySend}
                       onRetryEdit={handleRetryEdit}
                       onOpenImage={handleOpenImage}
+                      onOpenDetails={handleOpenDetails}
+                      onOpenEditHistory={handleOpenEditHistory}
                     />
                   );
                 })}
@@ -677,6 +712,16 @@ export function ConversationPane({
         messages={messages}
         open={contactOpen}
         onClose={() => setContactOpen(false)}
+      />
+
+      <MessageInspectorDrawer
+        message={inspectorMessage}
+        mode={inspector?.mode ?? null}
+        selfLabel={selfLabel}
+        conversationTitle={conversation.title}
+        reduceMotion={Boolean(reduceMotion)}
+        onClose={closeInspector}
+        onSwitchMode={handleSwitchInspectorMode}
       />
 
       <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />

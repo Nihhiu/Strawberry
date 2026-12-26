@@ -5,6 +5,7 @@ import {
   AlertCircle,
   AtSign,
   Bell,
+  Check,
   Info,
   LoaderCircle,
   Plus,
@@ -67,6 +68,7 @@ import {
   SpellcheckUiLanguageSetting,
   requestPerformanceAdvancedOpen,
 } from "../preferences/PerformanceSettings";
+import { useFormattingSettings } from "../../lib/formattingSettings";
 import { SettingsPage, SettingsRow, SettingsSection } from "../preferences/SettingsLayout";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
@@ -408,6 +410,25 @@ function NotificationsTab() {
 }
 
 /** Funcionalidades: escrita, envio, confirmações de leitura, imagens e aplicação. */
+function FormattingCheckSettings() {
+  const { t } = useI18n();
+  const checked = useFormattingSettings((state) => state.formattingCheck);
+  const setChecked = useFormattingSettings((state) => state.setFormattingCheck);
+  return (
+    <SettingsRow
+      title={t("settings.formattingCheck")}
+      description={t("settings.formattingCheckDesc")}
+      trailing={
+        <Switch
+          checked={checked}
+          onCheckedChange={setChecked}
+          aria-label={t("settings.formattingCheck")}
+        />
+      }
+    />
+  );
+}
+
 function FeaturesTab() {
   const { t, language } = useI18n();
   const { enabled, activeIds } = useSpellcheckSettings();
@@ -480,6 +501,7 @@ function FeaturesTab() {
   return (
     <SettingsPage title={t("settings.tabFeatures")} settingId="setting-features">
       <SettingsSection title={t("settings.spellSection")} settingId="setting-spellcheck">
+        <FormattingCheckSettings />
         <SettingsRow
           title={t("settings.spellMaster")}
           description={t("settings.spellMasterDesc")}
@@ -746,6 +768,8 @@ export function SettingsDialog() {
   const [updates, setUpdates] = useState<Record<string, { version: string; entry: CatalogEntry }>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatesChecked, setUpdatesChecked] = useState(false);
+  const checkingUpdatesRef = useRef(false);
   const [updateMessage, setUpdateMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const isMobile = useMediaQuery("(max-width: 767px)");
   const reduceMotion = useReducedMotion() ?? false;
@@ -1063,6 +1087,10 @@ export function SettingsDialog() {
   }, [extensions, language, t]);
 
   async function refreshUpdates(manual: boolean) {
+    // Uma verificação de cada vez: abrir o painel e mudar de separador em
+    // sequência não dispara pedidos sobrepostos que se atropelam.
+    if (checkingUpdatesRef.current) return;
+    checkingUpdatesRef.current = true;
     setCheckingUpdates(true);
     if (manual) setUpdateMessage(null);
     try {
@@ -1074,28 +1102,27 @@ export function SettingsDialog() {
         if (entry.manifest) next[id] = { version: entry.manifest.version, entry };
       }
       setUpdates(next);
-      if (manual) {
-        setUpdateMessage(
-          Object.keys(next).length === 0
-            ? { kind: "ok", text: t("catalog.upToDate") }
-            : { kind: "ok", text: t("catalog.updatesAvailable", { count: Object.keys(next).length }) },
-        );
-      }
+      // O estado da verificação vive no próprio botão "Updates" (check quando
+      // está tudo atualizado, contador quando há updates) — sem banner verde.
+      setUpdatesChecked(true);
     } catch {
+      setUpdatesChecked(false);
       if (manual) setUpdateMessage({ kind: "error", text: t("catalog.errFetch") });
-      setUpdates({});
+      // Falha transitória não apaga updates já conhecidos.
     } finally {
+      checkingUpdatesRef.current = false;
       setCheckingUpdates(false);
     }
   }
 
   useEffect(() => {
-    if (!open || tab !== "extensions") return;
+    if (!open) return;
     void refreshUpdates(false);
-    // Verifica o catálogo oficial/guardado ao abrir o separador e quando o
-    // número de extensões instaladas muda.
+    // Verifica o catálogo oficial/guardado ao abrir as definições (antes de o
+    // utilizador chegar ao separador de extensões) e quando o número de
+    // extensões instaladas muda.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, extensions.length]);
+  }, [open, extensions.length]);
 
   async function onUpdateExtension(ext: InstalledExtension) {
     const update = updates[ext.manifest.id];
@@ -1176,6 +1203,8 @@ export function SettingsDialog() {
     setQuery("");
     setPendingTargetId(null);
     setImportError(null);
+    setUpdateMessage(null);
+    setUpdatesChecked(false);
     const frame = window.requestAnimationFrame(() => contentRef.current?.scrollTo({ top: 0 }));
     return () => window.cancelAnimationFrame(frame);
   }, [open]);
@@ -1265,6 +1294,11 @@ export function SettingsDialog() {
     });
     setPending(null);
   }
+
+  // Só contam updates de extensões ainda instaladas (uma removida a meio não
+  // deixa um contador fantasma no botão).
+  const updateCount = extensions.filter((ext) => updates[ext.manifest.id]).length;
+  const upToDate = updatesChecked && updateCount === 0;
 
   const shortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
     ? "⌘K"
@@ -1449,13 +1483,38 @@ export function SettingsDialog() {
                                     size="sm"
                                     disabled={checkingUpdates || updatingId !== null}
                                     className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
+                                    title={
+                                      updateCount > 0
+                                        ? t("catalog.updatesAvailable", { count: updateCount })
+                                        : upToDate
+                                          ? t("catalog.upToDate")
+                                          : undefined
+                                    }
                                     onClick={() => void refreshUpdates(true)}
                                   >
-                                    <RefreshCw
-                                      className={cn("size-3.5", checkingUpdates && "animate-spin")}
-                                      aria-hidden
-                                    />
+                                    {checkingUpdates ? (
+                                      <RefreshCw className="size-3.5 animate-spin" aria-hidden />
+                                    ) : upToDate ? (
+                                      <Check className="size-3.5 text-success" strokeWidth={2.6} aria-hidden />
+                                    ) : (
+                                      <RefreshCw className="size-3.5" aria-hidden />
+                                    )}
                                     {checkingUpdates ? t("catalog.checkingUpdates") : t("catalog.checkUpdates")}
+                                    {updateCount > 0 && !checkingUpdates && (
+                                      <span
+                                        aria-hidden
+                                        className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-berry px-1 font-mono text-[9px] font-semibold text-ink-on-accent"
+                                      >
+                                        {updateCount}
+                                      </span>
+                                    )}
+                                    {updateCount > 0 ? (
+                                      <span className="sr-only">
+                                        {t("catalog.updatesAvailable", { count: updateCount })}
+                                      </span>
+                                    ) : upToDate ? (
+                                      <span className="sr-only">{t("catalog.upToDate")}</span>
+                                    ) : null}
                                   </Button>
                                 </div>
 

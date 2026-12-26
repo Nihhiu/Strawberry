@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -28,7 +29,9 @@ import {
   Reply,
   Send,
   Smile,
+  Square,
   Timer,
+  Trash2,
   UserRound,
   X,
 } from "lucide-react";
@@ -36,11 +39,18 @@ import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import {
   applyTextFormat,
+  escapeFormattingForSend,
+  findFormattingSpans,
   getActiveTextFormats,
+  getTextFormattingEscapableChars,
+  getTextFormattingEscape,
+  getTextFormattingRules,
   hasTextFormatting,
+  type FormatSpan,
   type TextFormat,
   type TextFormatting,
 } from "../../../lib/formatting";
+import { useFormattingSettings } from "../../../lib/formattingSettings";
 import { useI18n } from "../../../lib/i18n";
 import {
   effectiveImageLimitBytes,
@@ -49,6 +59,7 @@ import {
 } from "../../../lib/media/imagePolicy";
 import { isAbortError } from "../../../lib/media/compressImage";
 import { useMediaSettings } from "../../../lib/media/mediaSettings";
+import { useVoiceRecorder, VoiceRecorderError } from "../../../lib/media/useVoiceRecorder";
 import type { AttachmentRef, Capability, Conversation, Message } from "../../../lib/providers/types";
 import { formatScheduleLabel, isScheduleOverdue } from "../../../lib/scheduleTime";
 import { useAppStore } from "../../../lib/store";
@@ -67,6 +78,7 @@ import { Button, IconButton } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from "../../ui/Dropdown";
 import { FocusVapor } from "../../ui/FocusVapor";
+import { FormattingSuggestionPopover } from "../../ui/FormattingSuggestionPopover";
 import { Keycap } from "../../ui/Keycap";
 import { ReplyHeader } from "../../ui/ReplyHeader";
 import { SelectionFormatToolbar } from "../../ui/SelectionFormatToolbar";
@@ -78,6 +90,7 @@ import {
   compressPendingAttachment,
   pendingFromAttachmentRef,
   pendingFromFile,
+  pendingFromVoice,
   restorePendingOriginal,
   toAttachmentRef,
   type PendingAttachment,
@@ -85,12 +98,25 @@ import {
 import { ImageLightbox } from "./ImageLightbox";
 import { PendingAttachmentThumbnail } from "./PendingAttachmentThumbnail";
 import { SchedulePopover } from "./SchedulePopover";
+import { VoiceWave } from "./VoiceWave";
 
 const EMOJIS = [
   "😀", "😂", "🥰", "😍", "😊", "🙌", "👍",
   "👏", "🙏", "❤️", "🔥", "✨", "🎉", "💯",
   "👀", "😅", "🤝", "✅", "📎", "🍓", "☕",
 ];
+
+/** Voice-note limits (locked): auto-stop at 5 min, discard under 1 s. */
+const VOICE_MAX_MS = 300_000;
+const VOICE_MIN_MS = 1000;
+
+/** Recording clock `m:ss` from the recorder's elapsed milliseconds. */
+function formatVoiceElapsed(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
 
 export interface ConversationComposerHandle {
   focus: () => void;
@@ -204,6 +230,20 @@ export function ConversationComposer({
     y: number;
     autoFocus?: boolean;
   } | null>(null);
+  const [formatPrompt, setFormatPrompt] = useState<{
+    span: FormatSpan;
+    anchor: { x: number; y: number };
+  } | null>(null);
+  const formatPromptTimerRef = useRef<number | undefined>(undefined);
+  const formatKnownSpansRef = useRef<Set<string>>(new Set());
+  const formatKnownSpansListRef = useRef<FormatSpan[]>([]);
+  const formatLastDraftRef = useRef(draft);
+  const formatPromptButtonRef = useRef<HTMLButtonElement | null>(null);
+  const handleSpellOpenChange = useCallback((isOpen: boolean) => {
+    if (!isOpen) return;
+    window.clearTimeout(formatPromptTimerRef.current);
+    setFormatPrompt(null);
+  }, []);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const mountedRef = useRef(true);
@@ -215,6 +255,159 @@ export function ConversationComposer({
   const hadPendingRef = useRef(false);
   const pendingId = pending?.id ?? null;
   const pendingJoinId = pending?.source === "join" ? pending.id : null;
+
+  // --- Voice recording -----------------------------------------------------
+  // Click-to-toggle (not hold-to-talk): start() asks for the microphone
+  // (state stays "idle" while permission is pending, hence the local
+  // `voiceStarting` busy flag that swaps the textarea for the recording
+  // bar immediately). Stop never sends directly — the recording becomes a
+  // pending attachment chip and goes out with the normal Send.
+  const {
+    state: voiceState,
+    elapsedMs: voiceElapsedMs,
+    levelRef: voiceLevelRef,
+    paused: voicePaused,
+    canPause: voiceCanPause,
+    pause: pauseVoiceRecording,
+    resume: resumeVoiceRecording,
+    start: startVoiceRecording,
+    stop: stopVoiceRecording,
+    cancel: cancelVoiceRecording,
+  } = useVoiceRecorder();
+  const [voiceStarting, setVoiceStarting] = useState(false);
+  const voiceHostRef = useRef<HTMLDivElement>(null);
+  const voiceFinalizingRef = useRef(false);
+  const voiceConversationRef = useRef(conversation.id);
+  const voiceSupported = caps.includes("voiceNotes");
+  const showVoiceUI = voiceStarting || voiceState !== "idle";
+
+  function toastVoiceRecorderError(error: unknown) {
+    if (error instanceof VoiceRecorderError) {
+      toast(
+        t(
+          error.code === "denied"
+            ? "chat.voiceMicDenied"
+            : error.code === "unsupported"
+              ? "chat.voiceNoteUnsupported"
+              : "chat.voiceMicUnavailable",
+        ),
+      );
+      return;
+    }
+    toast(t("chat.voiceMicUnavailable"));
+  }
+
+  const discardVoiceRecording = useCallback(() => {
+    cancelVoiceRecording();
+    setVoiceStarting(false);
+    voiceFinalizingRef.current = false;
+  }, [cancelVoiceRecording]);
+
+  /** Stop -> pending chip (never an immediate send). Too-short recordings
+   *  are discarded before any object URL exists; the draft is untouched. */
+  const finalizeVoiceRecording = useCallback(
+    async (maxReached = false) => {
+      if (voiceFinalizingRef.current) return;
+      voiceFinalizingRef.current = true;
+      let processed = false;
+      try {
+        const result = await stopVoiceRecording();
+        if (!result) return;
+        processed = true;
+        if (result.durationMs < VOICE_MIN_MS) {
+          toast(t("chat.voiceTooShort"));
+          return;
+        }
+        setAttachments((prev) => [...prev, pendingFromVoice(result)]);
+        if (maxReached) toast(t("chat.voiceMaxReached"));
+      } catch (error) {
+        toastVoiceRecorderError(error);
+      } finally {
+        voiceFinalizingRef.current = false;
+        if (processed) focusComposer();
+      }
+    },
+    // toastVoiceRecorderError/focusComposer are component-scope declarations.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stopVoiceRecording, t],
+  );
+
+  async function handleStartVoiceRecording() {
+    // Only reachable when the capability is present: without `voiceNotes`
+    // the mic button is not rendered at all (see the left cluster below).
+    // During a pending (undo/join) send the composer snapshot is closed,
+    // like addFiles; the recording bar itself takes over while recording.
+    if (pending || voiceStarting || voiceState !== "idle") return;
+    setTrayOpen(false);
+    setEmojiOpen(false);
+    setFormatMenu(null);
+    setFormatPrompt(null);
+    clearFormatPromptTimer();
+    stopLocalTyping(conversation.id);
+    setVoiceStarting(true);
+    try {
+      await startVoiceRecording();
+    } catch (error) {
+      toastVoiceRecorderError(error);
+    } finally {
+      setVoiceStarting(false);
+    }
+  }
+
+  // Voice vapor: while recording, mark the composer host and write the
+  // live level into --voice-level every frame via rAF (no setState — the
+  // CSS calc() reads animate the glow). Cleaned up on stop/cancel, on
+  // conversation switch (below) and on unmount.
+  useEffect(() => {
+    const host = voiceHostRef.current;
+    if (!host) return;
+    if (voiceState === "idle") {
+      delete host.dataset.recording;
+      delete host.dataset.paused;
+      host.style.removeProperty("--voice-level");
+      return;
+    }
+    host.dataset.recording = "true";
+    if (voicePaused) host.dataset.paused = "true";
+    else delete host.dataset.paused;
+    host.style.setProperty("--voice-level", "0");
+    let rafId = 0;
+    const tick = () => {
+      const level = Math.min(1, Math.max(0, voiceLevelRef.current || 0));
+      host.style.setProperty("--voice-level", level.toFixed(3));
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      delete host.dataset.recording;
+      delete host.dataset.paused;
+      host.style.removeProperty("--voice-level");
+    };
+  }, [voiceState, voiceLevelRef, voicePaused]);
+
+  // Auto-stop at the 5-minute cap, finalizing exactly like the terminate
+  // button on the recording bar (plus the max-reached toast).
+  useEffect(() => {
+    if (voiceState !== "recording" || voiceElapsedMs < VOICE_MAX_MS) return;
+    void finalizeVoiceRecording(true);
+  }, [voiceElapsedMs, voiceState, finalizeVoiceRecording]);
+
+  // Switching conversation or unmounting cancels any live recording
+  // silently — no chip, no toast; the draft of the other conversation is
+  // untouched. (The recorder hook also cancels on unmount.)
+  useEffect(() => {
+    if (voiceConversationRef.current === conversation.id) return;
+    voiceConversationRef.current = conversation.id;
+    discardVoiceRecording();
+    const host = voiceHostRef.current;
+    if (host) {
+      delete host.dataset.recording;
+      delete host.dataset.paused;
+      host.style.removeProperty("--voice-level");
+    }
+  }, [conversation.id, discardVoiceRecording]);
+  useEffect(() => () => cancelVoiceRecording(), [cancelVoiceRecording]);
 
   // Ao voltar a uma conversa com "Juntar envio" ativo e uma linha já escrita
   // no rascunho, a contagem fica à espera dessa linha (não dispara a meio).
@@ -228,6 +421,7 @@ export function ConversationComposer({
   useEffect(
     () => () => {
       window.clearTimeout(sendPulseTimerRef.current);
+      window.clearTimeout(formatPromptTimerRef.current);
     },
     [],
   );
@@ -422,14 +616,24 @@ export function ConversationComposer({
     const canSendNow =
       !hasPendingError && (draft.trim().length > 0 || attachments.length > 0);
     if ((!canSend && !(forceNow && canSendNow)) || sendInFlightRef.current) return;
+    clearFormatPromptTimer();
+    setFormatPrompt(null);
     if (editingId) {
       stopLocalTyping(conversation.id);
-      await commitEdit(editingId, draft.trim());
+      await commitEdit(editingId, textForSend(draft.trim()));
       return;
     }
     pulseSendButton();
-    const text = draft.trim();
+    const text = textForSend(draft.trim());
     const attachmentsToSend = attachments;
+    const hasVoiceAttachment = attachmentsToSend.some((a) => a.kind === "voice");
+    // WhatsApp-style push-to-talk audio cannot carry a caption: a voice
+    // note is sent alone (empty text) and the draft text stays in the
+    // composer for the next message instead of being sent as its caption
+    // or cleared. The schedule/join/undo branches below are skipped for
+    // voice (they clear or restore the draft), so it goes out directly
+    // with preserveDraft — sent pendings are still cleared/revoked below.
+    const textToSend = hasVoiceAttachment ? "" : text;
     // Enter envia sempre já; só o botão Enviar honra a hora escolhida.
     const sendAt = forceNow ? null : draftSendAt;
     sendInFlightRef.current = true;
@@ -454,7 +658,7 @@ export function ConversationComposer({
           }
         : undefined;
       // O Send é o único commit: sem hora envia já; com hora agenda para então.
-      if (sendAt != null) {
+      if (sendAt != null && !hasVoiceAttachment) {
         if (sendAt <= Date.now()) {
           toast(t("schedule.errorPast"));
           return;
@@ -472,6 +676,7 @@ export function ConversationComposer({
           description: `${conversation.title} · ${formatScheduleLabel(sendAt, Date.now(), language)}`,
         });
       } else if (
+        !hasVoiceAttachment &&
         draftSendAt == null &&
         caps.includes("sendText") &&
         joinShortMessages &&
@@ -495,7 +700,7 @@ export function ConversationComposer({
         setDraft(conversation.id, "");
         setLightboxId(null);
         return;
-      } else if (undoSendSeconds > 0) {
+      } else if (!hasVoiceAttachment && undoSendSeconds > 0) {
         // Anular envio: o rascunho fica intacto (só sai no envio real) e os
         // previews passam a ser propriedade do pendente — não são revogados.
         const entry = queuePendingSend(conversation.id, {
@@ -512,7 +717,13 @@ export function ConversationComposer({
         setLightboxId(null);
         return;
       } else {
-        await sendMessage(conversation.id, { text, replyTo, attachments: wireAttachments });
+        await sendMessage(
+          conversation.id,
+          { text: textToSend, replyTo, attachments: wireAttachments },
+          // Voice-only send: keep the untouched draft (and its schedule)
+          // in the composer; sent pendings clear/revoke just below.
+          hasVoiceAttachment ? { preserveDraft: true } : undefined,
+        );
         onReplyConsumed();
       }
       // Revoga previews que já não estão referenciados por nenhuma mensagem
@@ -538,14 +749,143 @@ export function ConversationComposer({
   }
 
   const formatReadOnly = pending?.source === "undo" || pendingInFlight;
+  const formattingCheckEnabled = useFormattingSettings((state) => state.formattingCheck);
   const formattingAvailable = hasTextFormatting(formatting);
+  const formattingCheckActive = formattingAvailable && formattingCheckEnabled;
+  const formattingHasEscape =
+    formattingCheckActive && getTextFormattingEscape(formatting) !== null;
 
   useEffect(() => {
     if (formatReadOnly) setFormatMenu(null);
   }, [formatReadOnly]);
 
+  // Ao trocar de conversa/mensagem em edição, os spans já existentes não devem
+  // disparar o popover de sugestão (só o que o utilizador acaba de escrever).
+  useEffect(() => {
+    window.clearTimeout(formatPromptTimerRef.current);
+    setFormatPrompt(null);
+    setFormatMenu(null);
+    formatLastDraftRef.current = draft;
+    const initialSpans = formattingCheckActive ? findFormattingSpans(draft, formatting) : [];
+    formatKnownSpansRef.current = new Set(initialSpans.map((span) => span.key));
+    formatKnownSpansListRef.current = initialSpans;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id, editingId, formattingCheckActive, formatting]);
+
+  useEffect(() => {
+    if (!formatPrompt) return;
+    if (formatReadOnly || pending) {
+      setFormatPrompt(null);
+      window.clearTimeout(formatPromptTimerRef.current);
+    }
+  }, [formatPrompt, formatReadOnly, pending]);
+
+  useEffect(() => {
+    if (draft) return;
+    window.clearTimeout(formatPromptTimerRef.current);
+    setFormatPrompt(null);
+    formatKnownSpansRef.current = new Set();
+    formatKnownSpansListRef.current = [];
+    formatLastDraftRef.current = "";
+  }, [draft]);
+
+  /** Atalhos de teclado (Ctrl/Cmd+B, I, E, Shift+X, Shift+9) no composer. */
+  function applyFormatShortcut(format: TextFormat): boolean {
+    if (!formattingAvailable || formatReadOnly || !formatting) return false;
+    const rule = getTextFormattingRules(formatting)[format];
+    if (!rule) return false;
+    const current = useAppStore.getState().drafts[conversation.id] ?? "";
+    const node = textareaRef.current;
+    let start = node?.selectionStart ?? current.length;
+    let end = node?.selectionEnd ?? current.length;
+    if (end <= start) {
+      const wordRe = /[\p{L}\p{N}_'-]+/gu;
+      let word: { start: number; end: number } | null = null;
+      let match: RegExpExecArray | null;
+      while ((match = wordRe.exec(current))) {
+        const wordStart = match.index;
+        const wordEnd = wordStart + match[0].length;
+        if (start >= wordStart && start <= wordEnd) {
+          word = { start: wordStart, end: wordEnd };
+          break;
+        }
+        if (wordStart > start) break;
+      }
+      if (word) {
+        start = word.start;
+        end = word.end;
+      } else if (rule.type === "wrap") {
+        const next = current.slice(0, start) + rule.start + rule.end + current.slice(start);
+        const caret = start + rule.start.length;
+        handleDraftChange(next);
+        setFormatMenu(null);
+        clearFormatPromptTimer();
+        setFormatPrompt(null);
+        formatLastDraftRef.current = next;
+        const nextSpans = findFormattingSpans(next, formatting);
+        formatKnownSpansRef.current = new Set(nextSpans.map((span) => span.key));
+        formatKnownSpansListRef.current = nextSpans;
+        window.requestAnimationFrame(() => {
+          const target = textareaRef.current;
+          if (!target) return;
+          target.focus({ preventScroll: true });
+          target.setSelectionRange(caret, caret);
+        });
+        return true;
+      } else {
+        return false;
+      }
+    }
+    const result = applyTextFormat(current, start, end, format, formatting);
+    if (result.text !== current) {
+      handleDraftChange(result.text);
+      clearFormatPromptTimer();
+      setFormatPrompt(null);
+      formatLastDraftRef.current = result.text;
+      const resultSpans = findFormattingSpans(result.text, formatting);
+      formatKnownSpansRef.current = new Set(resultSpans.map((span) => span.key));
+      formatKnownSpansListRef.current = resultSpans;
+    }
+    setFormatMenu(null);
+    window.requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.setSelectionRange(result.selectionStart, result.selectionEnd);
+    });
+    return true;
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
+    if (formattingAvailable && !formatReadOnly && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const rules = getTextFormattingRules(formatting);
+      let shortcut: TextFormat | null = null;
+      if (event.shiftKey) {
+        if (key === "x" || key === "s") shortcut = "strikethrough";
+        else if (event.code === "Digit9" || key === "(") shortcut = "quote";
+        else if (key === "e" || key === "c") shortcut = "code";
+      } else if (key === "b") {
+        shortcut = "bold";
+      } else if (key === "i") {
+        shortcut = "italic";
+      } else if (key === "e") {
+        shortcut = "code";
+      }
+      if (shortcut && rules[shortcut]) {
+        event.preventDefault();
+        event.stopPropagation();
+        applyFormatShortcut(shortcut);
+        return;
+      }
+    }
+    if (event.key === "Tab" && !event.shiftKey && formatPrompt) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleRemoveFormatting();
+      return;
+    }
     if (
       formattingAvailable &&
       !formatReadOnly &&
@@ -622,9 +962,235 @@ export function ConversationComposer({
     // Undo-send: o texto está bloqueado até editar/anular.
   }
 
+  /** Escapa no envio marcadores soltos ou manuais que não formam formatação. */
+  function textForSend(raw: string): string {
+    if (!formattingCheckActive) return raw;
+    return escapeFormattingForSend(raw, formatting);
+  }
+
+  function clearFormatPromptTimer() {
+    window.clearTimeout(formatPromptTimerRef.current);
+  }
+
+  /** Âncora do hint: por cima da parte visível do texto formatado. */
+  function formatPromptAnchor(span: FormatSpan): { x: number; y: number } {
+    const bounds = textareaRef.current?.getBoundingClientRect();
+    const clampX = (value: number) => {
+      if (!bounds) return value;
+      const inset = Math.min(88, bounds.width / 2);
+      return Math.min(Math.max(value, bounds.left + inset), bounds.right - inset);
+    };
+    const root = rootRef.current;
+    if (root) {
+      const visible: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+      root.querySelectorAll<HTMLElement>("[data-rich-from][data-rich-to]").forEach((node) => {
+        const from = Number(node.dataset.richFrom);
+        const to = Number(node.dataset.richTo);
+        if (!Number.isFinite(from) || !Number.isFinite(to)) return;
+        if (from >= span.contentEnd || to <= span.contentStart) return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width <= 0 && rect.height <= 0) return;
+        const left = bounds ? Math.max(rect.left, bounds.left + 8) : rect.left;
+        const right = bounds ? Math.min(rect.right, bounds.right - 8) : rect.right;
+        const top = bounds ? Math.max(rect.top, bounds.top + 4) : rect.top;
+        const bottom = bounds ? Math.min(rect.bottom, bounds.bottom - 4) : rect.bottom;
+        if (right > left && bottom > top) visible.push({ left, right, top, bottom });
+      });
+      if (visible.length > 0) {
+        visible.sort((a, b) => a.top - b.top || a.left - b.left);
+        const firstTop = visible[0]!.top;
+        const line = visible.filter((rect) => rect.top - firstTop < 4);
+        const left = Math.min(...line.map((rect) => rect.left));
+        const right = Math.max(...line.map((rect) => rect.right));
+        return { x: clampX((left + right) / 2), y: firstTop };
+      }
+    }
+    if (bounds) {
+      return { x: clampX(bounds.left + bounds.width / 2), y: bounds.top };
+    }
+    return { x: 0, y: 0 };
+  }
+
+  // Mantém o hint preso ao texto visível quando o composer faz scroll ou resize.
+  useEffect(() => {
+    if (!formatPrompt) return;
+    const update = () => {
+      setFormatPrompt((prev) =>
+        prev ? { ...prev, anchor: formatPromptAnchor(prev.span) } : prev,
+      );
+    };
+    window.addEventListener("resize", update);
+    const media = textareaRef.current;
+    media?.addEventListener("scroll", update, { passive: true });
+    return () => {
+      window.removeEventListener("resize", update);
+      media?.removeEventListener("scroll", update);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formatPrompt?.span.key]);
+
+  // `Tab` aceita/remove a formatação rapidamente, mesmo que o foco tenha
+  // saído do textarea (por exemplo, após clicar no próprio hint).
+  useEffect(() => {
+    if (!formatPrompt) return;
+    const onKeyDownCapture = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key !== "Tab" ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      handleRemoveFormatting();
+    };
+    window.addEventListener("keydown", onKeyDownCapture, true);
+    return () => window.removeEventListener("keydown", onKeyDownCapture, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formatPrompt]);
+
+  /**
+   * Ao concluir uma formatação escrita à mão, o preview rico já a mostra e,
+   * após uma pausa curta, surge o hint para a remover. Aplicações feitas pela
+   * toolbar de seleção não passam por aqui (não mostram hint).
+   */
+  function noteFormattingInput(next: string) {
+    if (!formattingCheckActive || !formattingHasEscape || formatReadOnly || pending) return;
+    const previous = formatLastDraftRef.current;
+    formatLastDraftRef.current = next;
+    clearFormatPromptTimer();
+    setFormatPrompt(null);
+    if (!next.trim()) {
+      formatKnownSpansRef.current = new Set();
+      formatKnownSpansListRef.current = [];
+      return;
+    }
+    if (next.length <= previous.length) {
+      const nextSpans = findFormattingSpans(next, formatting);
+      formatKnownSpansRef.current = new Set(nextSpans.map((span) => span.key));
+      formatKnownSpansListRef.current = nextSpans;
+      return;
+    }
+    const snapshot = next;
+    formatPromptTimerRef.current = window.setTimeout(() => {
+      if (useAppStore.getState().drafts[conversation.id] !== snapshot) return;
+      const spans = findFormattingSpans(snapshot, formatting);
+      const settled = spans.filter(
+        (span) =>
+          !(
+            span.formats.length === 1 &&
+            span.formats[0] === "quote" &&
+            snapshot.slice(span.contentStart, span.contentEnd).trim().length < 2
+          ),
+      );
+      const fresh = settled.filter((span) => !formatKnownSpansRef.current.has(span.key));
+      const previousSpans = formatKnownSpansListRef.current;
+      formatKnownSpansRef.current = new Set(settled.map((span) => span.key));
+      formatKnownSpansListRef.current = settled;
+      if (fresh.length === 0) return;
+      fresh.sort((a, b) => b.end - a.end || a.start - b.start);
+      const target = fresh.find((span) => {
+        const signature = span.formats.join("+");
+        return !previousSpans.some(
+          (old) =>
+            old.formats.join("+") === signature &&
+            old.contentStart < span.contentEnd &&
+            old.contentEnd > span.contentStart,
+        );
+      });
+      if (!target) return;
+      setFormatPrompt({ span: target, anchor: formatPromptAnchor(target) });
+    }, 550);
+  }
+
+  /** Remove a formatação escapando os marcadores (ex.: `**olá**` -> `\*\*olá\*\*`). */
+  function handleRemoveFormatting() {
+    if (!formatPrompt) return;
+    const escapeChar = getTextFormattingEscape(formatting);
+    if (!escapeChar) return;
+    const current = useAppStore.getState().drafts[conversation.id] ?? draft;
+    const { span } = formatPrompt;
+    const spans = findFormattingSpans(current, formatting);
+    const escapable = getTextFormattingEscapableChars(formatting);
+    const blockSpans = spans.filter(
+      (candidate) => candidate.start >= span.start && candidate.end <= span.end,
+    );
+    const rawRanges = (blockSpans.length > 0 ? blockSpans : [span]).flatMap(
+      (candidate) => candidate.markerRanges,
+    );
+    const insertions: number[] = [];
+    const seen = new Set<number>();
+    for (const range of rawRanges) {
+      const start = Math.max(0, range.start);
+      const end = Math.min(current.length, range.end);
+      for (let i = start; i < end; i++) {
+        if (escapable.has(current[i]!) && !seen.has(i)) {
+          seen.add(i);
+          insertions.push(i);
+        }
+      }
+    }
+    insertions.sort((a, b) => a - b);
+    let next = "";
+    let cursor = 0;
+    for (const position of insertions) {
+      next += current.slice(cursor, position) + escapeChar;
+      cursor = position;
+    }
+    next += current.slice(cursor);
+    const mapOffset = (offset: number) => {
+      let added = 0;
+      for (const position of insertions) {
+        if (position < offset) added += 1;
+        else break;
+      }
+      return offset + added;
+    };
+    const node = textareaRef.current;
+    const mappedStart = mapOffset(node?.selectionStart ?? current.length);
+    const mappedEnd = mapOffset(node?.selectionEnd ?? current.length);
+    handleDraftChange(next);
+    clearFormatPromptTimer();
+    setFormatPrompt(null);
+    formatLastDraftRef.current = next;
+    const nextSpans = findFormattingSpans(next, formatting);
+    formatKnownSpansRef.current = new Set(nextSpans.map((item) => item.key));
+    formatKnownSpansListRef.current = nextSpans;
+    requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      const start = Math.min(mappedStart, next.length);
+      const end = Math.min(mappedEnd, next.length);
+      target.setSelectionRange(start, end);
+    });
+  }
+
   function handleSelectionContextMenu(selection: { start: number; end: number; x: number; y: number }) {
     if (!formattingAvailable || formatReadOnly) return false;
     setFormatMenu(selection);
+    return true;
+  }
+
+  /** Seleção terminada (arrasto do rato ou Shift+setas): abre a toolbar de
+   *  formatação sobre a seleção; seleção vazia fecha-a. O clique direito
+   *  (`handleSelectionContextMenu`) continua a funcionar como antes. */
+  function handleSelectionSettled(selection: { start: number; end: number; x?: number; y?: number }) {
+    if (!formattingAvailable || formatReadOnly) return false;
+    const { start, end } = selection;
+    const text = textareaRef.current?.value ?? draft;
+    if (end <= start || !text.slice(start, end).trim()) {
+      setFormatMenu(null);
+      return false;
+    }
+    const rect = textareaRef.current?.getBoundingClientRect();
+    const sameRange = formatMenu?.start === start && formatMenu?.end === end;
+    const x = selection.x ?? (sameRange ? formatMenu.x : rect ? rect.left + 24 : 0);
+    const y = selection.y ?? (sameRange ? formatMenu.y : rect ? rect.top + 20 : 0);
+    setFormatMenu({ start, end, x, y });
     return true;
   }
 
@@ -632,7 +1198,15 @@ export function ConversationComposer({
     if (!formattingAvailable || formatReadOnly || !formatMenu) return;
     const current = useAppStore.getState().drafts[conversation.id] ?? "";
     const result = applyTextFormat(current, formatMenu.start, formatMenu.end, format, formatting);
-    if (result.text !== current) handleDraftChange(result.text);
+    if (result.text !== current) {
+      handleDraftChange(result.text);
+      clearFormatPromptTimer();
+      setFormatPrompt(null);
+      formatLastDraftRef.current = result.text;
+      const resultSpans = findFormattingSpans(result.text, formatting);
+      formatKnownSpansRef.current = new Set(resultSpans.map((span) => span.key));
+      formatKnownSpansListRef.current = resultSpans;
+    }
     setFormatMenu((menu) =>
       menu ? { ...menu, start: result.selectionStart, end: result.selectionEnd } : menu,
     );
@@ -654,7 +1228,7 @@ export function ConversationComposer({
 
   function handleAppendJoinDraft() {
     if (pendingInFlight) return;
-    const line = draft.trim();
+    const line = textForSend(draft.trim());
     if (!line) return;
     const updated = appendJoinPending(conversation.id, line);
     if (!updated) return;
@@ -1074,7 +1648,7 @@ export function ConversationComposer({
           {pendingAnnouncement}
         </span>
 
-        <div className="focus-gradient relative z-10 rounded-[22px]">
+        <div ref={voiceHostRef} className="focus-gradient relative z-10 rounded-[22px]">
           <FocusVapor />
           <div className="composer-sheet overflow-hidden rounded-[22px] border border-line-soft bg-panel shadow-card">
             <AnimatePresence initial={false}>
@@ -1117,6 +1691,7 @@ export function ConversationComposer({
                 <div className="flex flex-wrap gap-2 px-4 pt-3">
                   {attachments.map((a) => {
                     const isImage = a.kind === "image";
+                    const isVoice = a.kind === "voice";
                     const compressible =
                       isImage && a.compression !== undefined && a.compression !== "skipped";
                     const busy = isCompressionBusy(a);
@@ -1186,13 +1761,18 @@ export function ConversationComposer({
                         className={cn(
                           "inline-flex max-w-[260px] items-start gap-2 rounded-[14px] border border-line-soft bg-inset py-1 pl-1 pr-2 text-[11px] text-ink-secondary",
                           isImage && "w-[260px] max-w-full",
+                          isVoice && "w-[300px] max-w-full",
                         )}
                       >
-                        {isImage ? (
+                        {isImage || isVoice ? (
                           <PendingAttachmentThumbnail
                             previewUrl={a.previewUrl}
                             originalPreviewUrl={a.originalPreviewUrl}
                             name={a.name}
+                            kind={a.kind}
+                            waveform={a.waveform}
+                            durationMs={a.durationMs}
+                            mimeType={a.mimeType}
                             onOpen={() => setLightboxId(a.id)}
                           />
                         ) : (
@@ -1292,14 +1872,86 @@ export function ConversationComposer({
                   ))}
                 </div>
               )}
+              {showVoiceUI ? (
+                // Recording bar replaces the textarea in the same sheet
+                // (height matched to the two-row textarea, so no layout
+                // jump); the draft behind it stays untouched throughout.
+                <div
+                  role="group"
+                  aria-label={t("chat.voiceRecording")}
+                  data-paused={voicePaused ? "true" : undefined}
+                  className="voice-recording-bar relative flex min-h-[64px] items-center gap-3 overflow-hidden px-4 pb-1.5 pt-4 sm:min-h-[66px] sm:px-[18px] sm:pt-[18px]"
+                >
+                  <VoiceWave levelRef={voiceLevelRef} paused={voicePaused} active={showVoiceUI} />
+                  <div className="relative z-10 flex w-full items-center gap-3">
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("chat.voiceCancel")}
+                      tooltip={t("chat.voiceCancel")}
+                      disabled={voiceState === "stopping"}
+                      onClick={discardVoiceRecording}
+                      className="shrink-0 text-error hover:text-error [&_svg]:size-[18px]"
+                    >
+                      <Trash2 />
+                    </IconButton>
+                    {voiceCanPause && (
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        aria-label={voicePaused ? t("chat.voiceResume") : t("chat.voicePause")}
+                        tooltip={voicePaused ? t("chat.voiceResume") : t("chat.voicePause")}
+                        disabled={voiceStarting || voiceState === "stopping"}
+                        onClick={() => (voicePaused ? resumeVoiceRecording() : pauseVoiceRecording())}
+                        className="shrink-0 [&_svg]:size-[18px]"
+                      >
+                        {voicePaused ? <Play /> : <Pause />}
+                      </IconButton>
+                    )}
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-2.5 rounded-full",
+                          voicePaused ? "bg-ink-muted" : "bg-error",
+                          !voicePaused && !reduceMotion && "animate-pulse motion-reduce:animate-none",
+                        )}
+                      />
+                      <span
+                        aria-hidden
+                        className="font-mono text-[13px] tabular-nums text-ink"
+                      >
+                        {formatVoiceElapsed(voiceElapsedMs)}
+                      </span>
+                      <span className="sr-only">{t("chat.voiceRecording")}</span>
+                    </span>
+                    <span className="min-w-0 flex-1" aria-hidden="true" />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      aria-label={t("chat.voiceFinish")}
+                      tooltip={t("chat.voiceFinish")}
+                      disabled={voiceState === "stopping" || voiceStarting}
+                      onClick={() => void finalizeVoiceRecording()}
+                      className="relative z-10 size-9 shrink-0 rounded-full px-0"
+                    >
+                      <Square className="size-4" aria-hidden />
+                    </Button>
+                  </div>
+                </div>
+              ) : (
               <SpellcheckedTextarea
                 textareaRef={textareaRef}
                 value={draft}
+                formatting={formattingCheckActive ? formatting : undefined}
                 onValueChange={(next) => {
                   if (formatMenu) setFormatMenu(null);
                   handleDraftChange(next);
+                  noteFormattingInput(next);
                 }}
                 onSelectionContextMenu={handleSelectionContextMenu}
+                onSelectionSettled={handleSelectionSettled}
+                onSpellOpenChange={handleSpellOpenChange}
                 onBlur={() => stopLocalTyping(conversation.id)}
                 onKeyDown={handleKeyDown}
                 readOnly={formatReadOnly}
@@ -1323,6 +1975,7 @@ export function ConversationComposer({
                 aria-label={t("chat.messageAria", { title: conversation.title })}
                 className="block w-full resize-none bg-transparent px-4 pb-1.5 pt-4 text-[14px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none sm:px-[18px] sm:pt-[18px] sm:text-[14.5px]"
               />
+              )}
               {formattingAvailable && (
                 <SelectionFormatToolbar
                   open={formatMenu !== null}
@@ -1349,6 +2002,28 @@ export function ConversationComposer({
                   formatLabel={(format) => t(`chat.format.${format}`)}
                 />
               )}
+              {formattingCheckActive && formattingHasEscape && formatPrompt && (
+                <FormattingSuggestionPopover
+                  open
+                  onOpenChange={(open) => {
+                    if (!open) setFormatPrompt(null);
+                  }}
+                  anchorPoint={formatPrompt.anchor}
+                  getAnchorPoint={() => formatPromptAnchor(formatPrompt.span)}
+                  primaryButtonRef={formatPromptButtonRef}
+                  restoreFocus={() => {
+                    window.requestAnimationFrame(() => {
+                      textareaRef.current?.focus({ preventScroll: true });
+                    });
+                  }}
+                  label={t("chat.formatPromptAria")}
+                  primaryLabel={t("chat.formatRemove")}
+                  onPrimary={handleRemoveFormatting}
+                />
+              )}
+              <span role="status" aria-live="polite" className="sr-only">
+                {formatPrompt ? `${t("chat.formatRemove")} (Tab)` : ""}
+              </span>
               <input
                 ref={fileRef}
                 type="file"
@@ -1360,7 +2035,18 @@ export function ConversationComposer({
                   e.target.value = "";
                 }}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5">
+              <div
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5",
+                  // Recording takes over the sheet: the normal actions
+                  // (attach/emoji/mic/schedule/send) are inert until the
+                  // recording bar's discard/terminate resolves it. The
+                  // standard Send is not rendered at all while recording
+                  // (below), so capture has zero send affordances.
+                  showVoiceUI && "pointer-events-none opacity-45",
+                )}
+                inert={showVoiceUI ? true : undefined}
+              >
                 <div
                   className={cn(
                     "flex items-center gap-0.5",
@@ -1484,20 +2170,18 @@ export function ConversationComposer({
                       </Popover.Content>
                     </Popover.Portal>
                   </Popover.Root>
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    aria-label={t("chat.voiceNoteAria")}
-                    tooltip={t("chat.voiceNoteSoon")}
-                    className="[&_svg]:size-[18px]"
-                    onClick={() =>
-                      toast(t("chat.voiceNote"), {
-                        description: t("chat.voiceNoteDesc"),
-                      })
-                    }
-                  >
-                    <Mic />
-                  </IconButton>
+                  {voiceSupported && (
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("chat.voiceNoteAria")}
+                      tooltip={t("chat.voiceNote")}
+                      className="[&_svg]:size-[18px]"
+                      onClick={() => void handleStartVoiceRecording()}
+                    >
+                      <Mic />
+                    </IconButton>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {caps.includes("sendText") && !editingId && !editingTarget && !pending && (
@@ -1568,7 +2252,7 @@ export function ConversationComposer({
                       />
                     </>
                   )}
-                  {pending ? (
+                  {showVoiceUI ? null : pending ? (
                     <Button
                       variant="primary"
                       size="sm"

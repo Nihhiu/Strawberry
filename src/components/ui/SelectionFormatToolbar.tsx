@@ -2,7 +2,12 @@ import { useMemo, useRef } from "react";
 import { Bold, Code, Italic, Strikethrough, TextQuote, type LucideIcon } from "lucide-react";
 import { Popover } from "radix-ui";
 import { cn } from "../../lib/cn";
-import { TEXT_FORMATS, type TextFormat, type TextFormatting } from "../../lib/formatting";
+import {
+  getTextFormattingRules,
+  TEXT_FORMATS,
+  type TextFormat,
+  type TextFormatting,
+} from "../../lib/formatting";
 import { Tooltip } from "./Tooltip";
 
 const FORMAT_ICONS: Record<TextFormat, LucideIcon> = {
@@ -44,12 +49,18 @@ export function SelectionFormatToolbar({
   label,
   formatLabel,
 }: SelectionFormatToolbarProps) {
-  const formats = useMemo(() => TEXT_FORMATS.filter((format) => formatting[format] !== undefined), [formatting]);
+  const formats = useMemo(() => {
+    const rules = getTextFormattingRules(formatting);
+    return TEXT_FORMATS.filter((format) => rules[format] !== undefined);
+  }, [formatting]);
   const virtualRef = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null);
+  const lastAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  if (anchorPoint) lastAnchorRef.current = anchorPoint;
+  const point = anchorPoint ?? lastAnchorRef.current;
   virtualRef.current = {
     getBoundingClientRect: () => {
-      const x = anchorPoint?.x ?? 0;
-      const y = anchorPoint?.y ?? 0;
+      const x = point?.x ?? 0;
+      const y = point?.y ?? 0;
       return {
         x,
         y,

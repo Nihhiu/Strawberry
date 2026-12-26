@@ -317,13 +317,15 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
 - Dark: bolha recebida `#231B20` com stroke `#352930` (light: `#FFF` / `#EFE5DF`);
   bolha enviada light `#1C1518` com texto `#FBF7F4`; dark gradiente `#4A1F2E → #2C1922`
   com stroke `#FF8FA3` a 24% (mockups Penpot).
-- Texto e ícones sobre Aurora são sempre `#2B0F18`; raio 22 no composer/reply.
-- Reply / Edit acima do composer: `ReplyHeader` usa a mesma receita Aurora em camadas do
-  Primary Button (`.aurora-pattern` vertical de 9 stops + 4 véus + rims → `.aurora-glass`
-  → conteúdo). O `.reply-quote` é uma superfície `.glass` real: segue o material escolhido
-  em `data-glass` (blur/saturação/brilho e refração Liquid em Chromium) e usa o
-  `--glass-label-ink` desse material. O header e o composer vivem num único `.composer-sheet`
-  (raio 22, `overflow-hidden`, borda e sombra próprias) dentro do `.focus-gradient`: o
+- Texto e ícones diretamente sobre Aurora são sempre `#2B0F18`; raio 22 no composer/reply.
+- Reply / Edit acima do composer: `ReplyHeader` mantém a receita Aurora em camadas
+  (`.aurora-pattern` 9 stops + 4 véus + rims → `.aurora-glass`), mas o cartão de vidro
+  `.reply-quote` por trás de “Replying / Editing” é preenchido com a cor do canvas
+  (`--surface-canvas`: creme `#FBF7F4` no light, `#171214` no dark) em vez de vidro
+  transparente, com `--glass-bg-image: none`, tinta `--text-primary`/`--text-secondary`
+  e raio 16; o badge/dismiss sobre Aurora mantém `#2B0F18`.
+  O header e o composer vivem num único `.composer-sheet` (raio 22,
+  `overflow-hidden`, borda e sombra próprias) dentro do `.focus-gradient`: o
   outline gradiente e o glow de escrita abrangem reply/edit + composer. O header tem
   100 px (raio 22 topo, cantos inferiores direitos) revelado num slot animado de 80 px
   com `overflow-hidden` (`h-20`), pelo que a superfície flui sem costura nem cantos
@@ -332,6 +334,17 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   (pré-preenchida, botão Save), nunca inline na bolha. Entrada/saída animadas com
   `AnimatePresence` (`height` 0↔80, `y` + `opacity`, 260 ms; fade sem altura/deslocamento
   com `prefers-reduced-motion`).
+- Alvo de edição: `.message-frame[data-editing="true"]::after` desenha um anel berry
+  de 2.5 px com `inset: -4px` e halo suave, explícito em ambos os temas (fade 100 ms;
+  120 ms em reduced motion).
+- Agrupamento: mensagens seguidas da mesma pessoa só agrupam se o intervalo local for
+  ≤ 5 min; acima disso há apenas maior separação vertical (`pt-7`, sem separador de hora),
+  e o meta/timestamp é mostrado em ambos os lados do corte.
+- Painel lateral de mensagem (`MessageInspectorDrawer`): mesmo padrão do
+  `ContactDrawer` (direita, `bg-panel`, backdrop, mutuamente exclusivo com contacto,
+  pesquisa e pins); dois modos — *Detalhes* (enviada, editada, reações, leitura) e
+  *Histórico de edições* (clique em “Edited” no meta). Mostra apenas eventos guardados
+  localmente, sem inventar autores nem horas de recibos ausentes. Timestamps em Geist Mono.
 - Popover do `MessageToolbar`: `Popover.Content` anima com `.overlay-popover`
   (`popover-in` 180 ms / `popover-out` 130 ms, opacity + scale + translate por `data-side`) para
   o Radix Presence esperar a saída; em reduced motion a duração global fica em 0.01 ms.

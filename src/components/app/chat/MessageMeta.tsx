@@ -31,6 +31,7 @@ export function MessageMeta({
   onRetrySend,
   onDeleteLocal,
   onRetryEdit,
+  onOpenEditHistory,
 }: {
   message: Message;
   platformName: string;
@@ -42,6 +43,7 @@ export function MessageMeta({
   onRetrySend: (message: Message) => void;
   onDeleteLocal: (message: Message) => void;
   onRetryEdit: (message: Message, attemptedText: string) => void;
+  onOpenEditHistory?: (message: Message) => void;
 }) {
   const { t } = useI18n();
   const editFailure =
@@ -172,7 +174,19 @@ export function MessageMeta({
                 }
                 className="col-start-1 row-start-1 inline-block whitespace-nowrap"
               >
-                {label}
+                {message.edited && status !== "sending" && onOpenEditHistory ? (
+                  <button
+                    type="button"
+                    className="focus-aura rounded-sm underline decoration-dotted underline-offset-2 transition-colors hover:text-ink"
+                    title={t("chat.editHistoryTitle")}
+                    aria-label={t("chat.editHistoryTitle")}
+                    onClick={() => onOpenEditHistory(message)}
+                  >
+                    {label}
+                  </button>
+                ) : (
+                  label
+                )}
               </motion.span>
             </AnimatePresence>
           </span>

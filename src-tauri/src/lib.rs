@@ -1060,9 +1060,8 @@ fn validate_import_path(path: &str) -> Result<(), String> {
 /// da app, que `resolve_bridge_dir` aceita) via pasta de staging — em caso de
 /// erro nada fica a meio. Reimportar o mesmo id substitui a pasta anterior.
 /// Devolve o `localBridgeDir` relativo a gravar no registo da extensão.
-#[tauri::command]
-fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String, String> {
-    // Id no mesmo formato do ID_RE dos manifestos: [a-z0-9][a-z0-9.-]+
+/// Id no mesmo formato do ID_RE dos manifestos: [a-z0-9][a-z0-9.-]+
+fn validate_extension_id(id: &str) -> Result<(), String> {
     let mut chars = id.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     let rest_ok = id.chars().nth(1).is_some()
@@ -1073,6 +1072,50 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
     if id.len() < 2 || !first_ok || !rest_ok {
         return Err(format!("id de extensão inválido: {id}"));
     }
+    Ok(())
+}
+
+/// Lê o `manifest.json` da pasta instalada de uma extensão (`.strawberry-
+/// extensions/<id>/manifest.json`, dentro da pasta de dados da app). Devolve
+/// `None` se a pasta/ficheiro não existir; usado no arranque para atualizar
+/// metadados novos do manifesto (ex.: `formatting`) sem reinstalar o pacote.
+#[tauri::command]
+fn read_extension_manifest(id: String) -> Result<Option<String>, String> {
+    const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
+    validate_extension_id(&id)?;
+    let root = app_data_root()?;
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("pasta de dados da app inválida: {e}"))?;
+    let candidate = root_canon
+        .join(".strawberry-extensions")
+        .join(&id)
+        .join("manifest.json");
+    let metadata = match std::fs::metadata(&candidate) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("ler manifesto falhou: {e}")),
+    };
+    if !metadata.is_file() {
+        return Err("manifesto da extensão não é um ficheiro".into());
+    }
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("manifesto da extensão demasiado grande (máx. 512 KB)".into());
+    }
+    let manifest_canon = candidate
+        .canonicalize()
+        .map_err(|e| format!("manifesto da extensão inválido: {e}"))?;
+    if !manifest_canon.starts_with(&root_canon) {
+        return Err("manifesto fora da pasta de dados da app recusado".into());
+    }
+    let text = std::fs::read_to_string(&manifest_canon)
+        .map_err(|e| format!("ler manifesto falhou: {e}"))?;
+    Ok(Some(text))
+}
+
+#[tauri::command]
+fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String, String> {
+    validate_extension_id(&id)?;
     if files.is_empty() || files.len() > 1000 {
         return Err("pacote de extensão vazio ou demasiado grande".into());
     }
@@ -1151,6 +1194,7 @@ pub fn run() {
             bridge_logs,
             bridge_rpc,
             download_extension_package,
+            read_extension_manifest,
             import_extension_files,
             set_bridges_suspended,
             app_badge::set_app_badge_count

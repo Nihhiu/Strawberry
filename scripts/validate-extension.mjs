@@ -61,39 +61,99 @@ if (!AUTH_TYPES.has(authType)) errors.push(`auth.type desconhecido: ${authType}`
 if (manifest.permissions != null && !Array.isArray(manifest.permissions)) {
   errors.push("permissions deve ser um array");
 }
+const validMarker = (value) =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= MAX_FORMAT_MARKER_LENGTH &&
+  !/[\s\u0000-\u001f\u007f]/.test(value);
+
+function validateRulesObject(source, prefix, rules) {
+  for (const [format, rule] of Object.entries(source)) {
+    if (!TEXT_FORMATS.includes(format)) {
+      errors.push(`${prefix}.${format} não é um formato conhecido (${TEXT_FORMATS.join("|")})`);
+      continue;
+    }
+    if (format === "quote") {
+      if (
+        typeof rule !== "object" || rule === null || Array.isArray(rule) ||
+        rule.type !== "line" ||
+        typeof rule.prefix !== "string" ||
+        rule.prefix.trim().length === 0 ||
+        rule.prefix.length > MAX_FORMAT_MARKER_LENGTH ||
+        /[\u0000-\u001f\u007f]/.test(rule.prefix)
+      ) {
+        errors.push(`${prefix}.quote deve ser { "type": "line", "prefix": "> " } (prefixo não vazio, máx. 16 caracteres)`);
+        continue;
+      }
+    } else if (
+      typeof rule !== "object" || rule === null || Array.isArray(rule) ||
+      rule.type !== "wrap" ||
+      !validMarker(rule.start) ||
+      !validMarker(rule.end)
+    ) {
+      errors.push(`${prefix}.${format} deve ser { "type": "wrap", "start": "...", "end": "..." } (marcadores não vazios, sem espaços, máx. 16 caracteres)`);
+      continue;
+    }
+    rules.add(format);
+  }
+}
+
 if (manifest.formatting !== undefined) {
   const formatting = manifest.formatting;
   if (typeof formatting !== "object" || formatting === null || Array.isArray(formatting)) {
-    errors.push("formatting deve ser um objeto");
+    errors.push('formatting deve ser um objeto (ex.: { "rules": { ... }, "escape": "\\\\" })');
   } else {
-    for (const [format, rule] of Object.entries(formatting)) {
-      if (!TEXT_FORMATS.includes(format)) {
-        errors.push(`formatting.${format} não é um formato conhecido (${TEXT_FORMATS.join("|")})`);
-        continue;
-      }
-      const validMarker = (value) =>
-        typeof value === "string" &&
-        value.length > 0 &&
-        value.length <= MAX_FORMAT_MARKER_LENGTH &&
-        !/[\s\u0000-\u001f\u007f]/.test(value);
-      if (format === "quote") {
-        if (
-          typeof rule !== "object" || rule === null || Array.isArray(rule) ||
-          rule.type !== "line" ||
-          typeof rule.prefix !== "string" ||
-          rule.prefix.trim().length === 0 ||
-          rule.prefix.length > MAX_FORMAT_MARKER_LENGTH ||
-          /[\u0000-\u001f\u007f]/.test(rule.prefix)
-        ) {
-          errors.push('formatting.quote deve ser { "type": "line", "prefix": "> " } (prefixo não vazio, máx. 16 caracteres)');
+    const keys = Object.keys(formatting);
+    const nested = keys.some((key) => key === "rules" || key === "escape" || key === "combinations");
+    const rules = new Set();
+    if (!nested) {
+      // Forma antiga (compatibilidade): mapa direto formato → regra.
+      validateRulesObject(formatting, "formatting", rules);
+    } else {
+      for (const key of keys) {
+        if (key !== "rules" && key !== "escape" && key !== "combinations") {
+          errors.push(`formatting.${key} não é um campo conhecido (rules|escape|combinations)`);
         }
-      } else if (
-        typeof rule !== "object" || rule === null || Array.isArray(rule) ||
-        rule.type !== "wrap" ||
-        !validMarker(rule.start) ||
-        !validMarker(rule.end)
+      }
+      if (
+        typeof formatting.rules !== "object" || formatting.rules === null || Array.isArray(formatting.rules)
       ) {
-        errors.push(`formatting.${format} deve ser { "type": "wrap", "start": "...", "end": "..." } (marcadores não vazios, sem espaços, máx. 16 caracteres)`);
+        errors.push("formatting.rules deve ser um objeto com os formatos suportados");
+      } else {
+        validateRulesObject(formatting.rules, "formatting.rules", rules);
+      }
+      if (formatting.escape !== undefined) {
+        if (
+          typeof formatting.escape !== "string" ||
+          formatting.escape.length !== 1 ||
+          /[\s\u0000-\u001f\u007f]/.test(formatting.escape)
+        ) {
+          errors.push('formatting.escape deve ser um único carácter não vazio (ex.: "\\\\")');
+        }
+      }
+      if (formatting.combinations !== undefined) {
+        if (!Array.isArray(formatting.combinations)) {
+          errors.push('formatting.combinations deve ser uma lista de grupos de formatos (ex.: [["bold","italic"]])');
+        } else {
+          formatting.combinations.forEach((group, groupIndex) => {
+            if (!Array.isArray(group) || group.length < 2) {
+              errors.push(`formatting.combinations[${groupIndex}] deve ser uma lista com pelo menos dois formatos`);
+              return;
+            }
+            const seen = new Set();
+            for (const item of group) {
+              if (!TEXT_FORMATS.includes(item) || !rules.has(item)) {
+                errors.push(`formatting.combinations[${groupIndex}] contém um formato inválido ou não declarado em rules (${TEXT_FORMATS.join("|")})`);
+                return;
+              }
+              if (seen.has(item)) {
+                errors.push(`formatting.combinations[${groupIndex}] repete o formato ${item}`);
+                return;
+              }
+              seen.add(item);
+            }
+          });
+        }
       }
     }
   }

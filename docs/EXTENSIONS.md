@@ -1,4 +1,4 @@
-# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 + v1.3 + v1.4 aditivo
+# Extensões Strawberry — protocolo Bridge v1.1 + v1.2 + v1.3 + v1.4 + v1.5 + v1.6 aditivo
 
 Uma extensão liga uma plataforma de mensagens à caixa de entrada unificada
 **sem correr dentro do WebView**. É um servidor (bridge) ou, mais tarde, um
@@ -18,14 +18,14 @@ Ver `samples/echo-bridge/manifest.json`. Esquema validado em
 | `endpoint` | bridge | URL base, ex.: `http://127.0.0.1:8787` |
 | `localBridgeDir` | — | Pasta relativa (dentro do projeto) com o `server.mjs` da bridge que o núcleo pode arrancar/parar ao ligar/desligar a extensão. Ausente = bridge gerida externamente (a app só se liga ao `endpoint`) |
 | `entrypoint` | sidecar | Caminho do executável dentro do pacote |
-| `capabilities` | sim | ⊆ `sendText media reactions reply edit delete typing readReceipts groups calls schedule` |
+| `capabilities` | sim | ⊆ `sendText media reactions reply edit delete typing readReceipts groups calls schedule voiceNotes` |
 | `auth.type` | — | `none \| apiKey \| oauth2 \| qr \| usernamePassword \| cookies` |
 | `auth.fields` | — | Campos do formulário de ligação (chave, rótulo, `secret`) |
 | `permissions` | — | Declaradas e confirmadas pelo utilizador ao importar (ex.: `network:127.0.0.1`) |
 | `protocol` | — | Versão do protocolo (`bridge/1.1` nas extensões atuais) |
 | `sessionDirHint` | — | Onde a bridge guarda a sessão local (mostrado ao remover) |
 | `limits` | — | Limites de conteúdo da bridge em bytes (objeto; ex.: `{ "imageBytes": 10485760 }`). Ausente = a app assume 10 MiB. Ver "Media" |
-| `formatting` | — | Sintaxe de formatação que a plataforma usa (objeto por formato; ver "Formatação"). Ausente = sem ações de formatação e bolhas em texto simples |
+| `formatting` | — | Sintaxe de formatação que a plataforma usa (`{ rules, escape?, combinations? }`; ver "Formatação"). Ausente = sem ações de formatação e bolhas em texto simples |
 
 ## Endpoints da bridge
 
@@ -76,6 +76,14 @@ quando o provider a suporta).
   sentidos se implementar entrada **e** saída. Ex.: Signal usa o RPC
   `sendTyping` do signal-cli (DM `{recipient:[id]}`, grupo `{groupId:id}`,
   parar com `{stop:true}`; o indicador upstream expira ao fim de 15s).
+  Para o indicador de **entrada** (evento SSE `typing`), a bridge tem de
+  garantir que o upstream lhe entrega o estado de escrita antes de o
+  normalizar: ex.: no WhatsApp/Baileys é preciso subscrever a presença por
+  conversa (`presenceSubscribe(jid)`) — sem subscrição, o WhatsApp não
+  envia `presence.update` nenhum; no Signal, os `typingMessage` chegam no
+  stream `receive` sem subscrição extra. Emitir `typing: false` em todos
+  os sinais de paragem do upstream (STOP_TYPING, `paused`/`available`
+  consoante a plataforma) — emitir só o `true` deixa o indicador preso.
 - **`replyTo.id`:** o envio recebe `replyTo: { id?, author?, text? }`. Resolver
   primeiro pelo `id` (sem ambiguidade com textos duplicados) e só depois pelo
   fallback `author`/`text` (clientes antigos). As mensagens recebidas devem
@@ -104,6 +112,42 @@ quando o provider a suporta).
 - **Semântica por provider:** `messageIds` são os ids recém-lidos localmente. Bridges com recibo **por mensagem** (WhatsApp: `readMessages(keys)` do Baileys; Signal: `sendReceipt` do signal-cli, que vai ao autor de cada mensagem — sem parâmetro de grupo) confirmam cada um; bridges com recibo **cumulativo** (Matrix: `m.read`) podem usar só o último id. Só declarar a capability `readReceipts` quando o handler confirma mesmo a leitura no upstream.
 - **Clarificação da capability `readReceipts`:** a partir da v1.4 significa **enviar** confirmação de leitura. Receber o "lida" das minhas mensagens continua a ser o `status: "read"` via `message.updated` — as duas direções são independentes.
 - **No stdio:** método `read` com `params: { conversationId, messageIds }` → `{ ok: true }`, 501 quando não implementado.
+
+**Bridge v1.6 (aditivo — manifestos `bridge/1.1` continuam válidos):**
+
+- **`voiceNotes` — gravar e enviar notas de voz (capability distinta de `media`).**
+  `media` continua a cobrir anexar/enviar/receber ficheiros (imagens, áudio
+  genérico, documentos); `voiceNotes` acrescenta a gravação end-to-end na app:
+  parar a gravação cria um anexo pendente `kind: "voice"` (com mini-preview)
+  que só sai no **Send normal** — nunca envio imediato ao parar, nunca legenda
+  (o texto do rascunho fica preservado). Teto de 300 s; abaixo de ~1 s a nota
+  é descartada com aviso. **Só declarar `voiceNotes` quando gravação + envio
+  estiverem mesmo implementados de ponta a ponta nesse provider** (a mesma
+  regra de honestidade de `media`, `search` e `delete`): sem a capability, o
+  botão de microfone **não é renderizado** na UI — comportamento correto,
+  em vez de fingir um envio que o provider vai recusar ou tocar mal.
+- **`AttachmentRef.waveform` (notas de voz recebidas/enviadas):** picos da
+  forma de onda **normalizados para 0..1** (`number[]`, opcional), ao lado de
+  `durationMs`. A app usa-os para as barras do player; sem `waveform`, degrada
+  para barras geradas a partir da duração/chip. Uma bridge deve incluir
+  `waveform` quando a conhece (ex.: calculada dos bytes recebidos) e
+  preservá-la ao devolver a `Message` enviada — nunca inventar picos para
+  ficheiros que não são voz.
+- **Formato — transcodificação é bridge-side:** o `MediaRecorder` do Chromium
+  (WebView2/Chrome) grava tipicamente `audio/webm;codecs=opus`. As notas PTT
+  do WhatsApp exigem `audio/ogg;codecs=opus`: a bridge do WhatsApp transcodifica
+  webm/opus → ogg/opus com ffmpeg **quando ele existe no runtime** e só marca
+  `ptt: true` com o formato final ogg/opus; sem ffmpeg (ou se falhar), degrada
+  para mensagem de áudio normal reproduzível — nunca webm cru fingindo ser PTT.
+  A bridge do Signal aceita `kind: "voice"` e envia no formato gravado (sem
+  transcodificação nesta fase); a reprodução de webm em alguns clientes Signal
+  pode não tocar — ogg/opus é o formato seguro. Ambas declaram `voiceNotes`
+  (manifestos v0.2.0); Instagram/Messenger não (ver `docs/BRIDGES.md`).
+- **`dataBase64` continua send-only:** os bytes da nota vivem só no payload
+  de envio (em memória, para o Retry durante a sessão) e **nunca** são
+  persistidos nem devolvidos em mensagens — ver "Media"/Persistência acima.
+  A bridge converte para o formato do upstream e devolve a `Message` sem
+  bytes (com `url`/`id`/`mimeType`/`durationMs`/`waveform` quando os tiver).
 
 **Transporte stdio (M2 — desktop, zero portas):** com `transport: "sidecar"`
 (manifesto) e o harness a correr com `STRAWBERRY_TRANSPORT=stdio`, os mesmos
@@ -196,6 +240,12 @@ descarregar e registar.
   — o supervisor só aceita `localBridgeDir` contido nessa pasta. Correm em
   stdio (M2), zero portas. Reinstalar/atualizar substitui a pasta (staging +
   rename; em caso de erro nada fica a meio).
+- **Manifesto atualizado sem reinstalar**: no arranque do desktop a app relê
+  `.strawberry-extensions/<id>/manifest.json` de cada extensão instalada com
+  bridge local e substitui o snapshot guardado (preservando `localBridgeDir`).
+  Campos novos como `formatting` ou `capabilities` passam a valer mesmo que a
+  versão do manifesto não tenha mudado; manifestos ausentes/inválidos mantêm o
+  snapshot anterior.
 - Limites honestos: no browser um zip não pode correr código — o import
   de pacotes fica desativado com explicação (só bridges remotas); o
   entrypoint tem de ser `server.mjs` (o supervisor arranca esse nome);
@@ -286,36 +336,98 @@ endpoint local). Implementação de referência: `bridges/signal/setup.mjs`
 ### Formatação (`formatting`) — opcional, declarativa
 
 Cada plataforma usa marcadores próprios (WhatsApp: `*negrito*`, `_itálico_`,
-`~riscado~`, ```` ```código``` ````; Signal: `**negrito**`, `*itálico*`,
-`~~riscado~~`, `` `código` `` e sem citação). O manifesto declara o subconjunto
-que a extensão suporta; a app usa **só** esses formatos nas ações de seleção do
-composer e no rendering das bolhas. Formatos omitidos não aparecem ao
+`~riscado~`, ```` ```código``` ```` e `> citação`; Signal: `**negrito**`,
+`*itálico*`, `~~riscado~~`, `` `código` `` e sem citação; Instagram:
+`*negrito*`, `_itálico_`, `~riscado~`, `> citação`; Messenger: `*negrito*`,
+`_itálico_`, `~riscado~`, `` `código` `` e sem citação). O manifesto declara o
+subconjunto que a extensão suporta, o carácter de escape (quando há) e que
+combinações de formatos são permitidas; a app usa **só** esse contrato nas
+ações do composer e no rendering das bolhas. Formatos omitidos não aparecem ao
 utilizador e os respetivos marcadores ficam como texto literal.
 
 ```jsonc
 "formatting": {
-  "bold":          { "type": "wrap", "start": "*",  "end": "*"  },
-  "italic":        { "type": "wrap", "start": "_",  "end": "_"  },
-  "strikethrough": { "type": "wrap", "start": "~",  "end": "~"  },
-  "code":          { "type": "wrap", "start": "```", "end": "```" },
-  "quote":         { "type": "line", "prefix": "> " }
+  "rules": {
+    "bold":          { "type": "wrap", "start": "*",   "end": "*"   },
+    "italic":        { "type": "wrap", "start": "_",   "end": "_"   },
+    "strikethrough": { "type": "wrap", "start": "~",   "end": "~"   },
+    "code":          { "type": "wrap", "start": "```", "end": "```" },
+    "quote":         { "type": "line", "prefix": "> " }
+  },
+  "escape": "\\",
+  "combinations": [["bold", "italic", "strikethrough", "code", "quote"]]
 }
 ```
 
-- Chaves permitidas: `bold`, `italic`, `strikethrough`, `code` (regra
-  `{ "type": "wrap", "start", "end" }`; marcadores não vazios, sem espaços nem
-  caracteres de controlo, máx. 16 caracteres) e `quote` (regra
+- `rules` (obrigatório): chaves `bold`, `italic`, `strikethrough`, `code`
+  (regra `{ "type": "wrap", "start", "end" }`; marcadores não vazios, sem
+  espaços nem caracteres de controlo, máx. 16 caracteres) e `quote` (regra
   `{ "type": "line", "prefix": "> " }`; prefixo não vazio, máx. 16).
-- O texto no contrato da bridge continua a ser **uma string simples** em
-  `Message.text` e nos payloads de envio/edição: a bridge recebe o texto já com
-  a sintaxe declarada no envio/edição e devolve texto com essa sintaxe (a
-  bridge traduz de/para o formato nativo do provider, ex.: segmentos de estilo
-  do Signal). A app não conhece sintaxes nativas.
-- Sem `formatting` (ou objeto vazio) nada muda: comportamento de texto simples.
+- `escape` (opcional): **um único carácter** não vazio, sem espaços nem
+  caracteres de controlo (ex.: `"\\"` no Signal, no Discord ou no template).
+  Só deve ser declarado quando o provider (ou a bridge) entende
+  `escape + marcador` como o marcador literal (estilo Markdown: no Discord
+  `\*\*olá\*\*` mostra `**olá**` literal). Quando existe, o composer mostra o
+  hint **Remover formatação** sobre spans acabados de escrever; ao clicar, a
+  app escapa os marcadores no rascunho (`**olá**` → `\*\*olá\*\*`), sem apagar
+  os asteriscos, para o utilizador poder escolher entre texto formatado e
+  literal. O preview rico mostra os escapes como caracteres discretos e o
+  texto literal. Sem `escape`, a app não inventa escapes e o hint/ação não
+  aparece (ex.: WhatsApp, Instagram e Messenger não implementam escapes com
+  `\`, por isso as respetivas extensões omitem `escape`; uma extensão Discord
+  deve declarar `"escape": "\\"`).
+- `combinations` (opcional): lista de grupos de formatos (cada grupo com ≥ 2
+  formatos declarados em `rules`, sem repetições). Dois formatos podem
+  coexistir se **algum grupo contiver ambos**; `[]` significa que nenhuma
+  combinação é permitida e a omissão mantém o comportamento antigo (todas
+  permitidas). Ao aplicar um formato incompatível com os formatos ativos, a
+  app **substitui** os conflituosos (remove-os antes de aplicar o novo) em vez
+  de desativar o botão. No rendering, um aninhamento não permitido não é
+  aceite: os marcadores internos ficam visíveis como texto com os formatos
+  exteriores válidos. Inclua `quote` nos grupos se citações aceitarem formatos
+  inline (ex.: `["bold", "quote"]`).
+- **Compatibilidade**: a forma antiga, com os formatos diretamente em
+  `formatting` (ex.: `"formatting": { "bold": { ... } }`), continua a ser
+  aceite e é normalizada para `{ "rules": { ... } }`; sem `combinations` todos
+  os formatos combinam, como antes.
+- **Escape no envio e na bridge**: o texto no contrato continua a ser uma
+  **string simples** em `Message.text` e nos payloads de envio/edição. No
+  envio, a app escapa automaticamente os caracteres de marcador que não fazem
+  parte de formatação válida ou que o utilizador escolheu manter como literais
+  (preservando escapes já existentes; nunca duplica escapes). A bridge deve
+  interpretar esses escapes ao traduzir para o formato nativo e, no sentido
+  inverso, escapar marcadores literais no texto simples que devolve à app
+  (ex.: a bridge Signal em `format.mjs` faz isto nos dois sentidos e declara
+  `"escape": "\\"`). A app não conhece sintaxes nativas.
+- **Preview rico e hint de remoção**: enquanto o utilizador escreve, os
+  marcadores declarados são logo mostrados em texto rico no composer (os
+  marcadores ficam discretos para preservar alinhamento e edição; o cursor e o
+  texto mantêm-se sincronizados). Depois de fechar um span de formatação válido
+  e fazer uma pausa curta (~550 ms), aparece por cima do texto formatado um
+  botão **Remover formatação**, apenas quando a extensão declara `escape`. O
+  botão não rouba o foco (Tab foca-o, Escape/clique fora fecham), fecha se o
+  spellcheck abrir e acompanha scroll/resize. Formatações aplicadas pela
+  toolbar de seleção não mostram o hint. Ao clicar, os marcadores do bloco são
+  escapados no rascunho (`**olá**` → `\*\*olá\*\*`), preservando o texto e a
+  posição do cursor; o envio mantém esses escapes e a bridge/provider
+  interpreta-os como texto literal.
 - A app aplica os marcadores no rascunho do composer (seleção + botão direito
-  ou Shift+F10) e renderiza os formatos declarados nas bolhas (incluindo
-  citações por linha e código inline). Realce de pesquisa e links continuam a
-  funcionar dentro do texto formatado.
+  ou Shift+F10, com substituição de formatos incompatíveis) e renderiza os
+  formatos declarados nas bolhas (incluindo citações por linha e código
+  inline). Realce de pesquisa e links continuam a funcionar dentro do texto
+  formatado. Sem `formatting` (ou objeto vazio) nada muda: texto simples.
+
+Caveats por plataforma: no Instagram a sintaxe é reconhecida pelos clientes
+com a formatação de DM (rollout gradual, dependente da conta/versão; o itálico
+só funciona com texto latino/dígitos) e no Messenger os marcadores são
+interpretados no chat em computador — a app móvel pode mostrar o texto com
+marcadores (documentação oficial da Meta). Por isso as extensões WhatsApp,
+Instagram e Messenger não declaram `escape` (os clientes não consomem `\`);
+as três declaram `combinations` com todos os formatos suportados agrupados. No
+Signal os marcadores nunca são enviados ao peer: a bridge traduz para
+`textStyle` do signal-cli (e de volta na entrada), suporta escape e declara
+`"escape": "\\"`; estilos sem equivalente nos formatos core (ex.: spoiler)
+chegam como texto simples.
 
 ### Media (`media` capability) — imagens e anexos
 
@@ -344,6 +456,7 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
   "meta": "PNG · 200 KB",      // fallback legível (bridges antigas)
   "kind": "image",             // "image" | "audio" | "voice" | "file" (opcional)
   "durationMs": 4200,          // opcional (áudio/voz)
+  "waveform": [0.2, 0.8, 0.4], // opcional (voz): picos normalizados 0..1 — ver Bridge v1.6
   "mimeType": "image/png",     // opcional
   "sizeBytes": 204800,         // opcional
   "width": 1282, "height": 752,// opcional (sem isto a app usa 4/3)

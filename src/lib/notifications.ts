@@ -115,18 +115,54 @@ export const useNotificationsStore = create<NotificationsState>()(
 );
 
 // --- Foco da janela -------------------------------------------------------
+// No browser os eventos DOM bastam; no Tauri o WebView2 pode continuar a
+// dizer `visible`/`hasFocus` com a janela minimizada (sem blur nem
+// visibilitychange no DOM), pelo que aí o estado nativo da janela é que
+// manda (foco + minimizada) — sem isto, uma mensagem na conversa aberta era
+// silenciada mesmo minimizada, como se estivesse a vê-la.
 let focusTrackingInit = false;
 let windowFocused = true;
+/** Incrementa a cada mudança de foco: invalida leituras nativas já ultrapassadas. */
+let focusSeq = 0;
+function setWindowFocused(v: boolean): void {
+  focusSeq++;
+  windowFocused = v;
+}
+async function initTauriFocusTracking(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const w = getCurrentWindow();
+    const syncNative = async () => {
+      const seq = focusSeq;
+      try {
+        const [focused, minimized] = await Promise.all([w.isFocused(), w.isMinimized()]);
+        if (seq === focusSeq) windowFocused = focused && !minimized;
+      } catch { /* sem estado nativo: fica o rastreio DOM */ }
+    };
+    void syncNative();
+    await w.onFocusChanged(({ payload }) => {
+      setWindowFocused(payload);
+      // O payload pode chegar antes de o SO concluir um restauro a partir de
+      // minimizada: confirmar com o estado nativo atual.
+      if (payload) void syncNative();
+    });
+    // Minimizar/restaurar também passa por um resize nativo; cobrir o caso
+    // em que a mudança de foco não é emitida (ex.: minimizada no macOS).
+    await w.onResized(() => { void syncNative(); });
+  } catch { /* sem janela nativa: fica o rastreio DOM */ }
+}
 function initFocusTracking(): void {
   if (focusTrackingInit || typeof window === "undefined") return;
   focusTrackingInit = true;
   windowFocused = document.hasFocus();
-  window.addEventListener("focus", () => (windowFocused = true));
-  window.addEventListener("blur", () => (windowFocused = false));
+  window.addEventListener("focus", () => setWindowFocused(true));
+  window.addEventListener("blur", () => setWindowFocused(false));
   document.addEventListener("visibilitychange", () => {
-    windowFocused = document.visibilityState === "visible" && document.hasFocus();
+    setWindowFocused(document.visibilityState === "visible" && document.hasFocus());
   });
+  if (isTauriRuntime()) void initTauriFocusTracking();
 }
+initFocusTracking();
 export function isWindowFocused(): boolean {
   initFocusTracking();
   return windowFocused && document.visibilityState === "visible";

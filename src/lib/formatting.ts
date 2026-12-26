@@ -15,7 +15,21 @@ export type WrapFormatRule = { type: "wrap"; start: string; end: string };
 export type LineFormatRule = { type: "line"; prefix: string };
 export type FormatRule = WrapFormatRule | LineFormatRule;
 
-export type TextFormatting = Partial<Record<TextFormat, FormatRule>>;
+export type TextFormattingRules = Partial<Record<TextFormat, FormatRule>>;
+
+/**
+ * Formatação declarada no manifesto. A forma canónica é um objeto com `rules`
+ * e opcionalmente `escape` (carácter que escapou marcadores literais) e
+ * `combinations` (grupos de formatos que podem ser combinados). A forma antiga
+ * (mapa direto formato → regra) continua a ser aceite por compatibilidade.
+ */
+export interface TextFormattingSpec {
+  rules: TextFormattingRules;
+  escape?: string;
+  combinations?: TextFormat[][];
+}
+
+export type TextFormatting = TextFormattingSpec | TextFormattingRules;
 
 /** Marcadores são curtos: no máximo 16 code units. */
 export const MAX_FORMAT_MARKER_LENGTH = 16;
@@ -25,6 +39,25 @@ const WHITESPACE_RE = /\s/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFormattingSpec(formatting: TextFormatting): formatting is TextFormattingSpec {
+  return isRecord((formatting as { rules?: unknown }).rules);
+}
+
+export function isValidFormatEscape(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length === 1 &&
+    !CONTROL_RE.test(value) &&
+    !WHITESPACE_RE.test(value)
+  );
+}
+
+/** Regras válidas de uma declaração (aceita a forma antiga e a forma nova). */
+export function getTextFormattingRules(formatting: TextFormatting | undefined): TextFormattingRules {
+  if (!formatting) return {};
+  return isFormattingSpec(formatting) ? formatting.rules : formatting;
 }
 
 export function isTextFormat(value: unknown): value is TextFormat {
@@ -60,12 +93,12 @@ export function isValidFormatRule(format: TextFormat, rule: unknown): rule is Fo
   return true;
 }
 
-/** Devolve as regras válidas presentes no objeto de formatação. */
-function validRules(formatting: TextFormatting | undefined): Partial<Record<TextFormat, FormatRule>> {
-  const out: Partial<Record<TextFormat, FormatRule>> = {};
-  if (!formatting) return out;
+/** Devolve as regras válidas presentes na declaração de formatação. */
+function validRules(formatting: TextFormatting | undefined): TextFormattingRules {
+  const out: TextFormattingRules = {};
+  const rules = getTextFormattingRules(formatting);
   for (const format of TEXT_FORMATS) {
-    const candidate = (formatting as Record<string, unknown>)[format];
+    const candidate = (rules as Record<string, unknown>)[format];
     if (isValidFormatRule(format, candidate)) out[format] = candidate;
   }
   return out;
@@ -73,7 +106,107 @@ function validRules(formatting: TextFormatting | undefined): Partial<Record<Text
 
 export function hasTextFormatting(formatting: TextFormatting | undefined): formatting is TextFormatting {
   if (!formatting) return false;
-  return TEXT_FORMATS.some((format) => formatting[format] !== undefined);
+  return TEXT_FORMATS.some((format) => validRules(formatting)[format] !== undefined);
+}
+
+interface ResolvedFormatting {
+  rules: TextFormattingRules;
+  escape: string | null;
+  /** `null` = todas as combinações permitidas; `[]` = nenhuma. */
+  combinations: TextFormat[][] | null;
+  /** Caracteres que podem ser escapados no parser (início/fim de marcadores). */
+  escapable: Set<string>;
+  /** Caracteres que o envio automático deve escapar quando forem literais. */
+  autoEscape: Set<string>;
+}
+
+function resolveFormatting(formatting: TextFormatting | undefined): ResolvedFormatting {
+  const rules = validRules(formatting);
+  let escape: string | null = null;
+  let combinations: TextFormat[][] | null = null;
+  if (formatting && isFormattingSpec(formatting)) {
+    if (isValidFormatEscape(formatting.escape)) escape = formatting.escape;
+    if (Array.isArray(formatting.combinations)) {
+      const groups: TextFormat[][] = [];
+      for (const group of formatting.combinations) {
+        if (!Array.isArray(group)) continue;
+        const valid: TextFormat[] = [];
+        for (const format of group) {
+          if (isTextFormat(format) && rules[format] && !valid.includes(format)) valid.push(format);
+        }
+        if (valid.length >= 2) groups.push(valid);
+      }
+      combinations = groups;
+    }
+  }
+  const escapable = new Set<string>();
+  const autoEscape = new Set<string>();
+  for (const format of TEXT_FORMATS) {
+    const rule = rules[format];
+    if (!rule) continue;
+    if (rule.type === "wrap") {
+      if (rule.start.length > 0) escapable.add(rule.start[0]);
+      if (rule.end.length > 0) escapable.add(rule.end[0]);
+      if (isUniformString(rule.start)) autoEscape.add(rule.start[0]);
+    } else if (rule.type === "line") {
+      const first = rule.prefix.trimStart()[0];
+      if (first) {
+        escapable.add(first);
+        autoEscape.add(first);
+      }
+    }
+  }
+  return { rules, escape, combinations, escapable, autoEscape };
+}
+
+function formatsCompatible(resolved: ResolvedFormatting, a: TextFormat, b: TextFormat): boolean {
+  if (a === b) return true;
+  if (resolved.combinations === null) return true;
+  return resolved.combinations.some((group) => group.includes(a) && group.includes(b));
+}
+
+function acceptedWithActive(
+  resolved: ResolvedFormatting,
+  format: TextFormat,
+  active: Set<TextFormat>,
+): boolean {
+  for (const other of active) {
+    if (!formatsCompatible(resolved, format, other)) return false;
+  }
+  return true;
+}
+
+/** Carácter de escape declarado (ou `null` se o provider não suportar escape). */
+export function getTextFormattingEscape(formatting: TextFormatting | undefined): string | null {
+  return resolveFormatting(formatting).escape;
+}
+
+/** Caracteres que o parser reconhece como escapáveis (início/fim de marcadores). */
+export function getTextFormattingEscapableChars(
+  formatting: TextFormatting | undefined,
+): Set<string> {
+  return new Set(resolveFormatting(formatting).escapable);
+}
+
+/** Indica se dois formatos podem coexistir no mesmo texto. */
+export function areTextFormatsCompatible(
+  formatting: TextFormatting | undefined,
+  a: TextFormat,
+  b: TextFormat,
+): boolean {
+  const resolved = resolveFormatting(formatting);
+  if (!resolved.rules[a] || !resolved.rules[b]) return a === b;
+  return formatsCompatible(resolved, a, b);
+}
+
+/** Formatos ativos que teriam de sair para aplicar `format`. */
+export function getConflictingTextFormats(
+  formatting: TextFormatting | undefined,
+  activeFormats: TextFormat[],
+  format: TextFormat,
+): TextFormat[] {
+  const resolved = resolveFormatting(formatting);
+  return activeFormats.filter((other) => other !== format && !formatsCompatible(resolved, format, other));
 }
 
 function isWhitespace(ch: string | undefined): boolean {
@@ -183,9 +316,30 @@ interface FormatNode {
   kind: "format";
   format: TextFormat;
   children: FormatNodeChild[];
+  /** Início do marcador de abertura. */
   start: number;
+  /** Fim do marcador de abertura (= início do conteúdo). */
+  openEnd: number;
+  /** Início do marcador de fecho. */
+  closeStart: number;
+  /** Fim do marcador de fecho. */
   end: number;
   lastVisible: string;
+}
+
+/** Ocorrência completa e válida de formatação num texto. */
+export interface FormatSpan {
+  /** Offset inicial (inclui o marcador de abertura/prefixo). */
+  start: number;
+  /** Offset final exclusivo (inclui o marcador de fecho). */
+  end: number;
+  contentStart: number;
+  contentEnd: number;
+  formats: TextFormat[];
+  /** Identidade estável baseada na sintaxe original do span. */
+  key: string;
+  /** Pares de marcadores de sintaxe que o parser reconheceu. */
+  markerRanges: Array<{ start: number; end: number }>;
 }
 
 type FormatNodeChild = TextNode | FormatNode;
@@ -258,11 +412,13 @@ function parseInline(
   regionStart: number,
   regionEnd: number,
   baseFormats: TextFormat[],
-  rules: Partial<Record<TextFormat, FormatRule>>,
+  resolved: ResolvedFormatting,
   runTable: RunTable,
   out: FormattedSegment[],
+  spans: FormatSpan[],
 ): void {
   if (regionStart >= regionEnd) return;
+  const { rules, escape, escapable } = resolved;
 
   const root = makeFrame(null, null, null, regionStart, regionStart);
   const stack: Frame[] = [root];
@@ -277,7 +433,7 @@ function parseInline(
 
   const top = () => stack[stack.length - 1]!;
 
-  const closeTop = (closeEnd: number) => {
+  const closeTop = (closeStart: number, closeEnd: number) => {
     const frame = stack.pop()!;
     const parent = top();
     const node: FormatNode = {
@@ -285,6 +441,8 @@ function parseInline(
       format: frame.format!,
       children: frame.children,
       start: frame.openStart,
+      openEnd: frame.openEnd,
+      closeStart,
       end: closeEnd,
       lastVisible: frame.lastVisible,
     };
@@ -295,6 +453,13 @@ function parseInline(
   while (pos < regionEnd) {
     const frame = top();
     let consumed = 0;
+
+    // 0) Escape declarado: `escape + marcador` produz o marcador literal.
+    if (escape && source[pos] === escape && pos + 1 < regionEnd && escapable.has(source[pos + 1]!)) {
+      pushText(top(), source[pos + 1]!, pos + 1, pos + 2);
+      pos += 2;
+      continue;
+    }
 
     // 1) Fecho do formato aberto no topo.
     if (frame.format && frame.rule) {
@@ -310,7 +475,7 @@ function parseInline(
           const runLength = countRunForward(source, pos, regionEnd, ch);
           if (runLength >= frame.run.length) {
             const closeEnd = pos + frame.run.length;
-            closeTop(closeEnd);
+            closeTop(pos, closeEnd);
             consumed = frame.run.length;
           }
         }
@@ -323,7 +488,7 @@ function parseInline(
           frame.hasContent &&
           !isWhitespace(frame.lastVisible)
         ) {
-          closeTop(pos + endMarker.length);
+          closeTop(pos, pos + endMarker.length);
           consumed = endMarker.length;
         }
       }
@@ -420,8 +585,9 @@ function parseInline(
     for (const child of frame.children) pushNode(parent, child);
   }
 
-  // Emissão em segmentos planos com os formatos ativos. Cada nível usa um
-  // conjunto próprio para formatos repetidos/aninhados não interferirem.
+  // Emissão em segmentos planos com os formatos ativos. Formatos que violam
+  // `combinations` são ignorados (os seus marcadores ficam literais para o
+  // renderer e para o escape no envio).
   const emit = (nodes: FormatNodeChild[], active: Set<TextFormat>) => {
     for (const node of nodes) {
       if (node.kind === "text") {
@@ -430,8 +596,46 @@ function parseInline(
         out.push({ text: node.text, start: node.start, end: node.end, formats });
         continue;
       }
+      const accepted = acceptedWithActive(resolved, node.format, active);
+      if (!accepted) {
+        // Combinação não permitida: os marcadores deste nó ficam visíveis como
+        // texto literal (mantendo os formatos exteriores ativos).
+        const formats = TEXT_FORMATS.filter((format) => active.has(format));
+        if (node.openEnd > node.start) {
+          out.push({
+            text: source.slice(node.start, node.openEnd),
+            start: node.start,
+            end: node.openEnd,
+            formats,
+          });
+        }
+        emit(node.children, active);
+        if (node.end > node.closeStart) {
+          out.push({
+            text: source.slice(node.closeStart, node.end),
+            start: node.closeStart,
+            end: node.end,
+            formats,
+          });
+        }
+        continue;
+      }
       const next = new Set(active);
       next.add(node.format);
+      const formats = TEXT_FORMATS.filter((format) => next.has(format));
+      const key = `${formats.join("+")}:${source.slice(node.start, node.end)}`;
+      spans.push({
+        start: node.start,
+        end: node.end,
+        contentStart: node.openEnd,
+        contentEnd: node.closeStart,
+        formats,
+        key,
+        markerRanges: [
+          { start: node.start, end: node.openEnd },
+          { start: node.closeStart, end: node.end },
+        ],
+      });
       emit(node.children, next);
     }
   };
@@ -449,11 +653,23 @@ export function parseFormattedText(
   text: string,
   formatting: TextFormatting | undefined,
 ): FormattedSegment[] {
-  const rules = validRules(formatting);
+  return parseDocument(text, formatting).segments;
+}
+
+interface ParsedDocument {
+  segments: FormattedSegment[];
+  spans: FormatSpan[];
+}
+
+function parseDocument(text: string, formatting: TextFormatting | undefined): ParsedDocument {
+  const resolved = resolveFormatting(formatting);
+  const rules = resolved.rules;
   const hasRules = TEXT_FORMATS.some((format) => rules[format] !== undefined);
   if (!hasRules) {
-    if (!text) return [];
-    return [{ text, start: 0, end: text.length, formats: [] }];
+    return {
+      segments: text ? [{ text, start: 0, end: text.length, formats: [] }] : [],
+      spans: [],
+    };
   }
 
   const runTable = buildRunTable(rules);
@@ -504,16 +720,30 @@ export function parseFormattedText(
     }
   };
 
+  const spans: FormatSpan[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
+    if (line.formats.includes("quote") && text.slice(line.contentStart, line.end).trim()) {
+      const key = `quote:${text.slice(line.start, line.end)}`;
+      spans.push({
+        start: line.start,
+        end: line.end,
+        contentStart: line.contentStart,
+        contentEnd: line.end,
+        formats: ["quote"],
+        key,
+        markerRanges: [{ start: line.start, end: line.contentStart }],
+      });
+    }
     parseInline(
       text,
       line.contentStart,
       line.end,
       line.formats,
-      rules,
+      resolved,
       runTable,
       out,
+      spans,
     );
     if (line.end < text.length) {
       const next = lines[index + 1];
@@ -524,6 +754,75 @@ export function parseFormattedText(
     }
   }
 
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  return { segments: out, spans };
+}
+
+/**
+ * Devolve todos os spans de formatação completos e válidos (incluindo
+ * aninhados). Usado pelo popover de sugestão e pelo escape no envio.
+ */
+export function findFormattingSpans(
+  text: string,
+  formatting: TextFormatting | undefined,
+): FormatSpan[] {
+  return parseDocument(text, formatting).spans;
+}
+
+/**
+ * Aplica o escape declarado aos marcadores que devem chegar literais ao
+ * provider. `literalSpanKeys` identifica spans que o utilizador escolheu
+ * manter como texto; os restantes mantêm a sintaxe de formatação. Texto já
+ * escapado (ex.: `\\*`) não é escapado outra vez. Sem `escape` declarado, o
+ * texto é devolvido tal como está.
+ */
+export function escapeFormattingForSend(
+  text: string,
+  formatting: TextFormatting | undefined,
+  literalSpanKeys: Iterable<string> = [],
+): string {
+  const resolved = resolveFormatting(formatting);
+  const escape = resolved.escape;
+  if (!escape || !text) return text;
+
+  const literalKeys = new Set(literalSpanKeys);
+  const { spans } = parseDocument(text, formatting);
+  const literalSpans = spans.filter((span) => literalKeys.has(span.key));
+  const insideLiteral = (start: number, end: number) =>
+    literalSpans.some((literal) => start >= literal.start && end <= literal.end);
+  const syntax = new Set<number>();
+  // Os marcadores dos spans que mantêm formatação não são escapados. Quando
+  // um span exterior é literal, todos os seus marcadores (incluindo aninhados)
+  // são escapados; os marcadores soltos/literais restantes também.
+  for (const span of spans) {
+    if (literalKeys.has(span.key) || insideLiteral(span.start, span.end)) continue;
+    for (const range of span.markerRanges) {
+      for (let i = range.start; i < range.end; i++) syntax.add(i);
+    }
+  }
+  return escapeLiteralMarkers(text, formatting, syntax, escape);
+}
+
+function escapeLiteralMarkers(
+  text: string,
+  formatting: TextFormatting | undefined,
+  syntax: Set<number>,
+  escape: string,
+): string {
+  const resolved = resolveFormatting(formatting);
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const ch = text[pos]!;
+    if (ch === escape && pos + 1 < text.length && resolved.escapable.has(text[pos + 1]!)) {
+      out += ch + text[pos + 1]!;
+      pos += 2;
+      continue;
+    }
+    if (!syntax.has(pos) && resolved.autoEscape.has(ch)) out += escape;
+    out += ch;
+    pos++;
+  }
   return out;
 }
 
@@ -1018,10 +1317,47 @@ export function applyTextFormat(
   const rule = rules[format];
   if (!rule) return { text, selectionStart: s, selectionEnd: e };
 
-  if (rule.type === "line") {
-    return toggleLineRange(text, s, e, rule.prefix);
+  // Se o formato não está ativo e entra em conflito com formatos ativos na
+  // seleção, substitui-os (remove primeiro os conflituosos).
+  const active = getActiveTextFormats(text, s, e, formatting);
+  let baseText = text;
+  let baseStart = s;
+  let baseEnd = e;
+  if (!active.includes(format)) {
+    const conflicts = getConflictingTextFormats(formatting, active, format);
+    if (conflicts.length > 0) {
+      for (const conflict of conflicts) {
+        const removed = applySingleTextFormat(
+          baseText,
+          baseStart,
+          baseEnd,
+          conflict,
+          formatting,
+          rules,
+        );
+        baseText = removed.text;
+        baseStart = removed.selectionStart;
+        baseEnd = removed.selectionEnd;
+      }
+    }
   }
-  return toggleWrapRange(text, s, e, format, rule, formatting, rules, buildRunTable(rules));
+  return applySingleTextFormat(baseText, baseStart, baseEnd, format, formatting, rules);
+}
+
+function applySingleTextFormat(
+  text: string,
+  start: number,
+  end: number,
+  format: TextFormat,
+  formatting: TextFormatting,
+  rules: TextFormattingRules,
+): AppliedTextFormat {
+  const rule = rules[format];
+  if (!rule) return { text, selectionStart: start, selectionEnd: end };
+  if (rule.type === "line") {
+    return toggleLineRange(text, start, end, rule.prefix);
+  }
+  return toggleWrapRange(text, start, end, format, rule, formatting, rules, buildRunTable(rules));
 }
 
 function lineHasPrefix(line: string, prefix: string): boolean {

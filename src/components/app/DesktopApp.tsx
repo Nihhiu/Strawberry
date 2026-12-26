@@ -20,6 +20,15 @@ import { useBridgePerformance } from "../../lib/bridgePerformance";
 export function DesktopApp() {
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
   const syncConnectedAccounts = useAppStore((s) => s.syncConnectedAccounts);
+  const refreshInstalledExtensionManifests = useAppStore(
+    (s) => s.refreshInstalledExtensionManifests,
+  );
+
+  // Relê os manifestos instalados no disco (campos novos como `formatting`
+  // passam a valer sem reinstalar a extensão).
+  useEffect(() => {
+    void refreshInstalledExtensionManifests();
+  }, [refreshInstalledExtensionManifests]);
 
   // Entrega local dos agendados enquanto a app está aberta (e recupera os
   // que ficaram dentro da janela de tolerância durante o fecho).

@@ -1,0 +1,453 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+  type PointerEvent as ReactPointerEvent,
+  type SyntheticEvent,
+} from "react";
+import { Paperclip, Pause, Play } from "lucide-react";
+import { cn } from "../../../lib/cn";
+import { useI18n } from "../../../lib/i18n";
+
+export interface VoiceNotePlayerProps {
+  url?: string;
+  waveform?: number[];
+  durationMs?: number;
+  mimeType?: string;
+  compact?: boolean;
+}
+
+const BAR_COUNT = 40;
+const COMPACT_BAR_COUNT = 28;
+
+/** Registo dos callbacks de pausa: só uma nota toca de cada vez. */
+const activePlayers = new Set<() => void>();
+
+/** Picos já descodificados (url+barCount -> picos), para não redescodificar. */
+const decodedPeaksCache = new Map<string, number[]>();
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function cacheKey(url: string, barCount: number): string {
+  return `${url}#${barCount}`;
+}
+
+/** Normaliza qualquer fonte de picos para exatamente `barCount` barras:
+ *  amostras a mais viram o máximo do seu intervalo; a menos, interpolam. */
+function normalizePeaks(source: readonly number[], barCount: number): number[] {
+  if (barCount <= 0) return [];
+  const clean = source.map((v) => clamp01(v));
+  if (clean.length === 0) return new Array<number>(barCount).fill(0);
+  if (clean.length === barCount) return clean;
+  if (clean.length > barCount) {
+    return Array.from({ length: barCount }, (_, i) => {
+      const start = Math.floor((i * clean.length) / barCount);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * clean.length) / barCount));
+      let peak = 0;
+      for (let j = start; j < end && j < clean.length; j++) {
+        peak = Math.max(peak, clean[j] ?? 0);
+      }
+      return peak;
+    });
+  }
+  return Array.from({ length: barCount }, (_, i) => {
+    const pos = barCount === 1 ? 0 : (i * (clean.length - 1)) / (barCount - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    const frac = pos - lo;
+    const a = clean[lo] ?? 0;
+    const b = clean[hi] ?? a;
+    return a + (b - a) * frac;
+  });
+}
+
+function hashSeed(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Barras pseudo-deterministas quando não há picos reais: a seed (duração +
+ *  url/mime) mantém a forma estável entre renders da mesma nota. */
+function pseudoPeaks(barCount: number, seedText: string): number[] {
+  const random = mulberry32(hashSeed(seedText));
+  return Array.from({ length: barCount }, (_, i) => {
+    const t = barCount <= 1 ? 0.5 : i / (barCount - 1);
+    const envelope = 0.55 + 0.45 * Math.sin(Math.PI * t);
+    const value = (0.3 + 0.7 * random()) * envelope;
+    return clamp01(0.14 + value * 0.86);
+  });
+}
+
+/** Fecha um AudioContext sem rejeitar se já estiver fechado (ex.: desmontagem
+ *  a meio da descodificação + `finally` do helper). */
+function closeContext(ctx: AudioContext | null): void {
+  if (!ctx) return;
+  try {
+    void ctx.close().catch(() => undefined);
+  } catch {
+    /* já fechado */
+  }
+}
+
+function peaksFromBuffer(buffer: AudioBuffer, barCount: number): number[] {
+  const channelCount = Math.min(buffer.numberOfChannels, 2);
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < channelCount; ch++) {
+    const data = buffer.getChannelData(ch);
+    if (data.length > 0) channels.push(data);
+  }
+  const total = channels[0]?.length ?? 0;
+  if (total === 0 || barCount <= 0) return new Array<number>(barCount).fill(0);
+  const peaks = new Array<number>(barCount).fill(0);
+  let globalMax = 0;
+  for (let i = 0; i < barCount; i++) {
+    const start = Math.floor((i * total) / barCount);
+    const end = Math.max(start + 1, Math.floor(((i + 1) * total) / barCount));
+    let peak = 0;
+    for (const data of channels) {
+      const limit = Math.min(end, data.length);
+      for (let j = start; j < limit; j++) {
+        const abs = Math.abs(data[j] ?? 0);
+        if (abs > peak) peak = abs;
+      }
+    }
+    peaks[i] = peak;
+    if (peak > globalMax) globalMax = peak;
+  }
+  if (globalMax <= 0) return peaks;
+  return peaks.map((peak) => peak / globalMax);
+}
+
+/** Descodificação preguiçosa dos picos reais a partir da URL. O contexto é
+ *  fechado sempre (sucesso, falha ou desmontagem registada pelo chamador);
+ *  qualquer falha devolve `null` e o chamador mantém as barras pseudo. */
+async function decodePeaksFromUrl(
+  url: string,
+  barCount: number,
+  registerContext: (ctx: AudioContext | null) => void,
+): Promise<number[] | null> {
+  const key = cacheKey(url, barCount);
+  const cached = decodedPeaksCache.get(key);
+  if (cached) return cached;
+  const AudioContextCtor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextCtor) return null;
+  let ctx: AudioContext | null = null;
+  try {
+    ctx = new AudioContextCtor();
+    registerContext(ctx);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`media ${response.status}`);
+    const arrayBuffer = await response.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    const peaks = peaksFromBuffer(decoded, barCount);
+    decodedPeaksCache.set(key, peaks);
+    return peaks;
+  } catch {
+    return null;
+  } finally {
+    closeContext(ctx);
+    registerContext(null);
+  }
+}
+
+function formatClock(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(sec / 60);
+  const seconds = sec % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
+  const { url, waveform, durationMs, mimeType, compact = false } = props;
+  const { t } = useI18n();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const decodeCtxRef = useRef<AudioContext | null>(null);
+  const decodeAttemptedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const urlRef = useRef(url);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [metadataDurationSec, setMetadataDurationSec] = useState<number | undefined>(undefined);
+  const [hasError, setHasError] = useState(false);
+  const [decodedPeaks, setDecodedPeaks] = useState<number[] | null>(null);
+
+  const barCount = compact ? COMPACT_BAR_COUNT : BAR_COUNT;
+  const totalDurationSec =
+    metadataDurationSec ??
+    (durationMs != null && durationMs > 0 ? durationMs / 1000 : undefined);
+  const progress =
+    totalDurationSec != null && totalDurationSec > 0
+      ? clamp01(currentTimeSec / totalDurationSec)
+      : 0;
+
+  const pauseSelf = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      try {
+        audio.pause();
+      } catch {
+        /* elemento já libertado */
+      }
+    }
+    setIsPlaying(false);
+  }, []);
+
+  const registerDecodeContext = useCallback((ctx: AudioContext | null) => {
+    decodeCtxRef.current = ctx;
+  }, []);
+
+  // Registo para a regra "só um player de cada vez" + limpeza na desmontagem:
+  // pausa o áudio, fecha um contexto de descodificação em curso e impede
+  // setStates tardios de uma descodificação que acabe depois da desmontagem.
+  useEffect(() => {
+    mountedRef.current = true;
+    activePlayers.add(pauseSelf);
+    return () => {
+      mountedRef.current = false;
+      activePlayers.delete(pauseSelf);
+      pauseSelf();
+      closeContext(decodeCtxRef.current);
+      decodeCtxRef.current = null;
+    };
+  }, [pauseSelf]);
+
+  // Nova URL = novo áudio: repõe tempo/erro e reaproveita picos descodificados.
+  useEffect(() => {
+    urlRef.current = url;
+    decodeAttemptedRef.current = false;
+    setIsPlaying(false);
+    setCurrentTimeSec(0);
+    setMetadataDurationSec(undefined);
+    setHasError(false);
+    setDecodedPeaks(url ? (decodedPeaksCache.get(cacheKey(url, barCount)) ?? null) : null);
+    // barCount só muda com `compact`; o re-normalizar dos picos é do useMemo abaixo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
+
+  const peaks = useMemo<number[]>(() => {
+    if (waveform && waveform.length > 0) return normalizePeaks(waveform, barCount);
+    if (decodedPeaks && decodedPeaks.length > 0) return normalizePeaks(decodedPeaks, barCount);
+    return pseudoPeaks(barCount, `${durationMs ?? ""}|${url ?? ""}|${mimeType ?? ""}`);
+  }, [waveform, decodedPeaks, barCount, durationMs, url, mimeType]);
+
+  /** Descodificação preguiçosa: só após o primeiro play desta instância e só
+   *  quando não há picos do prop nem descodificados em cache. */
+  const maybeDecodePeaks = useCallback(async () => {
+    if (!url || (waveform && waveform.length > 0) || decodeAttemptedRef.current) return;
+    const cached = decodedPeaksCache.get(cacheKey(url, barCount));
+    if (cached) {
+      setDecodedPeaks(cached);
+      return;
+    }
+    decodeAttemptedRef.current = true;
+    const decoded = await decodePeaksFromUrl(url, barCount, registerDecodeContext);
+    if (!mountedRef.current || urlRef.current !== url || !decoded) return;
+    setDecodedPeaks(decoded);
+  }, [url, waveform, barCount, registerDecodeContext]);
+
+  const handleTogglePlay = useCallback(async () => {
+    const audio = audioRef.current;
+    if (!audio || !url || hasError) return;
+    if (isPlaying || !audio.paused) {
+      audio.pause();
+      setIsPlaying(false);
+      return;
+    }
+    for (const pauseOther of activePlayers) {
+      if (pauseOther !== pauseSelf) pauseOther();
+    }
+    try {
+      if (audio.ended) {
+        audio.currentTime = 0;
+        setCurrentTimeSec(0);
+      }
+      await audio.play();
+      if (!mountedRef.current) return;
+      setIsPlaying(true);
+      void maybeDecodePeaks();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setIsPlaying(false);
+      // AbortError = play interrompido por uma pausa (outro player): não é
+      // um áudio inutilizável, por isso não cai para o chip de fallback.
+      const aborted = error instanceof DOMException && error.name === "AbortError";
+      if (!aborted) setHasError(true);
+    }
+  }, [url, hasError, isPlaying, pauseSelf, maybeDecodePeaks]);
+
+  const handleLoadedMetadata = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(audio.duration)) {
+      setMetadataDurationSec(audio.duration);
+    }
+    if (audio) setCurrentTimeSec(audio.currentTime);
+  }, []);
+
+  const handleTimeUpdate = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    setCurrentTimeSec(audio.currentTime);
+    if (Number.isFinite(audio.duration)) setMetadataDurationSec(audio.duration);
+  }, []);
+
+  const handleEnded = useCallback(() => {
+    const audio = audioRef.current;
+    setIsPlaying(false);
+    if (audio && Number.isFinite(audio.duration)) {
+      setCurrentTimeSec(audio.duration);
+      setMetadataDurationSec(audio.duration);
+    }
+  }, []);
+
+  const handleAudioError = useCallback((event: SyntheticEvent<HTMLAudioElement>) => {
+    setIsPlaying(false);
+    // MEDIA_ERR_ABORTED (1): pausa/abort durante load ou troca de src — não
+    // invalida o áudio; os restantes erros mostram o fallback.
+    if (event.currentTarget.error?.code !== 1) setHasError(true);
+  }, []);
+
+  const handleSeekPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const audio = audioRef.current;
+      if (!audio || !url) return;
+      const total =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : totalDurationSec;
+      if (total == null || total <= 0) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const proportion = clamp01((event.clientX - rect.left) / rect.width);
+      try {
+        audio.currentTime = proportion * total;
+        setCurrentTimeSec(audio.currentTime);
+      } catch {
+        /* seek indisponível enquanto os metadados carregam */
+      }
+    },
+    [url, totalDurationSec],
+  );
+
+  // Sem URL utilizável (ou áudio que falha ao tocar): chip de fallback no
+  // mesmo espírito do chip de anexo da bolha, nunca um player partido.
+  if (!url || hasError) {
+    return (
+      <span
+        className={cn(
+          "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
+          compact ? "text-[11px]" : undefined,
+          "bg-inset text-ink-secondary",
+        )}
+      >
+        <Paperclip className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 flex-1 truncate font-medium">{t("chat.voiceNote")}</span>
+        {durationMs != null ? (
+          <span className="shrink-0 font-mono tabular-nums opacity-70">
+            {formatClock(durationMs / 1000)}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
+
+  const currentLabel = formatClock(currentTimeSec);
+  const totalLabel = totalDurationSec != null ? formatClock(totalDurationSec) : null;
+  const timeLabel = compact
+    ? currentTimeSec > 0 || isPlaying
+      ? currentLabel
+      : (totalLabel ?? currentLabel)
+    : totalLabel
+      ? `${currentLabel} / ${totalLabel}`
+      : currentLabel;
+
+  return (
+    <div className={cn("flex items-center", compact ? "gap-2" : "gap-2.5")}>
+      <button
+        type="button"
+        aria-label={isPlaying ? t("chat.voicePause") : t("chat.voicePlay")}
+        onClick={() => {
+          void handleTogglePlay();
+        }}
+        style={{ backgroundColor: "var(--aurora-1)" }}
+        className={cn(
+          "focus-aura inline-flex shrink-0 items-center justify-center rounded-full text-white transition-transform outline-none active:scale-95",
+          compact ? "size-8" : "size-9",
+        )}
+      >
+        {isPlaying ? (
+          <Pause className="size-4" fill="currentColor" aria-hidden />
+        ) : (
+          <Play className="size-4 translate-x-[1px]" fill="currentColor" aria-hidden />
+        )}
+      </button>
+      <div
+        aria-hidden="true"
+        onPointerDown={handleSeekPointerDown}
+        className={cn(
+          "flex min-w-0 flex-1 cursor-pointer items-center gap-[2px]",
+          compact ? "h-6" : "h-8",
+        )}
+      >
+        {peaks.map((peak, index) => {
+          const played = progress >= (index + 0.5) / peaks.length;
+          return (
+            <span
+              key={index}
+              className="min-w-[2px] flex-1 rounded-full transition-colors duration-150"
+              style={{
+                height: `${Math.round(18 + clamp01(peak) * 82)}%`,
+                backgroundColor: played
+                  ? "var(--aurora-1)"
+                  : "color-mix(in srgb, currentColor 30%, transparent)",
+              }}
+            />
+          );
+        })}
+      </div>
+      <span
+        className={cn(
+          "shrink-0 font-mono tabular-nums opacity-80",
+          compact ? "text-[10px]" : "text-[11px]",
+        )}
+      >
+        {timeLabel}
+      </span>
+      <audio
+        ref={audioRef}
+        hidden
+        preload="metadata"
+        src={url}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onTimeUpdate={handleTimeUpdate}
+        onEnded={handleEnded}
+        onLoadedMetadata={handleLoadedMetadata}
+        onError={handleAudioError}
+      />
+    </div>
+  );
+}

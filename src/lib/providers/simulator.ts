@@ -197,11 +197,71 @@ function msg(
   };
 }
 
+// Nota de voz de demonstração: WAV minúsculo/sample-rate baixo gerado em
+// código (tom senoidal mono de 600 ms a 8 kHz, PCM 16-bit) para o player ter
+// áudio real sem literais enormes no fonte. Picos acompanham a mesma
+// envolvente usada no sinal, em 0..1.
+function seedVoiceNote(): { url: string; waveform: number[]; durationMs: number; sizeBytes: number } {
+  const durationMs = 600;
+  const sampleRate = 8000;
+  const samples = Math.round((durationMs / 1000) * sampleRate);
+  const bytes = new Uint8Array(44 + samples * 2);
+  const view = new DataView(bytes.buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) bytes[offset + i] = text.charCodeAt(i);
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + samples * 2, true);
+  writeAscii(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, samples * 2, true);
+  const waveform: number[] = [];
+  for (let i = 0; i < samples; i++) {
+    const t = i / sampleRate;
+    const envelope = 0.25 + 0.75 * Math.abs(Math.sin(t * Math.PI * 2 * 0.8));
+    view.setInt16(44 + i * 2, Math.round(Math.sin(t * 2 * Math.PI * 440) * envelope * 0.5 * 32767), true);
+    if (i % 200 === 0) waveform.push(Math.round(envelope * 100) / 100);
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return {
+    url: `data:audio/wav;base64,${btoa(binary)}`,
+    waveform,
+    durationMs,
+    sizeBytes: bytes.length,
+  };
+}
+
+const SEED_VOICE = seedVoiceNote();
+
 export const SEED_MESSAGES: Record<string, Message[]> = {
   "simulator:ana": [
     msg("simulator:ana", "a1", "in", "Hey Marina! The brand team loved the new direction. The berry gradient feels so much calmer than what we had before.", "10:42", "received"),
     msg("simulator:ana", "a2", "out", "That's great to hear! I'm polishing the last screens now — I'll send everything over today.", "10:44 · Delivered", "delivered"),
     msg("simulator:ana", "a3", "in", "Perfect. Could you also include the dark-theme tokens and button states in the handoff?", "10:45", "received"),
+    msg("simulator:ana", "a-voice", "in", "", "10:45", "received", {
+      attachments: [
+        {
+          name: "voice-note.wav",
+          meta: `WAV · ${Math.max(1, Math.round(SEED_VOICE.sizeBytes / 1024))} KB`,
+          kind: "voice",
+          mimeType: "audio/wav",
+          durationMs: SEED_VOICE.durationMs,
+          waveform: SEED_VOICE.waveform,
+          sizeBytes: SEED_VOICE.sizeBytes,
+          url: SEED_VOICE.url,
+        },
+      ],
+    }),
     msg("simulator:ana", "a4", "in", "Amazing — could you send the final files today?", "10:46", "received"),
   ],
   "simulator:design-team": [
@@ -277,6 +337,9 @@ export class SimulatorAdapter implements ProviderAdapter {
         message: { ...message, status: "delivered", atLabel: "Delivered" },
       });
       this.emit({ type: "typing", conversationId, typing: true });
+      // Typing window long enough to actually see the indicator: the bubble
+      // appears ~280 ms after typing=true (MOTION.typingDelayMs), so 1.1 s
+      // left <1 s on screen — easily missed when testing the UI.
       window.setTimeout(() => {
         this.emit({ type: "typing", conversationId, typing: false });
         const pool = AUTO_REPLIES[externalId] ?? AUTO_REPLIES.default;
@@ -297,7 +360,7 @@ export class SimulatorAdapter implements ProviderAdapter {
             status: "received",
           },
         });
-      }, 1100);
+      }, 2800);
     }, 900);
     return message;
   }

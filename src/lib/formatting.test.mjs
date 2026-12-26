@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import {
   applyTextFormat,
+  areTextFormatsCompatible,
+  escapeFormattingForSend,
+  findFormattingSpans,
   getActiveTextFormats,
+  getConflictingTextFormats,
+  getTextFormattingEscape,
   hasTextFormatting,
   isTextFormatActive,
   isValidFormatRule,
@@ -290,6 +295,84 @@ ok(!isValidFormatRule("quote", { type: "line", prefix: "a\nb" }), "quebra de lin
   eq(getActiveTextFormats(r2.text, r2.selectionStart, r2.selectionEnd, html), ["bold", "italic"], "ambos ativos com marcadores gerais");
   const r3 = applyTextFormat(r2.text, r2.selectionStart, r2.selectionEnd, "bold", html);
   eq(r3.text, "olá <i>mundo</i>", "toggle de marcador geral externo");
+}
+
+{
+  // Forma nova do manifesto: { rules, escape, combinations }.
+  const spec = { rules: whatsapp, escape: "\\" };
+  eq(visible("*forte* e _itálico_", spec), "forte e itálico", "forma nova é interpretada pelo parser");
+  ok(hasTextFormatting(spec), "forma nova é reconhecida");
+  eq(getTextFormattingEscape(spec), "\\", "escape declarado é exposto");
+  eq(getTextFormattingEscape(whatsapp), null, "forma antiga não declara escape");
+}
+{
+  // Escape manual no rascunho/mensagem: marcador literal visível.
+  const spec = { rules: signal, escape: "\\" };
+  eq(visible("\\*não é itálico\\*", spec), "*não é itálico*", "escape torna marcador literal");
+  eq(segmentsOf("\\*não é itálico\\*", spec).every((s) => s.formats.length === 0), true, "marcador escapado não formata");
+  eq(visible("\\> citação", { rules: whatsapp, escape: "\\" }), "> citação", "prefixo de citação escapado fica literal");
+  eq(segmentsOf("**forte** e \\*literal", spec)[0].formats, ["bold"], "escape não interfere com formatação válida");
+  eq(visible("\\*x", spec), "*x", "com escape declarado o carácter fica literal");
+  eq(visible("\\*x", signal), "\\*x", "sem escape declarado o carácter não é interpretado");
+}
+{
+  // Spans completos e chaves estáveis.
+  const spec = { rules: signal, escape: "\\" };
+  const spans = findFormattingSpans("Olá, **tudo** bem?", spec);
+  eq(spans.length, 1, "um span de formatação detetado");
+  eq(spans[0].formats, ["bold"], "span identifica o formato");
+  eq("Olá, **tudo** bem?".slice(spans[0].start, spans[0].end), "**tudo**", "span cobre os marcadores");
+  eq(findFormattingSpans("> *olá*", { rules: whatsapp, escape: "\\" }).map((s) => s.formats), [["quote"], ["bold", "quote"]], "spans incluem quote e inline aninhado");
+}
+{
+  // Escape automático no envio.
+  const spec = { rules: signal, escape: "\\" };
+  eq(escapeFormattingForSend("Olá, **tudo** bem?", spec), "Olá, **tudo** bem?", "spans válidos mantêm sintaxe no envio");
+  eq(escapeFormattingForSend("2 * 3", spec), "2 \\* 3", "marcador solto é escapado no envio");
+  eq(escapeFormattingForSend("\\*já escapado\\*", spec), "\\*já escapado\\*", "escape existente não é duplicado");
+  eq(escapeFormattingForSend("Olá, **tudo** bem?", { rules: signal }), "Olá, **tudo** bem?", "sem escape declarado o envio fica intacto");
+  const spans = findFormattingSpans("Olá, **tudo** bem?", spec);
+  eq(escapeFormattingForSend("Olá, **tudo** bem?", spec, [spans[0].key]), "Olá, \\*\\*tudo\\*\\* bem?", "span escolhido como literal é escapado no envio");
+  const two = "*um* e _dois_";
+  const italic = findFormattingSpans(two, { rules: whatsapp, escape: "\\" }).find((s) => s.formats.includes("italic"));
+  eq(escapeFormattingForSend(two, { rules: whatsapp, escape: "\\" }, [italic.key]), "*um* e \\_dois\\_", "só o span literal é escapado");
+}
+{
+  // Combinações declaradas: pares fora da lista não combinam.
+  const spec = { rules: whatsapp, escape: "\\", combinations: [["bold", "italic"]] };
+  eq(areTextFormatsCompatible(spec, "bold", "italic"), true, "par declarado é compatível");
+  eq(areTextFormatsCompatible(spec, "bold", "strikethrough"), false, "par não declarado é incompatível");
+  eq(getConflictingTextFormats(spec, ["strikethrough"], "bold"), ["strikethrough"], "conflitos ativos são identificados");
+  eq(segmentsOf("*_mundo_*", spec)[0].formats, ["bold", "italic"], "combinação permitida continua ativa");
+  eq(visible("*~mundo~*", spec), "~mundo~", "combinação proibida mantém marcadores interiores visíveis");
+  eq(segmentsOf("*~mundo~*", spec).map((s) => ({ text: s.text, formats: s.formats })), [
+    { text: "~", formats: ["bold"] },
+    { text: "mundo", formats: ["bold"] },
+    { text: "~", formats: ["bold"] },
+  ], "formato interior incompatível é ignorado sem perder texto");
+  eq(areTextFormatsCompatible({ rules: whatsapp, combinations: [] }, "bold", "italic"), false, "combinations vazia proíbe todas as combinações");
+  eq(areTextFormatsCompatible(whatsapp, "bold", "italic"), true, "sem combinations tudo combina (compatibilidade)");
+}
+{
+  // Substituição: aplicar formato incompatível remove o que está ativo.
+  const spec = { rules: whatsapp, combinations: [["bold", "italic"]] };
+  const initial = apply("olá mundo", "mundo", "bold", spec);
+  eq(initial.text, "olá *mundo*", "aplicar negrito na base");
+  const replaced = applyTextFormat(initial.text, initial.selectionStart, initial.selectionEnd, "strikethrough", spec);
+  eq(replaced.text, "olá ~mundo~", "aplicar formato incompatível substitui o ativo");
+  eq(replaced.text.slice(replaced.selectionStart, replaced.selectionEnd), "mundo", "seleção preservada após substituição");
+  const backToBold = applyTextFormat(replaced.text, replaced.selectionStart, replaced.selectionEnd, "bold", spec);
+  eq(backToBold.text, "olá *mundo*", "aplicar negrito substitui o riscado");
+  const compatible = applyTextFormat(backToBold.text, backToBold.selectionStart, backToBold.selectionEnd, "italic", spec);
+  eq(compatible.text, "olá *_mundo_*", "formatos compatíveis continuam a combinar");
+  eq(applyTextFormat(compatible.text, compatible.selectionStart, compatible.selectionEnd, "strikethrough", spec).text, "olá ~mundo~", "conflitos múltiplos são removidos");
+  const replacedAgain = applyTextFormat(compatible.text, compatible.selectionStart, compatible.selectionEnd, "italic", spec);
+  eq(replacedAgain.text, "olá *mundo*", "toggle de itálico mantém negrito compatível");
+  const quoteReplace = { rules: whatsapp, combinations: [] };
+  const strong = apply("olá mundo", "mundo", "bold", quoteReplace);
+  const quoted = applyTextFormat(strong.text, strong.selectionStart, strong.selectionEnd, "quote", quoteReplace);
+  eq(visible(quoted.text, quoteReplace), "olá mundo", "substituição por quote remove formato inline");
+  ok(quoted.text.length > 0 && !quoted.text.includes("*"), "marcadores inline removidos ao citar");
 }
 
 console.log(`\n${n} asserções OK`);

@@ -15,12 +15,11 @@ export type ReplyHeaderProps = {
 };
 
 /**
- * Penpot "Reply header" (Inbox - Reply - Light / Dark) using the same layered
- * Aurora recipe as the primary Button: pattern container (vertical 9-stop
- * gradient + 4 blurred veils + rims) → liquid glass → quote + actions.
- * The 100px panel has straight bottom corners so it fuses with the composer
- * inside one shared sheet/outline; layouts reveal its top 80px in an animated
- * slot (`AnimatePresence`) and the composer sits directly below it.
+ * Reply / Edit context header: keeps the layered Aurora recipe (9-stop pattern,
+ * 4 veils, rims and glass), while the quote card behind the "Replying /
+ * Editing" text is filled with the canvas colour instead of transparent glass.
+ * The 100px panel shares the composer sheet and is revealed through an 80px
+ * clipped slot (`AnimatePresence`) above the composer.
  */
 export function ReplyHeader({
   label,

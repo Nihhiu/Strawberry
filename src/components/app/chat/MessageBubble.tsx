@@ -28,6 +28,7 @@ import {
   requestAuroraBloom,
   useActiveAuroraBloom,
 } from "../../../lib/auroraBloom";
+import { VoiceNotePlayer } from "../conversation/VoiceNotePlayer";
 import { AuroraBurst } from "./AuroraLens";
 import { BubbleImage, type LightboxImage } from "./BubbleImage";
 import { HighlightedMessageText } from "./HighlightedMessageText";
@@ -595,9 +596,25 @@ export function MessageBubble({
         )}
         {(message.attachments ?? [])
           .filter((a) => !isImageAttachment(a))
-          .map((a, attachIndex) =>
-            isAudioAttachment(a) && a.url ? (
-              // Áudio/voz recebido ou otimista: player nativo;
+          .map((a, attachIndex) => {
+            if (a.kind === "voice" && a.url) {
+              // Nota de voz: player custom com waveform; sem URL cai no chip.
+              return (
+                <span
+                  key={`${a.name}-${attachIndex}`}
+                  className="mt-2 block w-[min(320px,62vw)] max-w-full"
+                >
+                  <VoiceNotePlayer
+                    url={a.url}
+                    waveform={a.waveform}
+                    durationMs={a.durationMs}
+                    mimeType={a.mimeType}
+                  />
+                </span>
+              );
+            }
+            return isAudioAttachment(a) && a.url ? (
+              // Áudio recebido ou otimista: player nativo (kind !== "voice");
               // sem URL (bytes perdidos ao persistir) cai no chip.
               <span key={`${a.name}-${attachIndex}`} className="mt-2 block w-[min(320px,62vw)] max-w-full">
                 <audio
@@ -626,8 +643,8 @@ export function MessageBubble({
                 <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
                 <span className="shrink-0 opacity-70">{a.meta}</span>
               </span>
-            ),
-          )}
+            );
+          })}
       </motion.div>
       {editGhost && editGhost.text !== message.text && (
         <span

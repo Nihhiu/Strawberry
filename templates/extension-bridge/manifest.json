@@ -10,8 +10,12 @@
   "protocol": "bridge/1.1",
   "capabilities": ["sendText", "reply", "typing"],
   "formatting": {
-    "bold": { "type": "wrap", "start": "**", "end": "**" },
-    "italic": { "type": "wrap", "start": "_", "end": "_" }
+    "rules": {
+      "bold": { "type": "wrap", "start": "**", "end": "**" },
+      "italic": { "type": "wrap", "start": "_", "end": "_" }
+    },
+    "escape": "\\",
+    "combinations": [["bold", "italic"]]
   },
   "auth": { "type": "none" },
   "permissions": ["network:127.0.0.1"]

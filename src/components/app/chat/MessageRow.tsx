@@ -1,9 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from "motion/react";
-import { Copy, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
+import { Copy, Info, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import type { TextFormatting } from "../../../lib/formatting";
+import { messageGapMs, messagesGrouped } from "../../../lib/messageGrouping";
 import { useI18n } from "../../../lib/i18n";
 import type { Capability, Message } from "../../../lib/providers/types";
 import {
@@ -145,6 +146,8 @@ export interface MessageRowProps {
   onRetrySend: (message: Message) => void;
   onRetryEdit: (message: Message, attemptedText: string) => void;
   onOpenImage: (image: LightboxImage) => void;
+  onOpenDetails: (message: Message) => void;
+  onOpenEditHistory: (message: Message) => void;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -176,20 +179,17 @@ export const MessageRow = memo(function MessageRow({
   onRetrySend,
   onRetryEdit,
   onOpenImage,
+  onOpenDetails,
+  onOpenEditHistory,
 }: MessageRowProps) {
   const { t } = useI18n();
   const motionKey = messageMotionKey(message);
   const isPresent = useIsPresent();
 
   const isDeleted = isDeletedMessage(message);
-  const prevDeleted = prev ? isDeletedMessage(prev) : false;
-  const groupedWithPrev =
-    !isDeleted &&
-    !prevDeleted &&
-    prev?.side === message.side &&
-    prev.authorName === message.authorName;
-  const isLastOfGroup =
-    !next || next.side !== message.side || next.authorName !== message.authorName;
+  const groupedWithPrev = messagesGrouped(prev, message);
+  const isLastOfGroup = !next || !messagesGrouped(message, next);
+  const gapAfterPrev = messageGapMs(prev, message);
   const isOutgoing = message.side === "out";
   const align = isOutgoing ? "items-end" : "items-start";
 
@@ -312,6 +312,12 @@ export const MessageRow = memo(function MessageRow({
         icon: MoveRight,
         onSelect: () => toast(t("chat.forward"), { description: t("chat.forwardDesc") }),
       },
+      {
+        id: "details",
+        label: t("chat.messageDetails"),
+        icon: Info,
+        onSelect: () => onOpenDetails(message),
+      },
       ...(message.side === "out" && caps.includes("edit")
         ? [
             {
@@ -356,6 +362,7 @@ export const MessageRow = memo(function MessageRow({
     onDeleteLocal,
     onDeleteRemote,
     onEdit,
+    onOpenDetails,
     onReact,
     onReply,
     onTogglePin,
@@ -430,7 +437,13 @@ export const MessageRow = memo(function MessageRow({
       className={cn(
         "flex w-full flex-col",
         isDeleted ? "items-center" : align,
-        index === 0 ? "pt-0" : groupedWithPrev ? "pt-1" : "pt-3.5",
+        index === 0
+          ? "pt-0"
+          : groupedWithPrev
+            ? "pt-1"
+            : gapAfterPrev !== undefined
+              ? "pt-7"
+              : "pt-3.5",
         highlighted && "search-hit-active",
         !isPresent && "overflow-hidden",
       )}
@@ -495,6 +508,7 @@ export const MessageRow = memo(function MessageRow({
                 onRetrySend={onRetrySend}
                 onDeleteLocal={onDeleteLocal}
                 onRetryEdit={onRetryEdit}
+                onOpenEditHistory={onOpenEditHistory}
               />
             </motion.div>
           )}

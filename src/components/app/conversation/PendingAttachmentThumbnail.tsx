@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import { VoiceNotePlayer } from "./VoiceNotePlayer";
 
 /**
  * Miniatura do anexo pendente. O original fica por baixo e o resultado da
@@ -12,15 +13,38 @@ export function PendingAttachmentThumbnail({
   previewUrl,
   originalPreviewUrl,
   name,
+  kind,
+  waveform,
+  durationMs,
+  mimeType,
   onOpen,
 }: {
   previewUrl?: string;
   originalPreviewUrl?: string;
   name: string;
+  /** Voice pendings preview inline with the compact player, not an image. */
+  kind?: string;
+  waveform?: number[];
+  durationMs?: number;
+  mimeType?: string;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+
+  if (kind === "voice") {
+    return (
+      <span className="shrink-0">
+        <VoiceNotePlayer
+          url={previewUrl}
+          waveform={waveform}
+          durationMs={durationMs}
+          mimeType={mimeType}
+          compact
+        />
+      </span>
+    );
+  }
 
   if (!previewUrl) {
     return (

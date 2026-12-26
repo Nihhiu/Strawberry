@@ -1,11 +1,13 @@
 import { ALL_CAPABILITIES, type Capability } from "../providers/types.ts";
 import {
   isTextFormat,
+  isValidFormatEscape,
   isValidFormatRule,
   TEXT_FORMATS,
   type FormatRule,
   type TextFormat,
   type TextFormatting,
+  type TextFormattingRules,
 } from "../formatting.ts";
 
 /**
@@ -200,31 +202,106 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
     }
   }
 
+  const validateRulesObject = (
+    source: Record<string, unknown>,
+    prefix: string,
+    out: TextFormattingRules,
+  ) => {
+    for (const key of Object.keys(source)) {
+      if (!isTextFormat(key)) {
+        errors.push(`${prefix}.${key} não é um formato conhecido (${TEXT_FORMATS.join("|")}).`);
+        continue;
+      }
+      const format: TextFormat = key;
+      const rule = source[key];
+      if (!isValidFormatRule(format, rule)) {
+        errors.push(
+          format === "quote"
+            ? `${prefix}.quote tem de ser { "type": "line", "prefix": "> " } (prefixo não vazio, máx. 16 caracteres).`
+            : `${prefix}.${format} tem de ser { "type": "wrap", "start": "...", "end": "..." } (marcadores não vazios, sem espaços, máx. 16 caracteres).`,
+        );
+        continue;
+      }
+      out[format] = rule as FormatRule;
+    }
+  };
+
   let formatting: TextFormatting | undefined;
   if (m.formatting !== undefined) {
     if (typeof m.formatting !== "object" || m.formatting === null || Array.isArray(m.formatting)) {
-      errors.push('formatting tem de ser um objeto (ex.: { "bold": { "type": "wrap", "start": "*", "end": "*" } }).');
+      errors.push(
+        'formatting tem de ser um objeto (ex.: { "rules": { "bold": { "type": "wrap", "start": "*", "end": "*" } }, "escape": "\\\\" }).',
+      );
     } else {
       const formattingRaw = m.formatting as Record<string, unknown>;
-      const normalized: TextFormatting = {};
-      for (const key of Object.keys(formattingRaw)) {
-        if (!isTextFormat(key)) {
-          errors.push(`formatting.${key} não é um formato conhecido (${TEXT_FORMATS.join("|")}).`);
-          continue;
+      const hasOwn = (key: string) => Object.prototype.hasOwnProperty.call(formattingRaw, key);
+      const nested = hasOwn("rules") || hasOwn("escape") || hasOwn("combinations");
+      const rules: TextFormattingRules = {};
+      if (!nested) {
+        // Forma antiga (compatibilidade): mapa direto formato → regra.
+        validateRulesObject(formattingRaw, "formatting", rules);
+        if (Object.keys(rules).length > 0) formatting = { rules };
+      } else {
+        for (const key of Object.keys(formattingRaw)) {
+          if (key !== "rules" && key !== "escape" && key !== "combinations") {
+            errors.push(`formatting.${key} não é um campo conhecido (rules|escape|combinations).`);
+          }
         }
-        const format: TextFormat = key;
-        const rule = formattingRaw[key];
-        if (!isValidFormatRule(format, rule)) {
-          errors.push(
-            format === "quote"
-              ? 'formatting.quote tem de ser { "type": "line", "prefix": "> " } (prefixo não vazio, máx. 16 caracteres).'
-              : `formatting.${format} tem de ser { "type": "wrap", "start": "...", "end": "..." } (marcadores não vazios, sem espaços, máx. 16 caracteres).`,
-          );
-          continue;
+        const rulesRaw = formattingRaw.rules;
+        if (typeof rulesRaw !== "object" || rulesRaw === null || Array.isArray(rulesRaw)) {
+          errors.push('formatting.rules tem de ser um objeto com os formatos suportados.');
+        } else {
+          validateRulesObject(rulesRaw as Record<string, unknown>, "formatting.rules", rules);
         }
-        normalized[format] = rule as FormatRule;
+
+        let escape: string | undefined;
+        if (formattingRaw.escape !== undefined) {
+          if (!isValidFormatEscape(formattingRaw.escape)) {
+            errors.push('formatting.escape tem de ser um único carácter não vazio (ex.: "\\\\").');
+          } else {
+            escape = formattingRaw.escape;
+          }
+        }
+
+        let combinations: TextFormat[][] | undefined;
+        if (formattingRaw.combinations !== undefined) {
+          if (!Array.isArray(formattingRaw.combinations)) {
+            errors.push("formatting.combinations tem de ser uma lista de grupos de formatos (ex.: [[\"bold\",\"italic\"]]).");
+          } else {
+            const groups: TextFormat[][] = [];
+            formattingRaw.combinations.forEach((group, groupIndex) => {
+              if (!Array.isArray(group) || group.length < 2) {
+                errors.push(`formatting.combinations[${groupIndex}] tem de ser uma lista com pelo menos dois formatos.`);
+                return;
+              }
+              const valid: TextFormat[] = [];
+              for (const item of group) {
+                if (!isTextFormat(item) || !rules[item]) {
+                  errors.push(
+                    `formatting.combinations[${groupIndex}] contém um formato inválido ou não declarado em rules (${TEXT_FORMATS.join("|")}).`,
+                  );
+                  return;
+                }
+                if (valid.includes(item)) {
+                  errors.push(`formatting.combinations[${groupIndex}] repete o formato ${item}.`);
+                  return;
+                }
+                valid.push(item);
+              }
+              groups.push(valid);
+            });
+            combinations = groups;
+          }
+        }
+
+        if (Object.keys(rules).length > 0) {
+          formatting = {
+            rules,
+            ...(escape !== undefined ? { escape } : {}),
+            ...(combinations !== undefined ? { combinations } : {}),
+          };
+        }
       }
-      if (Object.keys(normalized).length > 0) formatting = normalized;
     }
   }
 
