@@ -10,7 +10,7 @@ import {
 } from "./extensions/accounts";
 import type { InstalledExtension } from "./extensions/manifest";
 import { defaultName, useProfileStore } from "./profile";
-import { BUILTIN_MANIFESTS, DEFAULT_EXTENSION_ENDPOINT, isProviderExtension } from "./extensions/manifest";
+import { DEFAULT_EXTENSION_ENDPOINT, isProviderExtension } from "./extensions/manifest";
 import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
 import type {
   AttachmentRef,
@@ -245,6 +245,9 @@ interface AppState {
    *  StrictMode) devolvem a mesma promise em curso. */
   connectEnabledAccountsOnBoot: () => Promise<void>;
   disconnectAccount: (accountId: string) => void;
+  /** Pára as bridges e desliga as contas de uma extensão sem as apagar
+   *  (usado antes de substituir a pasta numa atualização/reinstalação). */
+  disconnectExtensionAccounts: (extensionId: string) => Promise<void>;
   /** Ressincroniza (debounced/coalescido) todas as bridges já ligadas e
    *  com sessão iniciada — chamado ao voltar o foco/visibilidade à app. */
   syncConnectedAccounts: () => void;
@@ -1014,19 +1017,6 @@ function isTauriRuntime(): boolean {
 }
 
 /**
- * Bridges built-in do harness comum: no desktop correm em modo stdio (M2,
- * zero portas, via `bridge_rpc`); no browser/dev continuam HTTP pelo hub.
- * A bridge de exemplo (echo) e extensões externas ficam sempre em HTTP.
- * Manifestos persistidos antigos (transport "bridge") também contam.
- */
-const STDIO_BRIDGE_IDS = new Set([
-  "com.strawberry.whatsapp",
-  "com.strawberry.signal",
-  "com.strawberry.instagram",
-  "com.strawberry.messenger",
-]);
-
-/**
  * M3b: conta em modo remoto? Flag persistida ou, para registos antigos,
  * derivada do endpoint: host fora de localhost = bridge HTTP remota.
  */
@@ -1040,7 +1030,7 @@ function useStdioTransport(ext: InstalledExtension, account: Account): boolean {
     !effectiveRemote(account) &&
     isTauriRuntime() &&
     !!ext.manifest.localBridgeDir &&
-    (ext.manifest.transport === "sidecar" || STDIO_BRIDGE_IDS.has(ext.manifest.id))
+    ext.manifest.transport === "sidecar"
   );
 }
 
@@ -1136,8 +1126,8 @@ async function bridgeLogTail(id: string): Promise<string> {
   }
 }
 
-function stopBridgeProcess(id: string) {
-  void (async () => {
+function stopBridgeProcess(id: string): Promise<void> {
+  return (async () => {
     if (isTauriRuntime()) await tauriInvoke("stop_bridge", { id });
     else await hubControl("stop", id);
   })();
@@ -2760,7 +2750,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             bridgeTokens.delete(accountId);
             clearBridgeMediaCache(accountId);
             unwireBridge(accountId);
-            stopBridgeProcess(accountId);
+            void stopBridgeProcess(accountId);
           }
           set((s) => ({
             ...purgeAccounts(s, accountIds),
@@ -2794,7 +2784,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           bridgeTokens.delete(accountId);
           clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
-          stopBridgeProcess(accountId);
+          void stopBridgeProcess(accountId);
           set((s) => ({
             ...purgeAccounts(s, new Set([accountId])),
             accounts: s.accounts.filter((a) => a.id !== accountId),
@@ -2825,7 +2815,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         disconnectAccount: (accountId) => {
           clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
-          stopBridgeProcess(accountId);
+          void stopBridgeProcess(accountId);
           set((s) => ({
             authByAccount: { ...s.authByAccount, [accountId]: { state: "logged_out" as const } },
             accounts: s.accounts.map((a) =>
@@ -2833,13 +2823,37 @@ export const useAppStore = create<AppState>()((set, get) => {
             ),
           }));
         },
+        disconnectExtensionAccounts: async (extensionId) => {
+          const accountIds = get()
+            .accounts.filter((a) => a.extensionId === extensionId)
+            .map((a) => a.id);
+          if (accountIds.length === 0) return;
+          for (const accountId of accountIds) {
+            bridgeTokens.delete(accountId);
+            clearBridgeMediaCache(accountId);
+            unwireBridge(accountId);
+          }
+          set((s) => {
+            const authByAccount = { ...s.authByAccount };
+            for (const accountId of accountIds) {
+              authByAccount[accountId] = { state: "logged_out" as const };
+            }
+            return {
+              authByAccount,
+              accounts: s.accounts.map((a) =>
+                accountIds.includes(a.id) ? { ...a, enabled: false, connected: false } : a,
+              ),
+            };
+          });
+          await Promise.all(accountIds.map((accountId) => stopBridgeProcess(accountId)));
+        },
         setAccountEndpoint: (accountId, endpoint) => {
           const clean = endpoint.trim().replace(/\/$/, "");
           if (!clean) return;
           bridgeTokens.delete(accountId);
           clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
-          stopBridgeProcess(accountId);
+          void stopBridgeProcess(accountId);
           const remote = !isLocalEndpoint(clean);
           set((s) => {
             const authByAccount = { ...s.authByAccount };
@@ -2916,7 +2930,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             } catch (err) {
               clearBridgeMediaCache(accountId);
               unwireBridge(accountId);
-              stopBridgeProcess(accountId);
+              void stopBridgeProcess(accountId);
               set((s) => ({
                 accounts: s.accounts.map((a) =>
                   a.id === accountId
@@ -3057,7 +3071,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           await adapter.logout().catch(() => undefined);
           clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
-          stopBridgeProcess(accountId);
+          void stopBridgeProcess(accountId);
           set((s) => ({
             ...purgeAccounts(s, new Set([accountId])),
             authByAccount: { ...s.authByAccount, [accountId]: { state: "logged_out" as const } },
@@ -3201,24 +3215,17 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           "com.strawberry.email",
           "com.strawberry.echo",
         ]);
-        const savedExtensions: InstalledExtension[] = (saved.extensions ?? current.extensions)
-          .filter((e) => e?.manifest && !REMOVED_IDS.has(e.manifest.id))
-          .map((e) => {
-            const builtin = BUILTIN_MANIFESTS.find((m) => m.id === e.manifest.id);
-            return {
-              manifest: builtin
-                ? {
-                    ...e.manifest,
-                    kind: builtin.kind ?? "provider",
-                    platform: { ...e.manifest.platform, ...builtin.platform, icon: builtin.platform.icon },
-                    capabilities: builtin.capabilities,
-                    protocol: builtin.protocol ?? e.manifest.protocol,
-                    localBridgeDir: builtin.localBridgeDir ?? e.manifest.localBridgeDir,
-                    limits: builtin.limits,
-                  }
-                : e.manifest,
-            };
-          });
+        // As extensões oficiais deixaram de estar empacotadas em `bridges/`:
+        // registos antigos que apontam para lá são removidos para serem
+        // reinstalados a partir do catálogo (pasta de dados da app).
+        const legacyBridgeDir = (dir: string | undefined) =>
+          !!dir && /^bridges(\/|$)/.test(dir.replace(/\\/g, "/"));
+        const savedExtensions: InstalledExtension[] = (saved.extensions ?? current.extensions).filter(
+          (e) =>
+            e?.manifest &&
+            !REMOVED_IDS.has(e.manifest.id) &&
+            !legacyBridgeDir(e.manifest.localBridgeDir),
+        );
         const extensionIds = new Set(savedExtensions.map((e) => e.manifest.id));
         const rawAccounts = Array.isArray(saved.accounts)
           ? saved.accounts

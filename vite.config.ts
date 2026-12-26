@@ -38,8 +38,8 @@ export default defineConfig(() => ({
       // 3. tell Vite to ignore watching `src-tauri` and bulky local runtime state
       ignored: [
         "**/src-tauri/**",
-        "**/bridges/**",
         "**/.strawberry-bridges/**",
+        "**/.strawberry-extensions/**",
         "**/dist/**",
       ],
     },

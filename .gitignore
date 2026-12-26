@@ -11,13 +11,11 @@ node_modules
 dist
 
 # Sessões de bridges (credenciais locais — nunca commitar)
-bridges/whatsapp/session/
-bridges/signal/session/
-bridges/instagram/session/
-bridges/messenger/session/
 *.session/
-# Logs das bridges arrancadas pela app desktop
+# Logs/sessões das bridges arrancadas pela app desktop (também em app data)
 .strawberry-bridges/
+# Extensões instaladas localmente a partir do catálogo/pacote
+.strawberry-extensions/
 dist-ssr
 *.local
 

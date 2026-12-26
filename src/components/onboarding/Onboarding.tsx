@@ -2,13 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { BUILTIN_MANIFESTS, builtinInstalled } from "../../lib/extensions/manifest";
 import { useI18n, type TranslationKey } from "../../lib/i18n";
 import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { defaultName, useProfileStore } from "../../lib/profile";
-import { useAppStore } from "../../lib/store";
 import { useThemeStore, type GlassMode } from "../../lib/theme";
 import { useResolvedTheme } from "../../lib/theme-provider";
+import { OfficialExtensions } from "../app/OfficialExtensions";
 import { GlassPicker, LIGHT_GLASS_PREVIEW_STYLE } from "../preferences/GlassPicker";
 import { LanguagePicker } from "../preferences/LanguagePicker";
 import { NameField } from "../preferences/NameField";
@@ -18,7 +17,6 @@ import { ThemePicker } from "../preferences/ThemePicker";
 import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
 import { AccountsStep } from "./AccountsStep";
-import { ExtensionsStep } from "./ExtensionsStep";
 import { SettingsTourStep } from "./SettingsTourStep";
 import { WelcomeIntro } from "./WelcomeIntro";
 
@@ -127,13 +125,6 @@ function OnboardingFlow() {
   const [exiting, setExiting] = useState(false);
   const [cardHeight, setCardHeight] = useState<number | null>(null);
   const [heightReady, setHeightReady] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
-    const builtinIds = new Set(BUILTIN_MANIFESTS.map((m) => m.id));
-    const installed = useAppStore.getState().extensions;
-    return new Set(
-      installed.map((e) => e.manifest.id).filter((id) => builtinIds.has(id)),
-    );
-  });
   const mainRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -211,41 +202,19 @@ function OnboardingFlow() {
     setHeightReady(true);
   }, []);
 
-  /** Instala as extensões base marcadas (nunca desinstala nada). */
-  function commitSelectedExtensions() {
-    const { extensions, installExtension } = useAppStore.getState();
-    const installed = new Set(extensions.map((e) => e.manifest.id));
-    for (const manifest of BUILTIN_MANIFESTS) {
-      if (selectedIds.has(manifest.id) && !installed.has(manifest.id)) {
-        installExtension(builtinInstalled(manifest));
-      }
-    }
-  }
-
   function goToStep(target: Step) {
     if (target === step) return;
     if (target > step) {
       if (target > maxStep) return;
-      if (step === 3) commitSelectedExtensions();
     }
     setStep(target);
   }
 
   function goNext() {
     if (isLast) return;
-    if (step === 3) commitSelectedExtensions();
     const next = (step + 1) as Step;
     setStep(next);
     setMaxStep((prev) => (next > prev ? next : prev));
-  }
-
-  function toggleExtension(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   }
 
   /** Termina o onboarding (saltar ou concluir). O nome vazio recebe o valor
@@ -515,10 +484,8 @@ function OnboardingFlow() {
                       </div>
                     </>
                   )}
-                  {step === 3 && (
-                    <ExtensionsStep selectedIds={selectedIds} onToggle={toggleExtension} />
-                  )}
-                  {step === 4 && <AccountsStep selectedIds={selectedIds} />}
+                  {step === 3 && <OfficialExtensions />}
+                  {step === 4 && <AccountsStep />}
                   {step === 5 && (
                     <SettingsTourStep ambientDisabled={disableAmbientAnimations} />
                   )}

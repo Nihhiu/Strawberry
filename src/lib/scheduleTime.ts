@@ -1,3 +1,4 @@
+import { languageLocale } from "./languages";
 import type { Language } from "./profile";
 
 /**
@@ -22,8 +23,6 @@ export interface Clock {
   h: number;
   m: number;
 }
-
-const LOCALES: Record<Language, string> = { pt: "pt-PT", en: "en-GB" };
 
 function normalize(value: string): string {
   return value
@@ -415,7 +414,7 @@ export function parseScheduleInput(
 /* -------------------------------------------------------------------------- */
 
 function localeFor(language: Language): string {
-  return LOCALES[language];
+  return languageLocale(language);
 }
 
 function intlParts(

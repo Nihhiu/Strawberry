@@ -208,3 +208,11 @@ export function bytesToBase64(data: Uint8Array): string {
   }
   return btoa(binary);
 }
+
+/** base64 → Uint8Array (inverso de bytesToBase64). */
+export function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}

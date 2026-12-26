@@ -1,7 +1,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import {
+  isLanguage,
+  languageFromTag,
+  languageHtmlLang,
+  type Language,
+} from "./languages";
 
-export type Language = "pt" | "en";
+export type { Language } from "./languages";
+
 /** União tipada para futuros layouts; `strawberry` é o único layout suportado. */
 export type SidebarLayout = "strawberry";
 
@@ -9,8 +16,8 @@ export const PROFILE_STORAGE_KEY = "strawberry-profile-v1";
 
 /** Idioma do sistema, com PT-PT como fallback. */
 export function detectLanguage(): Language {
-  if (typeof navigator !== "undefined" && /^en\b/i.test(navigator.language)) return "en";
-  return "pt";
+  if (typeof navigator === "undefined") return "pt";
+  return languageFromTag(navigator.language) ?? "pt";
 }
 
 export function defaultName(language: Language): string {
@@ -18,7 +25,7 @@ export function defaultName(language: Language): string {
 }
 
 export function htmlLang(language: Language): string {
-  return language === "pt" ? "pt-PT" : "en";
+  return languageHtmlLang(language);
 }
 
 /** Iniciais dinâmicas a partir do nome definido no onboarding/Settings. */
@@ -71,7 +78,7 @@ export const useProfileStore = create<ProfileState>()(
         return {
           ...current,
           name: typeof saved.name === "string" ? saved.name : current.name,
-          language: saved.language === "en" || saved.language === "pt" ? saved.language : current.language,
+          language: isLanguage(saved.language) ? saved.language : current.language,
           sidebarLayout: "strawberry",
           onboardingCompleted: saved.onboardingCompleted === true,
         };

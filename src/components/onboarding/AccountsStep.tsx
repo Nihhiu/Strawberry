@@ -1,21 +1,19 @@
 import { useMemo, useState } from "react";
 import { Check, Plus, Plug } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { BUILTIN_MANIFESTS, isProviderExtension } from "../../lib/extensions/manifest";
+import { isProviderExtension } from "../../lib/extensions/manifest";
 import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
 import { AccountSetup } from "../preferences/AccountSetup";
 import { Button } from "../ui/Button";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 
-const BUILTIN_IDS = new Set(BUILTIN_MANIFESTS.map((m) => m.id));
-
 /**
- * Passo das contas: um cartão por extensão escolhida. As contas só são criadas
+ * Passo das contas: um cartão por extensão instalada. As contas só são criadas
  * quando o utilizador carrega em Ligar/Adicionar conta (nada é criado nem
  * apagado automaticamente); contas existentes ficam visíveis e disponíveis.
  */
-export function AccountsStep({ selectedIds }: { selectedIds: ReadonlySet<string> }) {
+export function AccountsStep() {
   const { t } = useI18n();
   const extensions = useAppStore((s) => s.extensions);
   const accounts = useAppStore((s) => s.accounts);
@@ -24,13 +22,8 @@ export function AccountsStep({ selectedIds }: { selectedIds: ReadonlySet<string>
   const [activeId, setActiveId] = useState<string | null>(null);
 
   const providers = useMemo(
-    () =>
-      extensions.filter(
-        (ext) =>
-          isProviderExtension(ext.manifest) &&
-          (selectedIds.has(ext.manifest.id) || !BUILTIN_IDS.has(ext.manifest.id)),
-      ),
-    [extensions, selectedIds],
+    () => extensions.filter((ext) => isProviderExtension(ext.manifest)),
+    [extensions],
   );
 
   if (providers.length === 0) {

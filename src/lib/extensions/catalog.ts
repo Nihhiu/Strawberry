@@ -25,6 +25,75 @@
  */
 import { validateManifest, type ExtensionManifest } from "./manifest.ts";
 
+/** Catálogo oficial das extensões Strawberry (repo público separado). */
+export const OFFICIAL_CATALOG_URL =
+  "https://raw.githubusercontent.com/Nihhiu/strawberry-extensions/main/catalog.json";
+
+const CATALOG_URL_STORAGE_KEY = "strawberry.catalog.url";
+
+/** URL do catálogo guardada pelo utilizador, ou o catálogo oficial. */
+export function loadCatalogUrl(): string {
+  try {
+    const saved = globalThis.localStorage?.getItem(CATALOG_URL_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    /* localStorage indisponível (ex.: Node/testes) */
+  }
+  return OFFICIAL_CATALOG_URL;
+}
+
+/** Guarda a URL do catálogo escolhida pelo utilizador (best-effort). */
+export function saveCatalogUrl(url: string): void {
+  try {
+    const clean = url.trim();
+    if (clean) globalThis.localStorage?.setItem(CATALOG_URL_STORAGE_KEY, clean);
+  } catch {
+    /* localStorage indisponível */
+  }
+}
+
+/** Normaliza uma hash SHA-256 (hex, com ou sem prefixo `sha256:`). */
+export function normalizeSha256(value: string): string | undefined {
+  const match = value.trim().match(/^(?:sha256:)?([0-9a-f]{64})$/i);
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+/** SHA-256 de bytes em hex minúsculo (Web Crypto; browser e Node 20+). */
+export async function sha256Hex(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  const source = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const data = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Compara versões estilo semver ("0.1.0" < "0.2.0"); prefixo `v` é aceite. */
+export function compareVersions(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const clean = raw.trim().replace(/^v/i, "");
+    const [core, ...preParts] = clean.split("+")[0].split("-");
+    const nums = core.split(".").map((part) => {
+      const n = Number.parseInt(part, 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+    while (nums.length < 3) nums.push(0);
+    return { nums: nums.slice(0, 3), pre: preParts.join("-") };
+  };
+  const left = parse(a);
+  const right = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (left.nums[i] !== right.nums[i]) return left.nums[i] < right.nums[i] ? -1 : 1;
+  }
+  if (!left.pre && right.pre) return 1;
+  if (left.pre && !right.pre) return -1;
+  if (left.pre === right.pre) return 0;
+  return left.pre < right.pre ? -1 : 1;
+}
+
+/** Verdadeiro se `candidate` for uma versão mais recente que `current`. */
+export function isNewerVersion(candidate: string, current: string): boolean {
+  return compareVersions(candidate, current) > 0;
+}
+
 export type CatalogInstallKind = "remote" | "package" | "unavailable";
 
 export interface CatalogEntry {
@@ -33,6 +102,8 @@ export interface CatalogEntry {
   manifestUrl?: string;
   /** URL (absoluta, já resolvida) do pacote .zip — só para sidecars. */
   packageUrl?: string;
+  /** SHA-256 esperado do pacote .zip (hex minúsculo), quando o catálogo o declara. */
+  packageSha256?: string;
   /** URL do catálogo de origem (para resolver relativos e mensagens). */
   sourceUrl: string;
   kind: CatalogInstallKind;
@@ -83,10 +154,26 @@ function parseEntry(item: unknown, index: number, sourceUrl: string, errors: str
   const hasWrapper = "manifest" in obj || "packageUrl" in obj || "zip" in obj;
   const packageRaw = str(obj, "packageUrl") || str(obj, "zip");
   const packageUrl = packageRaw ? resolveAgainst(packageRaw, sourceUrl) : undefined;
+  const shaRaw = str(obj, "packageSha256") || str(obj, "sha256");
+  let packageSha256: string | undefined;
+  if (shaRaw) {
+    packageSha256 = normalizeSha256(shaRaw);
+    if (!packageSha256) {
+      errors.push(`Entrada ${index + 1}: packageSha256 inválido (esperado hex SHA-256 de 64 caracteres).`);
+      return null;
+    }
+  }
 
   if (hasWrapper && typeof obj.manifest === "string") {
     const manifestUrl = resolveAgainst(str(obj, "manifest"), sourceUrl);
-    return { manifestUrl, packageUrl, sourceUrl, kind: "package", unavailableReason: undefined };
+    return {
+      manifestUrl,
+      packageUrl,
+      packageSha256,
+      sourceUrl,
+      kind: "package",
+      unavailableReason: undefined,
+    };
   }
 
   const rawManifest = hasWrapper ? obj.manifest : obj;
@@ -99,6 +186,7 @@ function parseEntry(item: unknown, index: number, sourceUrl: string, errors: str
   return {
     manifest,
     packageUrl,
+    packageSha256,
     sourceUrl,
     kind,
     unavailableReason: kind === "unavailable" ? unavailableReason(manifest) : undefined,
@@ -196,4 +284,25 @@ export async function fetchCatalog(
     }
   }
   return { entries: out, errors };
+}
+
+/**
+ * Atualizações disponíveis: entradas instaláveis do catálogo cuja versão é
+ * mais recente que a versão instalada da mesma extensão. Devolve id → entry.
+ */
+export function findCatalogUpdates(
+  entries: CatalogEntry[],
+  installed: Array<{ manifest: { id: string; version: string } }>,
+): Map<string, CatalogEntry> {
+  const versions = new Map(installed.map((e) => [e.manifest.id, e.manifest.version]));
+  const updates = new Map<string, CatalogEntry>();
+  for (const entry of entries) {
+    const manifest = entry.manifest;
+    if (!manifest || entry.kind === "unavailable") continue;
+    const current = versions.get(manifest.id);
+    if (current && isNewerVersion(manifest.version, current)) {
+      updates.set(manifest.id, entry);
+    }
+  }
+  return updates;
 }

@@ -1,84 +1,41 @@
-import { useMemo, useRef, useState } from "react";
-import { Download, FileArchive, Link2, Package } from "lucide-react";
-import { toast } from "sonner";
+import { useRef, useState } from "react";
+import { Download, FileArchive, Link2, LoaderCircle } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
-import { fetchCatalog, type CatalogEntry } from "../../lib/extensions/catalog";
-import { extensionDescription } from "../../lib/extensions/description";
 import {
-  validateManifest,
-  type ExtensionManifest,
-  type InstalledExtension,
-} from "../../lib/extensions/manifest";
-import { bytesToBase64, normalizeExtensionPackage, parseZip, ZipPackageError } from "../../lib/extensions/zip";
-import { useAppStore } from "../../lib/store";
+  fetchCatalog,
+  isNewerVersion,
+  loadCatalogUrl,
+  saveCatalogUrl,
+  type CatalogEntry,
+} from "../../lib/extensions/catalog";
 import { Button } from "../ui/Button";
+import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { Input } from "../ui/Input";
+import { useExtensionInstall } from "./useExtensionInstall";
 
 /**
- * Catálogo de extensões de terceiros + import de pacote zip (M4):
- * - Catálogo JSON por URL: lista entradas validadas; clicar Instalar é a
- *   confirmação (as permissões estão visíveis em cada entrada). Remotas
- *   (bridge+endpoint) instalam já; sidecars precisam do pacote .zip
- *   (packageUrl do catálogo ou ficheiro local).
- * - Pacote zip: lido/validado no frontend (zip.ts), escrito em disco pelo
- *   núcleo Rust (`import_extension_files`) para `.strawberry-extensions/<id>/`.
- *   Só desktop — no browser um zip não corre código, e a UI diz isso.
- * Sem segredos: nada disto persiste tokens (ver pairing M3b).
+ * Opções avançadas de extensões: ler outro catálogo JSON por URL e importar
+ * um pacote .zip local. A lista oficial vive no `OfficialExtensions`; aqui
+ * não há URL fixa nem fetch automático.
  */
-
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string) => void } = {}) {
-  const { t, language } = useI18n();
-  const installExtension = useAppStore((s) => s.installExtension);
-  // Seletor tem de devolver referência estável: derivar com useMemo a partir
-  // do array da store (um .map() no seletor devolve array novo a cada render
-  // e o zustand entra em loop de re-renders até crashar).
-  const installedExtensions = useAppStore((s) => s.extensions);
-  const installedIds = useMemo(
-    () => installedExtensions.map((e) => e.manifest.id),
-    [installedExtensions],
-  );
-  const [url, setUrl] = useState("");
+  const { t } = useI18n();
+  const { installedVersions, busyId, status, setStatus, installEntry, installLocalZip } =
+    useExtensionInstall(onInstalled);
+  const [url, setUrl] = useState(() => loadCatalogUrl());
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [fetching, setFetching] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const zipRef = useRef<HTMLInputElement>(null);
-  const tauri = isTauriRuntime();
-
-  const zipErrorText = (err: unknown): string => {
-    if (err instanceof ZipPackageError) {
-      switch (err.code) {
-        case "manifest-em-falta":
-          return t("catalog.errNoManifest");
-        case "manifest-invalido":
-          return t("catalog.errInvalidManifest");
-        case "path-inseguro":
-          return t("catalog.errUnsafePath");
-        case "zip64-nao-suportado":
-        case "metodo-nao-suportado":
-        case "sem-descompressao":
-        case "zip-grande-demais":
-        case "duplicado":
-        case "zip-invalido":
-          return `${t("catalog.errInvalidZip")} ${err.message}`;
-        default:
-          return err.message;
-      }
-    }
-    return err instanceof Error ? err.message : String(err);
-  };
+  const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
   async function onFetch() {
     const clean = url.trim();
     if (!clean) return;
     setFetching(true);
     setStatus(null);
+    saveCatalogUrl(clean);
     try {
       const result = await fetchCatalog(clean);
       setEntries(result.entries);
@@ -102,106 +59,14 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
     }
   }
 
-  /** Valida o pacote, escreve-o via Rust (desktop) e regista a extensão. */
-  async function installFromPackageBytes(bytes: ArrayBuffer, expectedId?: string): Promise<boolean> {
-    const files = await parseZip(bytes);
-    const { manifestRaw, files: stripped } = normalizeExtensionPackage(files);
-    const { manifest, errors: manifestErrors } = validateManifest(manifestRaw);
-    if (!manifest) {
-      setStatus({ kind: "error", text: manifestErrors.join(" ") });
-      return false;
-    }
-    if (expectedId && manifest.id !== expectedId) {
-      setStatus({ kind: "error", text: t("catalog.errIdMismatch", { id: manifest.id, expected: expectedId }) });
-      return false;
-    }
-    if (manifest.entrypoint && manifest.entrypoint !== "server.mjs") {
-      setStatus({ kind: "error", text: t("catalog.errEntrypoint", { entrypoint: manifest.entrypoint }) });
-      return false;
-    }
-    if (!stripped.some((f) => f.path === "server.mjs")) {
-      setStatus({ kind: "error", text: t("catalog.errNoServer") });
-      return false;
-    }
-    if (!isTauriRuntime()) {
-      setStatus({ kind: "error", text: t("catalog.zipDesktopOnly") });
-      return false;
-    }
-    const { invoke } = await import("@tauri-apps/api/core");
-    const dir = await invoke<string>("import_extension_files", {
-      id: manifest.id,
-      files: stripped.map((f) => ({ path: f.path, contentBase64: bytesToBase64(f.data) })),
-    });
-    const finalManifest: ExtensionManifest = { ...manifest, localBridgeDir: dir };
-    installExtension({
-      manifest: finalManifest,
-    } satisfies InstalledExtension);
-    toast.success(t("settings.installedToast"), {
-      description: t("settings.installedToastDesc", { name: manifest.name }),
-    });
-    onInstalled?.(manifest.name);
-    setStatus({ kind: "ok", text: t("catalog.installed", { name: manifest.name }) });
-    return true;
-  }
-
-  async function onInstallEntry(entry: CatalogEntry) {
-    const manifest = entry.manifest;
-    if (!manifest) return;
-    setBusyId(manifest.id);
-    setStatus(null);
-    try {
-      if (entry.kind === "remote" && manifest.endpoint) {
-        installExtension({
-          manifest: { ...manifest, endpoint: manifest.endpoint },
-        } satisfies InstalledExtension);
-        toast.success(t("settings.installedToast"), {
-          description: t("settings.installedToastDesc", { name: manifest.name }),
-        });
-        onInstalled?.(manifest.name);
-        setStatus({ kind: "ok", text: t("catalog.installed", { name: manifest.name }) });
-        return;
-      }
-      if (entry.kind === "package" && entry.packageUrl) {
-        if (!isTauriRuntime()) {
-          setStatus({ kind: "error", text: t("catalog.zipDesktopOnly") });
-          return;
-        }
-        const res = await fetch(entry.packageUrl);
-        if (!res.ok) throw new Error(`http-${res.status}`);
-        await installFromPackageBytes(await res.arrayBuffer(), manifest.id);
-        return;
-      }
-      setStatus({
-        kind: "error",
-        text: entry.unavailableReason === "requer-pacote" ? t("catalog.needsPackage") : t("catalog.noEndpoint"),
-      });
-    } catch (err) {
-      setStatus({ kind: "error", text: zipErrorText(err) });
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function onZipFile(file: File | undefined) {
-    if (!file) return;
-    setBusyId("__zip__");
-    setStatus(null);
-    try {
-      await installFromPackageBytes(await file.arrayBuffer());
-    } catch (err) {
-      setStatus({ kind: "error", text: zipErrorText(err) });
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   return (
-    <div className="space-y-2.5 px-1 py-1">
-      <p className="flex items-center gap-1.5 text-[12px] font-semibold text-ink-secondary">
-        <Package className="size-3.5" aria-hidden />
-        {t("catalog.title")}
-      </p>
-      <p className="text-[11px] leading-relaxed text-ink-muted">{t("catalog.note")}</p>
+    <div className="space-y-3">
+      <div>
+        <p className="text-[12px] font-semibold text-ink-secondary">{t("catalog.customTitle")}</p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+          {t("catalog.customNote")}
+        </p>
+      </div>
 
       <button
         type="button"
@@ -209,11 +74,15 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
         title={tauri ? undefined : t("catalog.zipDesktopOnly")}
         onClick={() => zipRef.current?.click()}
         className={cn(
-          "focus-aura flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-inset",
+          "focus-aura flex w-full items-center gap-2 rounded-[10px] border border-line-soft px-2.5 py-2 text-left text-[11.5px] transition-colors hover:bg-inset",
           !tauri ? "cursor-not-allowed text-ink-muted opacity-60" : "text-ink-secondary",
         )}
       >
-        <FileArchive className="size-3.5 shrink-0" aria-hidden />
+        {busyId === "__zip__" ? (
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        ) : (
+          <FileArchive className="size-3.5 shrink-0" aria-hidden />
+        )}
         <span className="min-w-0 flex-1">
           {busyId === "__zip__" ? t("catalog.installing") : t("catalog.zipImport")}
         </span>
@@ -224,11 +93,13 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
         accept=".zip,application/zip"
         className="hidden"
         onChange={(e) => {
-          void onZipFile(e.target.files?.[0]);
+          void installLocalZip(e.target.files?.[0]);
           e.target.value = "";
         }}
       />
-      {!tauri && <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("catalog.zipDesktopOnly")}</p>}
+      {!tauri && (
+        <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("catalog.zipDesktopOnly")}</p>
+      )}
 
       <div className="flex items-center gap-2">
         <Link2 className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
@@ -247,16 +118,21 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
             if (e.key === "Enter") void onFetch();
           }}
         />
-        <Button variant="secondary" size="sm" disabled={fetching || !url.trim()} onClick={() => void onFetch()}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={fetching || !url.trim()}
+          onClick={() => void onFetch()}
+        >
           {fetching ? t("catalog.fetching") : t("catalog.fetch")}
         </Button>
       </div>
 
       {errors.length > 0 && (
         <ul className="space-y-1">
-          {errors.map((error, i) => (
+          {errors.map((error, index) => (
             <li
-              key={i}
+              key={index}
               role="alert"
               className="rounded-[8px] bg-error-bg px-2.5 py-1.5 text-[11px] leading-snug text-error"
             >
@@ -267,40 +143,29 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
       )}
 
       {entries.length > 0 && (
-        <div className="scrollbar-none max-h-64 space-y-1 overflow-y-auto rounded-[10px] border border-line-soft p-1.5">
+        <div className="scrollbar-none max-h-56 space-y-1 overflow-y-auto rounded-[12px] border border-line-soft p-1.5">
           {entries.map((entry) => {
             const manifest = entry.manifest;
             if (!manifest) return null;
-            const installed = installedIds.includes(manifest.id);
+            const installedVersion = installedVersions.get(manifest.id);
+            const installed = installedVersion !== undefined;
+            const updateAvailable = Boolean(
+              installedVersion && isNewerVersion(manifest.version, installedVersion),
+            );
             const busy = busyId === manifest.id;
-            const description = extensionDescription(manifest, language);
             return (
-              <div key={manifest.id} className="flex items-start gap-2.5 rounded-[8px] px-2 py-2">
-                <span
-                  aria-hidden
-                  className="mt-1.5 size-2.5 shrink-0 rounded-full"
-                  style={{ background: manifest.platform.color }}
-                />
+              <div key={manifest.id} className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5">
+                <ExtensionIcon manifest={manifest} size={28} rounded="soft" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] font-semibold text-ink">
+                  <span className="block truncate text-[11.5px] font-semibold text-ink">
                     {manifest.platform.name}
-                    <span className="ml-1.5 text-[10px] font-medium text-ink-muted">
-                      {entry.kind === "remote"
-                        ? t("catalog.remote")
-                        : entry.kind === "package"
-                          ? t("catalog.package")
-                          : entry.unavailableReason === "requer-pacote"
-                            ? t("catalog.needsPackage")
-                            : t("catalog.noEndpoint")}
-                    </span>
                   </span>
-                  <span className="block font-mono text-[9.5px] text-ink-muted">v{manifest.version}</span>
-                  <span className="block truncate text-[11px] text-ink-muted">{manifest.name}</span>
-                  {description && (
-                    <span className="block text-[10.5px] leading-snug text-ink-muted">{description}</span>
-                  )}
-                  <span className="mt-0.5 block font-mono text-[10px] leading-snug text-ink-muted">
-                    {manifest.permissions.length ? manifest.permissions.join(" · ") : t("catalog.noPermissions")}
+                  <span className="block truncate font-mono text-[9.5px] text-ink-muted">
+                    v{manifest.version}
+                    {installed && installedVersion !== manifest.version
+                      ? ` · ${t("catalog.installedVersion", { version: installedVersion })}`
+                      : ""}
+                    {` · ${manifest.permissions.length ? manifest.permissions.join(" · ") : t("catalog.noPermissions")}`}
                   </span>
                 </span>
                 {entry.kind !== "unavailable" ? (
@@ -308,17 +173,28 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                     variant="secondary"
                     size="sm"
                     disabled={busyId !== null}
-                    onClick={() => void onInstallEntry(entry)}
+                    onClick={() => void installEntry(entry)}
+                    className="h-7 shrink-0 gap-1 px-2 text-[10.5px]"
                   >
-                    <Download className="size-3.5" aria-hidden />
+                    {busy ? (
+                      <LoaderCircle className="size-3 animate-spin" aria-hidden />
+                    ) : (
+                      <Download className="size-3" aria-hidden />
+                    )}
                     {busy
                       ? t("catalog.installing")
-                      : installed
-                        ? t("catalog.reinstall")
-                        : t("catalog.install")}
+                      : updateAvailable
+                        ? t("catalog.update")
+                        : installed
+                          ? t("catalog.reinstall")
+                          : t("catalog.install")}
                   </Button>
                 ) : (
-                  <span className="shrink-0 pt-1 text-[10.5px] text-ink-muted">{t("catalog.unavailable")}</span>
+                  <span className="shrink-0 text-[10px] text-ink-muted">
+                    {entry.unavailableReason === "requer-pacote"
+                      ? t("catalog.needsPackage")
+                      : t("catalog.noEndpoint")}
+                  </span>
                 )}
               </div>
             );

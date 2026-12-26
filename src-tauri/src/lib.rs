@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -103,20 +103,49 @@ impl Bridges {
     }
 }
 
-/// Fallback id -> pasta da bridge, para manifestos persistidos antigos sem
-/// `localBridgeDir`. Manifestos novos declaram a pasta no próprio manifesto.
-fn bridge_script(id: &str) -> Option<&'static str> {
-    match id {
-        "com.strawberry.whatsapp" => Some("bridges/whatsapp"),
-        "com.strawberry.signal" => Some("bridges/signal"),
-        "com.strawberry.instagram" => Some("bridges/instagram"),
-        "com.strawberry.messenger" => Some("bridges/messenger"),
-        _ => None,
-    }
+/// Pasta de dados da app (sessões, logs e extensões instaladas). É fixada no
+/// arranque a partir de `app_data_dir` do Tauri (ou `STRAWBERRY_DATA_DIR` em
+/// desenvolvimento/testes), para a app empacotada não depender do repo.
+static APP_DATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+fn init_app_data_root(app: &AppHandle) -> Result<(), String> {
+    let env_root = std::env::var("STRAWBERRY_DATA_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let root = match env_root {
+        Some(path) => path,
+        None => app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("obter pasta de dados da app falhou: {e}"))?,
+    };
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("criar pasta de dados da app falhou ({}): {e}", root.display()))?;
+    APP_DATA_ROOT
+        .set(root)
+        .map_err(|_| "pasta de dados da app já inicializada".to_string())
 }
 
-/// Valida e cria a pasta de sessão de uma conta (relativa à raiz do projeto):
-/// recusa caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
+pub(crate) fn app_data_root() -> Result<PathBuf, String> {
+    if let Some(root) = APP_DATA_ROOT.get() {
+        return Ok(root.clone());
+    }
+    if let Ok(env_root) = std::env::var("STRAWBERRY_DATA_DIR") {
+        let clean = env_root.trim();
+        if !clean.is_empty() {
+            let root = PathBuf::from(clean);
+            std::fs::create_dir_all(&root)
+                .map_err(|e| format!("criar pasta de dados da app falhou ({}): {e}", root.display()))?;
+            return Ok(root);
+        }
+    }
+    Err("pasta de dados da app não inicializada".into())
+}
+
+/// Valida e cria a pasta de sessão de uma conta (relativa à pasta de dados
+/// da app): recusa caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
 fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
     let Some(raw) = session_dir.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -134,64 +163,39 @@ fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<
         .map_err(|e| format!("criar pasta de sessão falhou ({}): {e}", abs.display()))?;
     let root_canon = root
         .canonicalize()
-        .map_err(|e| format!("raiz do projeto inválida: {e}"))?;
+        .map_err(|e| format!("pasta de dados da app inválida: {e}"))?;
     let abs_canon = abs
         .canonicalize()
         .map_err(|e| format!("pasta de sessão inválida ({}): {e}", abs.display()))?;
     if !abs_canon.starts_with(&root_canon) {
-        return Err(format!("sessionDir fora do projeto recusado: {}", abs.display()));
+        return Err(format!(
+            "sessionDir fora da pasta de dados da app recusado: {}",
+            abs.display()
+        ));
     }
     Ok(Some(strip_verbatim_prefix(abs_canon)))
 }
 
-/// Raiz do projeto: sobe a partir do cwd e do executável até encontrar `bridges/`.
-fn project_root() -> Result<PathBuf, String> {
-    let mut starts: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        starts.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            starts.push(dir.to_path_buf());
-        }
-    }
-    for start in starts {
-        let mut dir: Option<PathBuf> = Some(start);
-        for _ in 0..8 {
-            let Some(d) = dir else { break };
-            if d.join("bridges").is_dir() && d.join("scripts").is_dir() {
-                return Ok(d);
-            }
-            dir = d.parent().map(|p| p.to_path_buf());
-        }
-    }
-    Err("raiz do projeto não encontrada (esperado correr em dev, dentro do repo)".into())
-}
-
-/// Resolve e valida a pasta da bridge: tem de ficar dentro da raiz do
-/// projeto e conter `server.mjs`. O manifesto declara a pasta; o mapa
-/// builtin é apenas fallback para extensões já instaladas.
+/// Resolve e valida a pasta da bridge: tem de ficar dentro da pasta de dados
+/// da app e conter `server.mjs`. O manifesto declara a pasta (`localBridgeDir`).
 fn resolve_bridge_dir(id: &str, dir: Option<String>) -> Result<PathBuf, String> {
-    let root = project_root()?;
-    let rel = dir
-        .filter(|d| !d.trim().is_empty())
-        .or_else(|| bridge_script(id).map(str::to_string))
-        .ok_or_else(|| {
-            format!(
-                "extensão {id} sem bridge local declarada no manifesto (localBridgeDir) — \
-                 arranca a bridge manualmente e usa Ligar"
-            )
-        })?;
+    let root = app_data_root()?;
+    let rel = dir.filter(|d| !d.trim().is_empty()).ok_or_else(|| {
+        format!(
+            "extensão {id} sem bridge local declarada no manifesto (localBridgeDir) — \
+             arranca a bridge manualmente e usa Ligar"
+        )
+    })?;
     let root_canon = root
         .canonicalize()
-        .map_err(|e| format!("raiz do projeto inválida: {e}"))?;
+        .map_err(|e| format!("pasta de dados da app inválida: {e}"))?;
     let candidate = root.join(&rel);
     let dir_canon = candidate
         .canonicalize()
         .map_err(|_| format!("pasta da bridge não encontrada: {}", candidate.display()))?;
     if !dir_canon.starts_with(&root_canon) {
         return Err(format!(
-            "localBridgeDir fora do projeto recusado: {}",
+            "localBridgeDir fora da pasta de dados da app recusado: {}",
             candidate.display()
         ));
     }
@@ -279,7 +283,7 @@ fn spawn_bridge(
     dir: Option<String>,
     session_dir: Option<PathBuf>,
 ) -> Result<Child, String> {
-    let root = project_root()?;
+    let root = app_data_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
     if let Some(sd) = &session_dir {
         migrate_legacy_session(id, &dir, sd);
@@ -375,7 +379,7 @@ fn spawn_bridge_stdio(
     session_dir: Option<PathBuf>,
     app: AppHandle,
 ) -> Result<BridgeProc, String> {
-    let root = project_root()?;
+    let root = app_data_root()?;
     let dir = resolve_bridge_dir(id, dir)?;
     if let Some(sd) = &session_dir {
         migrate_legacy_session(id, &dir, sd);
@@ -619,7 +623,7 @@ fn start_bridge_locked(
         return Ok(format!("{id} arrancou (nativo Rust in-process)"));
     }
 
-    let root = project_root()?;
+    let root = app_data_root()?;
     let session_abs = resolve_session_dir(&root, spec.session_dir.as_deref())?;
     let proc_ = if spec.stdio {
         spawn_bridge_stdio(&id, spec.dir.clone(), session_abs, app.clone())?
@@ -890,7 +894,7 @@ fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String
 fn bridge_logs(id: String) -> Result<String, String> {
     const LOG_TAIL_BYTES: u64 = 32 * 1024;
     const LOG_TAIL_CHARS: usize = 6000;
-    let Ok(root) = project_root() else {
+    let Ok(root) = app_data_root() else {
         return Ok(String::new());
     };
     let path = bridge_log_file(&root, &id);
@@ -970,6 +974,71 @@ fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
 
 /// Path seguro dentro do pacote: mesmo contrato do zip.ts (relativo, sem
 /// ".."/".", sem absolutos nem unidades).
+fn encode_base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Descarrega o pacote .zip de uma extensão no processo Rust (sem CORS da
+/// webview): devolve os bytes em base64 para o frontend validar (SHA-256, zip)
+/// e importar via `import_extension_files`. Limite 100 MB.
+#[tauri::command]
+fn download_extension_package(url: String) -> Result<String, String> {
+    const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
+    let clean = url.trim();
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return Err("URL de pacote inválida".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .timeout(Duration::from_secs(180))
+        .user_agent("Strawberry")
+        .build()
+        .map_err(|e| format!("cliente HTTP falhou: {e}"))?;
+    let resp = client
+        .get(clean)
+        .send()
+        .map_err(|e| format!("descarregar pacote falhou: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("http-{}", status.as_u16()));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_PACKAGE_BYTES {
+            return Err("pacote de extensão excede 100 MB".into());
+        }
+    }
+    let mut buf = Vec::new();
+    resp.take(MAX_PACKAGE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("ler pacote falhou: {e}"))?;
+    if buf.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err("pacote de extensão excede 100 MB".into());
+    }
+    Ok(encode_base64(&buf))
+}
+
+/// Path seguro dentro do pacote: mesmo contrato do zip.ts (relativo, sem
+/// ".."/".", sem absolutos nem unidades).
 fn validate_import_path(path: &str) -> Result<(), String> {
     if path.is_empty() || path.len() > 512 || path.starts_with('/') || path.contains('\\') {
         return Err(format!("caminho inseguro no pacote: {path}"));
@@ -987,9 +1056,9 @@ fn validate_import_path(path: &str) -> Result<(), String> {
 }
 
 /// Importa um pacote de extensão já lido/validado no frontend (M4): escreve
-/// os ficheiros em `.strawberry-extensions/<id>/` (dentro da raiz do projeto,
-/// que `resolve_bridge_dir` aceita) via pasta de staging — em caso de erro
-/// nada fica a meio. Reimportar o mesmo id substitui a pasta anterior.
+/// os ficheiros em `.strawberry-extensions/<id>/` (dentro da pasta de dados
+/// da app, que `resolve_bridge_dir` aceita) via pasta de staging — em caso de
+/// erro nada fica a meio. Reimportar o mesmo id substitui a pasta anterior.
 /// Devolve o `localBridgeDir` relativo a gravar no registo da extensão.
 #[tauri::command]
 fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String, String> {
@@ -1008,7 +1077,7 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
         return Err("pacote de extensão vazio ou demasiado grande".into());
     }
 
-    let root = project_root()?;
+    let root = app_data_root()?;
     let ext_root = root.join(".strawberry-extensions");
     let staging = ext_root.join(format!(".staging-{id}"));
     if staging.exists() {
@@ -1068,6 +1137,12 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            init_app_data_root(&app.handle()).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::Other, e)
+            })?;
+            Ok(())
+        })
         .manage(Bridges::new())
         .invoke_handler(tauri::generate_handler![
             start_bridge,
@@ -1075,6 +1150,7 @@ pub fn run() {
             bridge_status,
             bridge_logs,
             bridge_rpc,
+            download_extension_package,
             import_extension_files,
             set_bridges_suspended,
             app_badge::set_app_badge_count

@@ -6,15 +6,22 @@ no ambiente do processo — nunca no manifesto nem no `localStorage` da app.
 Na app: **Extensões** (puzzle na sidebar) → Ligar. O endpoint é editável em
 cada cartão (útil se correres a bridge noutra porta/host).
 
-| Bridge | Porta | API real | Arranque |
-|---|---|---|---|
-| Telegram | 8788 | Bot API oficial | `TELEGRAM_BOT_TOKEN=… node bridges/telegram-bot/server.mjs` |
-| Matrix | 8789 | Client-Server API v3 | `MATRIX_USER_ID=… MATRIX_ACCESS_TOKEN=… node bridges/matrix/server.mjs` |
-| Email | 8790 | IMAP (ler) + SMTP (enviar) | `npm --prefix bridges/email install` + env `IMAP_*` |
+> **Atualização:** o diretório `bridges/` foi removido do monorepo. As
+> extensões oficiais WhatsApp, Signal, Instagram e Messenger vivem em repos
+> públicos próprios (`Nihhiu/strawberry-extension-*`) e são instaladas pelo
+> catálogo `Nihhiu/strawberry-extensions`. O Telegram/Matrix/Email saíram do
+> produto; os respetivos módulos Rust (`native_*.rs`) ficam só como legado.
+> O protocolo descrito abaixo continua a ser o contrato das extensões.
 
-Harness HTTP/SSE partilhado: `bridges/common/bridge-server.mjs`;
-normalização: `bridges/common/normalize.mjs`. Cada bridge tem o seu
-`manifest.json` (importável, igual aos cartões pré-instalados na app).
+| Extensão legada | Porta | API real |
+|---|---|---|
+| Telegram | 8788 | Bot API oficial |
+| Matrix | 8789 | Client-Server API v3 |
+| Email | 8790 | IMAP (ler) + SMTP (enviar) |
+
+Harness HTTP/SSE e normalização vivem no `common/` de cada repo de extensão
+oficial (ex.: `strawberry-extension-signal/common/bridge-server.mjs`). Cada
+extensão tem o seu `manifest.json` + pacote `.zip` publicado em Releases.
 
 **Bridge v1.2 (M1):** `POST /messages/delete` apaga na plataforma real —
 Telegram via `deleteMessage`, Matrix via redact (`PUT …/redact/…`), WhatsApp
@@ -117,10 +124,9 @@ em stdio (WhatsApp/Signal/Instagram/Messenger).
   metadados (nome/tipo/tamanho) a partir de `m.image/m.file/...` — ainda não
   descarrega ficheiros recebidos.
 
-## Email (IMAP/SMTP)
+## Email (IMAP/SMTP) — legado
 
-- **Como ligar**: `npm --prefix bridges/email install` uma vez, depois
-  `IMAP_HOST`, `IMAP_USER` (endereço completo) e `IMAP_PASS` (password ou
+- **Como ligar**: `IMAP_HOST`, `IMAP_USER` (endereço completo) e `IMAP_PASS` (password ou
   app-password do fornecedor — ex.: Gmail exige app-password). Opcionais:
   `IMAP_PORT/IMAP_BOX/SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS`,
   `EMAIL_FETCH_LIMIT` (default 30), `EMAIL_POLL_MS` (default 60 s).
@@ -136,31 +142,22 @@ em stdio (WhatsApp/Signal/Instagram/Messenger).
 
 ## Testes (sem credenciais reais)
 
-Cada bridge inclui um teste contra um upstream local simulado:
+Cada extensão oficial (repo próprio) inclui `test.mjs` contra um upstream
+local simulado; corre-se com `npm test` dentro do repo da extensão. O pacote
+publicado inclui apenas `manifest.json`, `server.mjs` (bundle) e `LICENSE`.
 
-```
-node bridges/telegram-bot/test.mjs   # Bot API falsa: polling, send, edit, SSE
-node bridges/matrix/test.mjs         # homeserver falso: sync, send, m.replace, SSE
-node bridges/email/test.mjs          # parser real (mailparser) s/ servidor IMAP
-```
+## Fase 3 — WhatsApp, Signal, Instagram, Messenger (extensões oficiais externas)
 
-O arranque da email bridge sem servidor acessível foi também verificado:
-`/health` responde e `/conversations` falha com 502 legível (que a app
-mostra no cartão da extensão).
+Todas são extensões instaláveis/removíveis pelo catálogo oficial: remover no
+painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
+`.strawberry-bridges/sessions/` (pasta de dados da app) e apaga-se à mão.
 
-## Fase 3 — WhatsApp, Signal, Instagram, Messenger (extensões experimentais)
-
-Todas são franchises removíveis: remover no painel apaga conversas/rascunhos/
-agendados da app; a sessão local apaga-se na pasta indicada no cartão.
-
-- **WhatsApp** (`bridges/whatsapp`, 8791, Baileys): QR de dispositivo ligado,
+- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys): QR de dispositivo ligado,
   chats/grupos, backfill do que o WhatsApp sincroniza no login, enviar texto,
   editar/apagar/reagir/typing/read-receipts onde o protocolo permite; envio de
-  mídia 501. Correr: `npm install` em `bridges/whatsapp/` +
-  `npm start`, depois ler o QR no painel de Extensões. Teste:
-  `node bridges/whatsapp/test.mjs` (normalização + boot offline; **login real
-  por QR ainda não foi testado** — precisa do teu telemóvel).
-- **Signal** (`bridges/signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
+  mídia 501. Teste no repo da extensão: `npm test` (normalização + boot
+  offline; **login real por QR ainda não foi testado** — precisa do telemóvel).
+- **Signal** (`strawberry-extension-signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
   experimental. A app arranca a bridge ao ligar. Se faltar signal-cli 0.14.11
   ou Temurin JRE 25, `/auth/status` traz um bloco `setup` e o cartão da app
   pede autorização antes de descarregar (SHA-256 fixo, staging + rename) para
@@ -172,15 +169,15 @@ agendados da app; a sessão local apaga-se na pasta indicada no cartão.
   `media`): envio como data URIs ao signal-cli, receção com bytes servidos em
   `GET /media/:id` (cache em `session/media/`); vídeo/outros ficheiros ainda
   só metadados. Teste com RPC falso e setup local:
-  `node bridges/signal/test.mjs`. Instalação e limites: `bridges/signal/README.md`.
-- **Instagram** (`bridges/instagram`, 8793, cookie de sessão): API web
+  `npm test` no repo da extensão. Instalação e limites:
+  `strawberry-extension-signal/README.md`.
+- **Instagram** (`strawberry-extension-instagram`, 8793, cookie de sessão): API web
   não-oficial; hoje só `sendText` de verdade, resto 501. Cookies de sessão
-  guardados só em `bridges/instagram/session/`. Teste com API falsa local:
-  `node bridges/instagram/test.mjs`.
-- **Messenger** (`bridges/messenger`, 8794): **spike honesto** — prova o fluxo
+  guardados só na pasta de sessão da app. Teste: `npm test` no repo da extensão.
+- **Messenger** (`strawberry-extension-messenger`, 8794): **spike honesto** — prova o fluxo
   de extensão (cookie `c_user`+`xs`, sessão local, logout) mas o upstream não
   está validado: `/capabilities` devolve `[]` e enviar responde 501.
-  Teste: `node bridges/messenger/test.mjs`.
+  Teste: `npm test` no repo da extensão.
 
 Para construir uma extensão própria a partir destes moldes:
 `templates/extension-bridge/` + `scripts/validate-extension.mjs` +
@@ -191,23 +188,20 @@ checklist em `docs/EXTENSION_REVIEW.md`.
 Em vez de gerires terminais e portas à mão, há duas vias automáticas:
 
 - **App desktop (Tauri)**: ao clicares **Ligar** (ou ligares o switch) numa
-  extensão cujo manifesto declara `localBridgeDir`, o núcleo Rust
+  extensão instalada cujo manifesto tem `localBridgeDir`, o núcleo Rust
   (`src-tauri/src/lib.rs`, `start_bridge`/`stop_bridge`) arranca
-  `node <localBridgeDir>/server.mjs` se estiver parado, espera por `/health`
-  (o log da bridge fica em `.strawberry-bridges/<id>.log`) e mantém o processo
-  enquanto a extensão estiver ligada — incluindo a fase *waiting_qr* do login.
+  `node <app_data>/.strawberry-extensions/<id>/server.mjs` se estiver
+  parado, espera por `/health` (o log fica em
+  `<app_data>/.strawberry-bridges/<id>.log`) e mantém o processo enquanto a
+  extensão estiver ligada — incluindo a fase *waiting_qr* do login.
   **Desligar**, desligar o switch, **Remover**, trocar o endpoint, logout e
   fechar a app param a bridge (árvore de processos, não só o Node). Ao
   reabrir a app nada arranca sozinho: cada extensão começa desligada e só
   volta a correr quando ligares. Sem `localBridgeDir`, a bridge é gerida
   externamente e a app apenas se liga ao `endpoint`.
-- **Browser/dev**: um só comando para todas —
-  `pnpm bridges` (ou `node scripts/bridge-hub.mjs --only whatsapp,echo --check`
-  para smoke test). Arranca as bridges cujo env esteja definido, confirma
-  `/health` de cada uma e Ctrl+C pára tudo. Para a app web arrancar bridges
-  sob demanda (sem as manter sempre a correr), usa o servidor de controlo:
-  `node scripts/bridge-hub.mjs --control-only` (127.0.0.1:8795,
-  `POST /start?id=&dir=` / `POST /stop?id=`); Ctrl+C pára tudo o que ele arrancou.
+- **Browser/dev**: sem o hub de bridges local empacotado, as extensões sidecar
+  só correm no desktop; no browser funcionam bridges remotas (`endpoint`) e
+  o gestor de controlo local do `store.ts` (`127.0.0.1:8795`, opcional).
 
 Cada extensão mantém o seu porto localhost por dentro (isolamento e
 simplicidade para devs terceiros), mas para o utilizador é invisível — é o

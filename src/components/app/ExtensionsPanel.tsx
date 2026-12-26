@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
 import {
+  AlertCircle,
   AtSign,
   Bell,
-  Check,
   Info,
+  LoaderCircle,
   Plus,
   Puzzle,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -20,7 +22,14 @@ import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { extensionDescription } from "../../lib/extensions/description";
 import {
-  BUILTIN_MANIFESTS,
+  fetchCatalog,
+  findCatalogUpdates,
+  OFFICIAL_CATALOG_URL,
+  type CatalogEntry,
+} from "../../lib/extensions/catalog";
+import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
+import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
+import {
   DEFAULT_EXTENSION_ENDPOINT,
   validateManifest,
   type InstalledExtension,
@@ -63,7 +72,15 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Switch } from "../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/Tabs";
+import { Dropdown, DropdownCheckboxItem, DropdownContent, DropdownLabel, DropdownTrigger } from "../ui/Dropdown";
+import { ensureDictionaries, getDictionaryStatus } from "../../lib/spellcheck/engine";
 import { useSpellcheckStore } from "../../lib/spellcheck/store";
+import {
+  DICTIONARY_IDS,
+  DICTIONARY_LANGUAGES,
+  type DictionaryId,
+} from "../../lib/spellcheck/types";
+import { useDictionaryStatuses, useSpellcheckSettings } from "../spellcheck/useSpellcheck";
 
 const TAB_ORDER = [
   "profile",
@@ -162,9 +179,15 @@ function AppearanceTab() {
 /** Linha compacta de extensão: ícone, nome, versão, nº de contas e menu mínimo. */
 function ExtensionRow({
   ext,
+  updateVersion,
+  updating,
+  onUpdate,
   onRequestRemove,
 }: {
   ext: InstalledExtension;
+  updateVersion?: string;
+  updating?: boolean;
+  onUpdate?: () => void;
   onRequestRemove: (ext: InstalledExtension, trigger: HTMLElement) => void;
 }) {
   const { t, language } = useI18n();
@@ -188,16 +211,37 @@ function ExtensionRow({
             <p className="truncate text-[12.5px] font-semibold text-ink">
               {ext.manifest.platform.name}
             </p>
-            <p className="font-mono text-[10px] text-ink-muted">v{ext.manifest.version}</p>
+            <p className="font-mono text-[10px] text-ink-muted">
+              v{ext.manifest.version}
+              {updateVersion ? ` → v${updateVersion}` : ""}
+            </p>
           </div>
         </>
       }
       actions={
-        accountCount > 0 ? (
-          <span className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-muted">
-            {accountCount}
-          </span>
-        ) : null
+        <span className="flex shrink-0 items-center gap-1.5">
+          {updateVersion && onUpdate ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={updating}
+              onClick={onUpdate}
+              className="h-7 gap-1 rounded-[9px] px-2 text-[10.5px]"
+            >
+              {updating ? (
+                <LoaderCircle className="size-3 animate-spin" aria-hidden />
+              ) : (
+                <RefreshCw className="size-3" aria-hidden />
+              )}
+              {updating ? t("catalog.updating") : t("catalog.update")}
+            </Button>
+          ) : null}
+          {accountCount > 0 ? (
+            <span className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-muted">
+              {accountCount}
+            </span>
+          ) : null}
+        </span>
       }
       trailing={
         <button
@@ -360,28 +404,13 @@ function NotificationsTab() {
   );
 }
 
-const SPELL_DICTIONARIES = [
-  {
-    id: "pt" as const,
-    code: "PT-PT",
-    labelKey: "settings.spellDictPt" as const,
-    shortKey: "settings.spellDictPtShort" as const,
-  },
-  {
-    id: "en" as const,
-    code: "EN",
-    labelKey: "settings.spellDictEn" as const,
-    shortKey: "settings.spellDictEnShort" as const,
-  },
-];
-
 /** Funcionalidades: escrita, envio, confirmações de leitura, imagens e aplicação. */
 function FeaturesTab() {
   const { t } = useI18n();
-  const enabled = useSpellcheckStore((s) => s.enabled);
+  const { enabled, activeIds } = useSpellcheckSettings();
+  const statuses = useDictionaryStatuses();
   const setEnabled = useSpellcheckStore((s) => s.setEnabled);
-  const ptActive = useSpellcheckStore((s) => s.dictionaries.pt);
-  const enActive = useSpellcheckStore((s) => s.dictionaries.en);
+  const dictionaries = useSpellcheckStore((s) => s.dictionaries);
   const toggleDictionary = useSpellcheckStore((s) => s.toggleDictionary);
   const [lockedHint, setLockedHint] = useState(false);
   const hintTimerRef = useRef<number | undefined>(undefined);
@@ -393,12 +422,52 @@ function FeaturesTab() {
     [],
   );
 
-  const activeCount = (ptActive ? 1 : 0) + (enActive ? 1 : 0);
+  // Prefetch active dictionaries while the settings tab is open. Statuses are
+  // deliberately not dependencies: an error must wait for an explicit retry.
+  useEffect(() => {
+    if (!enabled) return;
+    const needed = activeIds.filter((id) => {
+      const status = getDictionaryStatus(id);
+      return status !== "ready" && status !== "loading";
+    });
+    if (needed.length === 0) return;
+    void ensureDictionaries(needed).catch(() => {
+      // Failure is surfaced in the dictionary section with a retry action.
+    });
+  }, [enabled, activeIds]);
+
+  const activeCount = DICTIONARY_IDS.reduce(
+    (count, id) => count + (dictionaries[id] ? 1 : 0),
+    0,
+  );
+  const activeDictionaries = DICTIONARY_LANGUAGES.filter((item) => dictionaries[item.id]);
+  const loadingDictionaries = activeDictionaries.filter(
+    (item) => activeIds.includes(item.id) && statuses[item.id] === "loading",
+  );
+  const failedDictionaries = activeDictionaries.filter(
+    (item) => activeIds.includes(item.id) && statuses[item.id] === "error",
+  );
 
   function showLockedHint() {
     setLockedHint(true);
     window.clearTimeout(hintTimerRef.current);
     hintTimerRef.current = window.setTimeout(() => setLockedHint(false), 2400);
+  }
+
+  function handleToggle(id: DictionaryId) {
+    if (dictionaries[id] && activeCount <= 1) {
+      showLockedHint();
+      return;
+    }
+    toggleDictionary(id);
+  }
+
+  function retryDownloads() {
+    const failedIds = activeIds.filter((id) => getDictionaryStatus(id) === "error");
+    if (failedIds.length === 0) return;
+    void ensureDictionaries(failedIds).catch(() => {
+      // The failure state and retry button stay visible.
+    });
   }
 
   return (
@@ -424,57 +493,132 @@ function FeaturesTab() {
           )}
         >
           <p className="text-[13px] font-semibold text-ink">{t("settings.spellDictionaries")}</p>
-          <div
-            role="group"
-            aria-label={t("settings.spellDictionaries")}
-            className="mt-2.5 grid grid-cols-2 gap-2"
-          >
-            {SPELL_DICTIONARIES.map((item) => {
-              const active = item.id === "pt" ? ptActive : enActive;
-              const locked = active && activeCount <= 1;
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {activeDictionaries.map((item) => {
+              const locked = activeCount <= 1;
+              const label = t(item.labelKey);
+              const status = statuses[item.id];
               return (
                 <button
                   key={item.id}
                   type="button"
-                  aria-pressed={active}
+                  aria-pressed="true"
+                  aria-label={t("settings.spellRemoveDictionary", { language: label })}
                   aria-disabled={!enabled || locked || undefined}
+                  aria-busy={status === "loading" || undefined}
                   disabled={!enabled}
-                  onClick={() => {
-                    if (locked) {
-                      showLockedHint();
-                      return;
-                    }
-                    toggleDictionary(item.id);
-                  }}
+                  onClick={() => handleToggle(item.id)}
                   className={cn(
-                    "focus-aura flex items-center justify-between gap-1.5 rounded-[14px] border px-3 py-2.5 text-left transition-all duration-150 sm:gap-2 sm:px-3.5 sm:py-3",
-                    active
-                      ? "border-berry/45 bg-berry/[0.06] shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
-                      : "border-line bg-panel hover:border-line-soft hover:bg-inset/60",
+                    "focus-aura group inline-flex items-center gap-2 rounded-[14px] border border-berry/45 bg-berry/[0.06] px-3 py-2.5 text-left shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)] transition-all duration-150 hover:border-berry/60",
                     !enabled && "cursor-not-allowed",
                     enabled && locked && "cursor-default",
                   )}
                 >
-                  <span className="min-w-0">
-                    {/* Short label on narrow screens keeps both cards on one title line. */}
-                    <span className="block text-[13px] font-semibold leading-snug text-ink">
-                      <span className="sm:hidden">{t(item.shortKey)}</span>
-                      <span className="hidden sm:inline">{t(item.labelKey)}</span>
-                    </span>
-                    <span className="mt-0.5 block text-[10.5px] leading-[1.4] text-ink-muted">
-                      {item.code}
-                    </span>
+                  <span className="text-[13px] font-semibold leading-snug text-ink">{label}</span>
+                  <span className="text-[10.5px] font-medium leading-none text-ink-muted">
+                    {item.code}
                   </span>
-                  {active && (
-                    <Check className="size-4 shrink-0 text-berry" strokeWidth={2.4} aria-hidden />
+                  {status === "loading" && (
+                    <LoaderCircle
+                      className="size-3.5 shrink-0 animate-spin text-ink-secondary"
+                      strokeWidth={2}
+                      aria-hidden
+                    />
                   )}
+                  {status === "error" && (
+                    <AlertCircle
+                      className="size-3.5 shrink-0 text-warning"
+                      strokeWidth={2}
+                      aria-hidden
+                    />
+                  )}
+                  <X
+                    className="size-3.5 shrink-0 text-ink-muted transition-colors duration-150 group-hover:text-berry"
+                    strokeWidth={2.2}
+                    aria-hidden
+                  />
                 </button>
               );
             })}
+            <Dropdown>
+              <DropdownTrigger
+                disabled={!enabled}
+                className={cn(
+                  "rounded-[14px] border-dashed px-3 py-2.5 text-[13px] font-semibold text-ink-secondary hover:text-ink",
+                  !enabled && "cursor-not-allowed",
+                )}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Plus className="size-3.5 shrink-0" strokeWidth={2.2} aria-hidden />
+                  {t("settings.spellAddDictionary")}
+                </span>
+              </DropdownTrigger>
+              <DropdownContent
+                align="start"
+                className="w-[260px] min-w-0 max-w-[calc(100vw-2rem)]"
+              >
+                <DropdownLabel>{t("settings.spellAvailableLanguages")}</DropdownLabel>
+                {DICTIONARY_LANGUAGES.map((item) => (
+                  <DropdownCheckboxItem
+                    key={item.id}
+                    checked={dictionaries[item.id]}
+                    description={item.code}
+                    onCheckedChange={() => handleToggle(item.id)}
+                    onSelect={(event) => event.preventDefault()}
+                  >
+                    {t(item.labelKey)}
+                  </DropdownCheckboxItem>
+                ))}
+              </DropdownContent>
+            </Dropdown>
           </div>
           <p className="mt-2.5 text-[11.5px] leading-snug text-ink-muted">
             {t("settings.spellHelper")}
           </p>
+          {enabled && loadingDictionaries.length > 0 && (
+            <p
+              className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-snug text-ink-secondary"
+              role="status"
+            >
+              <LoaderCircle
+                className="mt-[1px] size-3.5 shrink-0 animate-spin"
+                strokeWidth={2}
+                aria-hidden
+              />
+              <span>
+                {t("settings.spellDownloading", {
+                  languages: loadingDictionaries.map((item) => t(item.labelKey)).join(", "),
+                })}
+              </span>
+            </p>
+          )}
+          {enabled && failedDictionaries.length > 0 && (
+            <div
+              className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5"
+              role="alert"
+            >
+              <p className="flex items-start gap-1.5 text-[11.5px] leading-snug text-warning">
+                <AlertCircle
+                  className="mt-[1px] size-3.5 shrink-0"
+                  strokeWidth={2}
+                  aria-hidden
+                />
+                <span>
+                  {t("settings.spellDownloadFailed", {
+                    languages: failedDictionaries.map((item) => t(item.labelKey)).join(", "),
+                  })}
+                </span>
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-7 rounded-[9px] px-2.5 text-[11.5px]"
+                onClick={retryDownloads}
+              >
+                {t("settings.spellRetry")}
+              </Button>
+            </div>
+          )}
           {/* Visible hint only while locked; the persistent sr-only live region
               announces it without reserving any empty space. */}
           {lockedHint && (
@@ -520,6 +664,7 @@ export function SettingsDialog() {
   const extensions = useAppStore((s) => s.extensions);
   const installExtension = useAppStore((s) => s.installExtension);
   const removeExtension = useAppStore((s) => s.removeExtension);
+  const disconnectExtensionAccounts = useAppStore((s) => s.disconnectExtensionAccounts);
   const fileRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -533,6 +678,10 @@ export function SettingsDialog() {
   const [pending, setPending] = useState<InstalledExtension | null>(null);
   const [pendingRemove, setPendingRemove] = useState<InstalledExtension | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [updates, setUpdates] = useState<Record<string, { version: string; entry: CatalogEntry }>>({});
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const isMobile = useMediaQuery("(max-width: 767px)");
   const wasOpenRef = useRef(false);
   const confirmReturnRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
@@ -556,12 +705,6 @@ export function SettingsDialog() {
       { value: "about", label: t("settings.tabAbout"), icon: Info },
     ],
     [t],
-  );
-
-  const installedIds = useMemo(() => new Set(extensions.map((e) => e.manifest.id)), [extensions]);
-  const availableBuiltins = useMemo(
-    () => BUILTIN_MANIFESTS.filter((m) => !installedIds.has(m.id)),
-    [installedIds],
   );
 
   const searchIndex = useMemo<SearchEntry[]>(() => {
@@ -660,13 +803,6 @@ export function SettingsDialog() {
         keywords: "adicionar add + importar import manifesto manifest json extensao extension",
         targetId: "setting-add-extension",
       },
-      ...availableBuiltins.map((manifest) => ({
-        id: `add-${manifest.id}`,
-        tab: "extensions" as const,
-        title: manifest.platform.name,
-        keywords: `${manifest.name} ${manifest.platform.name} adicionar add extensao extension`,
-        targetId: "setting-add-extension",
-      })),
       ...extensions.map((ext) => ({
         id: `ext-${ext.manifest.id}`,
         tab: "extensions" as const,
@@ -687,7 +823,7 @@ export function SettingsDialog() {
         tab: "features",
         title: t("settings.spellMaster"),
         keywords:
-          "dicionario dicionarios dictionary ortografia corretor verificacao ortografica spellcheck spell check escrever escrita writing portugues portuguese ingles english sugestoes suggestions",
+          "dicionario dicionarios dictionary ortografia corretor verificacao ortografica spellcheck spell check escrever escrita writing portugues portuguese ingles english espanhol spanish frances french alemao german italiano italian neerlandes dutch polaco polish sugestoes suggestions",
         targetId: "setting-spellcheck",
       },
       {
@@ -695,7 +831,7 @@ export function SettingsDialog() {
         tab: "features",
         title: t("settings.spellDictionaries"),
         keywords:
-          "dicionario dicionarios dictionary portugues portuguese ingles english pt pt-pt en idioma spelling ortografia",
+          "dicionario dicionarios dictionary portugues portuguese ingles english espanhol spanish frances french alemao german italiano italian neerlandes dutch polaco polish pt pt-pt en es fr de it nl pl idiomas languages idioma language spelling ortografia",
         targetId: "setting-spellcheck-dictionaries",
       },
       {
@@ -847,7 +983,84 @@ export function SettingsDialog() {
         targetId: "setting-about-support",
       },
     ];
-  }, [availableBuiltins, extensions, language, t]);
+  }, [extensions, language, t]);
+
+  async function refreshUpdates(manual: boolean) {
+    setCheckingUpdates(true);
+    if (manual) setUpdateMessage(null);
+    try {
+      const result = await fetchCatalog(OFFICIAL_CATALOG_URL);
+      const installed = useAppStore.getState().extensions;
+      const found = findCatalogUpdates(result.entries, installed);
+      const next: Record<string, { version: string; entry: CatalogEntry }> = {};
+      for (const [id, entry] of found) {
+        if (entry.manifest) next[id] = { version: entry.manifest.version, entry };
+      }
+      setUpdates(next);
+      if (manual) {
+        setUpdateMessage(
+          Object.keys(next).length === 0
+            ? { kind: "ok", text: t("catalog.upToDate") }
+            : { kind: "ok", text: t("catalog.updatesAvailable", { count: Object.keys(next).length }) },
+        );
+      }
+    } catch {
+      if (manual) setUpdateMessage({ kind: "error", text: t("catalog.errFetch") });
+      setUpdates({});
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open || tab !== "extensions") return;
+    void refreshUpdates(false);
+    // Verifica o catálogo oficial/guardado ao abrir o separador e quando o
+    // número de extensões instaladas muda.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab, extensions.length]);
+
+  async function onUpdateExtension(ext: InstalledExtension) {
+    const update = updates[ext.manifest.id];
+    const entry = update?.entry;
+    const manifest = entry?.manifest;
+    if (!entry || !manifest || updatingId) return;
+    setUpdatingId(ext.manifest.id);
+    setUpdateMessage(null);
+    try {
+      if (entry.kind === "remote" && manifest.endpoint) {
+        installExtension({ manifest: { ...manifest, endpoint: manifest.endpoint } });
+      } else if (entry.kind === "package" && entry.packageUrl) {
+        await installExtensionPackage(await downloadPackageBytes(entry.packageUrl), {
+          expectedId: manifest.id,
+          expectedVersion: manifest.version,
+          expectedSha256: entry.packageSha256,
+          beforeReplace: async () => {
+            await disconnectExtensionAccounts(manifest.id);
+          },
+          install: installExtension,
+        });
+      } else {
+        setUpdateMessage({
+          kind: "error",
+          text: entry.unavailableReason === "requer-pacote" ? t("catalog.needsPackage") : t("catalog.noEndpoint"),
+        });
+        return;
+      }
+      const text = t("catalog.updated", { name: manifest.name, version: manifest.version });
+      setUpdates((prev) => {
+        const next = { ...prev };
+        delete next[manifest.id];
+        return next;
+      });
+      toast.success(t("catalog.updatedToast"), { description: text });
+      setUpdateMessage({ kind: "ok", text });
+    } catch (err) {
+      setUpdateMessage({ kind: "error", text: extensionInstallErrorText(err, t) });
+    } finally {
+      setUpdatingId(null);
+    }
+  }
 
   const searchResults = useMemo(() => {
     const terms = normalize(query).split(/\s+/).filter(Boolean);
@@ -1165,20 +1378,49 @@ export function SettingsDialog() {
                       <TabsContent value="extensions" className="min-w-0 p-4 outline-none sm:p-5">
                         <SettingsPage title={t("settings.tabExtensions")}>
                           <SettingsSection settingId="setting-add-extension">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              data-settings-import
-                              aria-expanded={addOpen}
-                              className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
-                              onClick={(event) => {
-                                importTriggerRef.current = event.currentTarget;
-                                setAddOpen(true);
-                              }}
-                            >
-                              <Plus className="size-4" aria-hidden />
-                              {t("settings.addExtension")}
-                            </Button>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                data-settings-import
+                                aria-expanded={addOpen}
+                                className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
+                                onClick={(event) => {
+                                  importTriggerRef.current = event.currentTarget;
+                                  setAddOpen(true);
+                                }}
+                              >
+                                <Plus className="size-4" aria-hidden />
+                                {t("settings.addExtension")}
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={checkingUpdates || updatingId !== null}
+                                className="h-9 gap-1.5 rounded-[12px] px-3 text-[12.5px]"
+                                onClick={() => void refreshUpdates(true)}
+                              >
+                                <RefreshCw
+                                  className={cn("size-3.5", checkingUpdates && "animate-spin")}
+                                  aria-hidden
+                                />
+                                {checkingUpdates ? t("catalog.checkingUpdates") : t("catalog.checkUpdates")}
+                              </Button>
+                            </div>
+
+                            {updateMessage && (
+                              <p
+                                role="status"
+                                className={cn(
+                                  "mt-2 rounded-[10px] px-2.5 py-1.5 text-[11px] leading-relaxed",
+                                  updateMessage.kind === "error"
+                                    ? "bg-error-bg text-error"
+                                    : "bg-success-bg text-success",
+                                )}
+                              >
+                                {updateMessage.text}
+                              </p>
+                            )}
 
                             <AddExtensionDialog
                               open={addOpen}
@@ -1204,7 +1446,16 @@ export function SettingsDialog() {
                             )}
                           </SettingsSection>
 
-                          {extensions.length > 0 && (
+                          {extensions.length === 0 ? (
+                            <div className="rounded-[14px] border border-dashed border-line bg-inset/40 px-4 py-6 text-center">
+                              <p className="text-[12.5px] font-medium text-ink">
+                                {t("extensions.emptyTitle")}
+                              </p>
+                              <p className="mt-1 text-[11.5px] text-ink-muted">
+                                {t("extensions.emptyHint")}
+                              </p>
+                            </div>
+                          ) : (
                             <SettingsSection
                               title={t("settings.installed", { count: extensions.length })}
                               settingId="setting-installed"
@@ -1214,6 +1465,9 @@ export function SettingsDialog() {
                                   <ExtensionRow
                                     key={ext.manifest.id}
                                     ext={ext}
+                                    updateVersion={updates[ext.manifest.id]?.version}
+                                    updating={updatingId === ext.manifest.id}
+                                    onUpdate={() => void onUpdateExtension(ext)}
                                     onRequestRemove={(target, trigger) => {
                                       confirmReturnRef.current = { element: trigger, selector: null };
                                       setPendingRemove(target);

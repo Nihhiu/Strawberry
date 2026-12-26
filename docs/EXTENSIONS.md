@@ -156,30 +156,45 @@ em memória depois de o teste passar. Endpoint fora de localhost
 direto onde a bridge estiver (PC/VPS/LAN). Leitura de QR por câmara fica
 para depois (não há leitor de QR no projeto; `qrcode` só gera).
 
-**Catálogo e pacotes (M4):** em Definições → Extensões → Adicionar extensão,
-a secção "Catálogo e pacotes" lista extensões de terceiros a partir de um
-catálogo JSON por URL e importa pacotes `.zip` locais:
+**Catálogo, pacotes e atualizações (M4):** em Definições → Extensões →
+Adicionar extensão, e no passo 3 do onboarding, o "Catálogo e pacotes"
+carrega por omissão o catálogo oficial (`Nihhiu/strawberry-extensions`,
+`https://raw.githubusercontent.com/Nihhiu/strawberry-extensions/main/catalog.json`),
+aceita outra URL JSON e importa pacotes `.zip` locais. As extensões oficiais
+vivem em repos públicos próprios (`Nihhiu/strawberry-extension-whatsapp`,
+`-signal`, `-instagram`, `-messenger`), publicados como GitHub Releases por
+tag `v*`; a app não traz nenhuma extensão empacotada — instalar é sempre
+descarregar e registar.
 
 - Formato do catálogo: array de manifestos, ou
   `{ "extensions": [ … ] }`. Cada entrada é um manifesto direto ou um
-  invólucro `{ "manifest": {…} | "<url>", "packageUrl": "<url do .zip>" }`
-  (alias `zip`); URLs relativas resolvem-se contra a URL do catálogo.
-  Entradas inválidas são saltadas com o erro visível; ids duplicados — a
-  última entrada ganha.
+  invólucro `{ "manifest": {…} | "<url>", "packageUrl": "<url do .zip>",
+  "packageSha256": "<hex de 64>" }` (alias `zip`); URLs relativas
+  resolvem-se contra a URL do catálogo. Entradas inválidas são saltadas
+  com o erro visível; ids duplicados — a última entrada ganha.
 - Entrada **remota** (`transport: "bridge"` com `endpoint`): instala já,
   sem ficheiros locais — corre onde o endpoint diz (ver pairing M3b).
 - Entrada **pacote** (`transport: "sidecar"` com `packageUrl`): o zip traz
-  `manifest.json` + `server.mjs`; Instalar descarrega, valida e extrai (só
-  desktop). Sidecar sem `packageUrl` aparece como "requer pacote .zip" —
-  não é instalável a partir do catálogo, e a UI diz isso em vez de fingir.
+  `manifest.json` + `server.mjs`; Instalar descarrega, valida (id, versão do
+  manifesto, entrypoint e SHA-256 quando `packageSha256` está presente) e
+  extrai (só desktop). Se o SHA-256 não bater certo, a instalação é recusada.
+  Sidecar sem `packageUrl` aparece como "requer pacote .zip" — não é
+  instalável a partir do catálogo, e a UI diz isso em vez de fingir.
+- **Atualizações**: o catálogo é comparado com as versões instaladas
+  (semver numérico, prefixo `v` opcional). O botão "Procurar atualizações"
+  nas extensões e a lista do catálogo mostram "Atualizar" quando há uma
+  versão mais recente; atualizar pára as bridges da extensão, substitui a
+  pasta/manifesto e mantém contas e sessões.
 - Pacote `.zip` local: `manifest.json` à raiz ou numa pasta de topo
   (o prefixo é removido) + `server.mjs` na raiz do pacote. Métodos
   store/deflate; ZIP64 recusado; paths com `..`/absolutos recusados
   (zip-slip) no frontend **e** outra vez no Rust ao escrever.
-- Onde ficam: o núcleo extrai para `.strawberry-extensions/<id>/` na raiz
-  do projeto (`import_extension_files`), que o supervisor já aceita como
-  bridge local — corre em stdio (M2), zero portas. Reimportar o mesmo id
-  substitui a pasta (staging + rename; em caso de erro nada fica a meio).
+- Onde ficam: o núcleo extrai para `.strawberry-extensions/<id>/` dentro da
+  pasta de dados da app (`app_data_dir` do Tauri; `STRAWBERRY_DATA_DIR`
+  sobrepõe-se em dev/testes), tal como sessões/logs em `.strawberry-bridges/`
+  — o supervisor só aceita `localBridgeDir` contido nessa pasta. Correm em
+  stdio (M2), zero portas. Reinstalar/atualizar substitui a pasta (staging +
+  rename; em caso de erro nada fica a meio).
 - Limites honestos: no browser um zip não pode correr código — o import
   de pacotes fica desativado com explicação (só bridges remotas); o
   entrypoint tem de ser `server.mjs` (o supervisor arranca esse nome);
@@ -365,58 +380,49 @@ Implementação cliente: `src/lib/extensions/bridge.ts` (`BridgeAdapter`).
 Exemplo completo sem dependências: `samples/echo-bridge/server.mjs`
 (`node samples/echo-bridge/server.mjs`, porta 8787).
 
-## Bridges reais incluídas (Fase 2)
+## Extensões oficiais (repos públicos separados)
 
-- **Telegram** (`bridges/telegram-bot`, porta 8788): Bot API oficial —
-  fala como bot, não como conta pessoal.
-- **Matrix** (`bridges/matrix`, porta 8789): Client-Server API v3,
-  `/sync` contínuo, token ou password só no ambiente do processo.
-- **Email** (`bridges/email`, porta 8790): IMAP a ler + SMTP a enviar,
-  agrupado por correspondente, com threading ao responder.
+As extensões oficiais já não estão no monorepo nem pré-instaladas: cada uma
+tem o seu repo GPL-3.0 e é instalada/atualizada pelo catálogo público
+[`Nihhiu/strawberry-extensions`](https://github.com/Nihhiu/strawberry-extensions)
+(`catalog.json`). Um pacote de extensão leva `manifest.json` + `server.mjs`
+(bundle esbuild self-contained) + `LICENSE`; o CI de cada repo publica um
+release por tag `v*` e o catálogo recalcula `packageSha256`.
 
-Detalhes, variáveis de ambiente, capabilities reais e limites de cada uma:
-`docs/BRIDGES.md`. Os manifestos destas bridges estão pré-instalados na app
-(desligados) e também em `bridges/<plataforma>/manifest.json` para importação.
-O endpoint de cada extensão é editável no painel; os segredos nunca entram
-na app (nem manifesto, nem `localStorage`).
+- **WhatsApp** (`strawberry-extension-whatsapp`): Baileys, login por QR de
+  dispositivo ligado. Reply/reações/editar/apagar/media reais (M1/M1b).
+- **Signal** (`strawberry-extension-signal`): via signal-cli ≥0.14 (modo
+  `jsonRpc`), login por QR; resposta/reações/media, editar e apagar reais
+  para mensagens próprias.
+- **Instagram** (`strawberry-extension-instagram`): API web não-oficial por
+  cookie de sessão; só `sendText` hoje.
+- **Messenger** (`strawberry-extension-messenger`): spike honesto — fluxo de
+  cookie/sessão/remoção; envios 501 e `/capabilities` vazio.
 
-## Extensões experimentais (Fase 3) — pessoais e removíveis
+O histórico Telegram/Matrix/Email (nativos Rust) foi removido do produto e
+não faz parte do catálogo oficial; os módulos Rust mantêm-se apenas como
+legado para manifestos antigos explicitamente instalados.
 
-As quatro plataformas sem API oficial entram como **extensões opt-in**, cada uma
-removível sem tocar no núcleo (remover no painel apaga conversas/rascunhos/
-agendados da app; a sessão local da bridge apaga-se à mão na pasta indicada):
-
-- **WhatsApp** (`bridges/whatsapp`, 8791): Baileys, login por QR de dispositivo
-  ligado. Risco de banimento baixo mas real. Reply/reações/editar/apagar/media
-  reais (M1/M1b).
-- **Signal** (`bridges/signal`, 8792): via signal-cli ≥0.14 (modo `jsonRpc`).
-  Experimental: login por QR de dispositivo gerado pela bridge (`startLink`/
-  `finishLink`); o núcleo desenha o QR a partir do URI em texto. Reply/
-  reações/media reais; editar (`send` + `editTimestamp`) e apagar
-  (`remoteDelete`) também reais para mensagens próprias.
-- **Instagram** (`bridges/instagram`, 8793): API web não-oficial por cookie de
-  sessão. Só `sendText` hoje; checkpoints da Meta fazem parte do risco.
-- **Messenger** (`bridges/messenger`, 8794): **spike** — fluxo de extensão
-  provado (cookie/sessão/remoção), upstream ainda não validado: zero
-  capacidades declaradas e envios 501, de propósito.
-
-Detalhes e honestidade de cada uma: `docs/BRIDGES.md` (secção Fase 3).
+Detalhes e honestidade de cada uma: `docs/BRIDGES.md`.
 
 ## Tutorial — a tua primeira extensão
 
 1. Copia `templates/extension-bridge/` (zero dependências, comentado) e escolhe
-   uma porta livre no manifesto. Se quiseres que a app arranque a tua bridge
-   ao ligar a extensão, declara `localBridgeDir` com a pasta dela
-   (relativa à raiz do projeto); sem isso, a bridge corre externamente.
+   uma porta livre no manifesto. Para uma bridge local gerida pela app,
+   publica um pacote `.zip` (`manifest.json` + `server.mjs` na raiz) e
+   instala-o pelo catálogo ou por "Importar .zip" — o núcleo guarda-o em
+   `.strawberry-extensions/<id>/` (pasta de dados da app) e preenche
+   `localBridgeDir`; sem pacote, corre externamente no `endpoint`.
 2. Edita `server.mjs`: liga o teu upstream nos TODOs, separa a normalização em
-   funções puras (molde: `bridges/*/normalize.mjs`), emite `message.created`
-   por SSE quando entrares mensagens.
+   funções puras (`normalize.mjs`, como nos repos oficiais
+   `strawberry-extension-*`), emite `message.created` quando entrarem mensagens.
 3. Declara só capacidades reais em `/capabilities`; o resto responde `501`.
 4. Valida: `node test.mjs` e
    `node scripts/validate-extension.mjs manifest.json --live`
    (código 2 = capacidades declaradas ≠ servidas; `--allow-cap-diff` para
    spikes assumidos).
-5. Na app: Extensões → Importar manifesto → Ligar.
+5. Na app: Extensões → Adicionar extensão → instala pelo catálogo ou pelo
+   `.zip` → Ligar.
 
 Checklist de publicação/revisão (segurança, remoção limpa, testes):
 `docs/EXTENSION_REVIEW.md`. Galeria de exemplos vivos por padrão de login:

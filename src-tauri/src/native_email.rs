@@ -257,7 +257,7 @@ fn encode_base64(data: &[u8]) -> String {
 }
 
 fn log_line(msg: &str) {
-    if let Ok(root) = crate::project_root() {
+    if let Ok(root) = crate::app_data_root() {
         if let Some(mut f) = crate::open_bridge_log(&root, PROVIDER_ID) {
             let _ = writeln!(f, "{msg}");
         }

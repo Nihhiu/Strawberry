@@ -1,8 +1,0 @@
-{
-  "name": "strawberry-bridge-instagram",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "description": "Bridge Instagram experimental para a Strawberry (API web direct_v2, login por cookie).",
-  "scripts": { "start": "node server.mjs", "test": "node test.mjs" }
-}

@@ -24,8 +24,9 @@ export function ContactDrawer({ conversation, messages, open, onClose }: Contact
   const { t } = useI18n();
   const muted = useAppStore((s) => (s.mutedConversationIds ?? []).includes(conversation.id));
   const setConversationMuted = useAppStore((s) => s.setConversationMuted);
+  const extensions = useAppStore((s) => s.extensions);
   const platformColor = PLATFORMS[conversation.platformId]?.color ?? "#FF2D55";
-  const providerIcon = providerIconSrc(conversation.providerId, conversation.platformId);
+  const providerIcon = providerIconSrc(conversation.providerId, conversation.platformId, extensions);
   // Contexto do contacto sem repetir a plataforma (esta fica só em «Plataforma ligada»).
   const detail = conversationDetail(conversation, t("chat.groupCap"));
 

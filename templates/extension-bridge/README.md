@@ -15,15 +15,18 @@ removable with one click in the Extensions panel.
    `broadcast({type:"message.created", conversationId, message})` to the
    already-connected SSE clients. If there is a login (QR/cookie/token), implement
    `/auth/status`, `/auth/qr`, `/auth/cookie`, `/auth/logout`.
-4. **Normalize in pure functions**: the reference bridges in `bridges/`
-   separate `normalize.mjs` (testable without network) from `server.mjs`. Do the same.
+4. **Normalize in pure functions**: the official extension repos
+   (`Nihhiu/strawberry-extension-*`) separate `normalize.mjs` (testable
+   without network) from `server.mjs`. Do the same.
 5. **Validate and import**:
    ```powershell
    node test.mjs
    node ../../scripts/validate-extension.mjs manifest.json --live
    ```
-   Then, in the app: Extensions → **Import manifest…** → pick your
-   `manifest.json` → Connect.
+   Then, in the app: Extensions → **Add extension** → install from a catalog
+   (`packageUrl` + `packageSha256`) or import your `.zip` package → Connect.
+   A local bridge is extracted under `.strawberry-extensions/<id>/` in the app
+   data directory; without a package, run it externally and import `manifest.json`.
 
 ## Rules that keep the extension publishable
 

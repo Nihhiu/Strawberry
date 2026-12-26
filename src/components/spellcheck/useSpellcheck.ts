@@ -1,35 +1,45 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   areDictionariesReady,
   ensureDictionaries,
+  getDictionaryStatus,
+  getEngineVersion,
   isWordValid,
   subscribeEngine,
+  type DictionaryStatus,
 } from "../../lib/spellcheck/engine";
 import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { useProfileStore } from "../../lib/profile";
 import { useSpellcheckStore } from "../../lib/spellcheck/store";
 import { tokenize, type Token } from "../../lib/spellcheck/tokenize";
-import type { DictionaryId } from "../../lib/spellcheck/types";
+import { DICTIONARY_IDS, dictionaryInfo, type DictionaryId } from "../../lib/spellcheck/types";
 
-/** Reactive spellcheck settings (persisted store slices, primitive selectors). */
+/** Reactive spellcheck settings (persisted store slices + derived active dictionaries). */
 export function useSpellcheckSettings() {
   const enabled = useSpellcheckStore((s) => s.enabled);
-  const pt = useSpellcheckStore((s) => s.dictionaries.pt);
-  const en = useSpellcheckStore((s) => s.dictionaries.en);
+  const dictionaries = useSpellcheckStore((s) => s.dictionaries);
   const personalWords = useSpellcheckStore((s) => s.personalWords);
   const ignoredWords = useSpellcheckStore((s) => s.ignoredWords);
   const uiLanguageOnly = usePerformanceSettings((s) => s.spellcheckUiLanguageOnly);
   const language = useProfileStore((s) => s.language);
 
   const activeIds = useMemo<DictionaryId[]>(() => {
-    const ids: DictionaryId[] = [];
-    if (pt) ids.push("pt");
-    if (en) ids.push("en");
-    if (uiLanguageOnly) return ids.filter((id) => id === language);
+    const ids = DICTIONARY_IDS.filter((id) => dictionaries[id]);
+    if (uiLanguageOnly) {
+      return ids.filter((id) => dictionaryInfo(id).language === language);
+    }
     return ids;
-  }, [pt, en, uiLanguageOnly, language]);
+  }, [dictionaries, uiLanguageOnly, language]);
 
   return { enabled, activeIds, personalWords, ignoredWords };
+}
+
+/** Reactive per-dictionary load status (for download spinners / retry UI). */
+export function useDictionaryStatuses(): Record<DictionaryId, DictionaryStatus> {
+  useSyncExternalStore(subscribeEngine, getEngineVersion);
+  const statuses = {} as Record<DictionaryId, DictionaryStatus>;
+  for (const id of DICTIONARY_IDS) statuses[id] = getDictionaryStatus(id);
+  return statuses;
 }
 
 export interface SpellcheckIssueOptions {
@@ -67,8 +77,9 @@ export function useSpellcheckIssues({
     void ensureDictionaries(activeIds).catch((error: unknown) => {
       console.warn("[spellcheck] dictionaries failed to load", error);
     });
-    // `activeKey` captures the dictionary set; `engineTick` retries once ready.
-  }, [enabled, shouldLoad, activeKey, engineTick, activeIds]);
+    // `activeKey` captures the dictionary set. Deliberately no `engineTick`:
+    // a failed download stays failed until ids change or the user retries.
+  }, [enabled, shouldLoad, activeKey, activeIds]);
 
   return useMemo(() => {
     if (!enabled) return [];

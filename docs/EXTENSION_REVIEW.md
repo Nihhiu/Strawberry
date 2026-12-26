@@ -43,8 +43,8 @@ plataforma muda ou parte.
       núcleo) **e** o README explica apagar a pasta de sessão local.
 - [ ] `POST /auth/logout` termina a sessão remota quando a plataforma permite
       e apaga a sessão local.
-- [ ] Nenhuma dependência nova no núcleo: apagar `bridges/<plataforma>/`
-      não parte mais nada.
+- [ ] Nenhuma dependência nova no núcleo: a extensão vive no seu próprio repo
+      (ou pacote `.zip`); removê-la da app não parte mais nada.
 
 ## Testes e docs
 

@@ -28,7 +28,16 @@ function activeCount(dictionaries: Record<DictionaryId, boolean>): number {
   return DICTIONARY_IDS.reduce((count, id) => count + (dictionaries[id] ? 1 : 0), 0);
 }
 
-const DEFAULT_DICTIONARIES: Record<DictionaryId, boolean> = { pt: true, en: true };
+const DEFAULT_DICTIONARIES: Record<DictionaryId, boolean> = {
+  pt: true,
+  en: true,
+  es: false,
+  fr: false,
+  de: false,
+  it: false,
+  nl: false,
+  pl: false,
+};
 
 export const useSpellcheckStore = create<SpellcheckState>()(
   persist(
@@ -77,11 +86,18 @@ export const useSpellcheckStore = create<SpellcheckState>()(
       }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<SpellcheckState>;
-        const savedDicts = saved.dictionaries;
-        const dictionaries: Record<DictionaryId, boolean> =
-          savedDicts && (savedDicts.pt || savedDicts.en)
-            ? { pt: Boolean(savedDicts.pt), en: Boolean(savedDicts.en) }
-            : current.dictionaries;
+        const savedDicts =
+          saved.dictionaries && typeof saved.dictionaries === "object"
+            ? (saved.dictionaries as Record<string, unknown>)
+            : null;
+        let dictionaries: Record<DictionaryId, boolean> = { ...current.dictionaries };
+        if (savedDicts) {
+          for (const id of DICTIONARY_IDS) {
+            if (typeof savedDicts[id] === "boolean") dictionaries[id] = savedDicts[id];
+          }
+          // Old/corrupt snapshots may have no active dictionary; fall back to defaults.
+          if (activeCount(dictionaries) === 0) dictionaries = { ...current.dictionaries };
+        }
         return {
           ...current,
           ...saved,

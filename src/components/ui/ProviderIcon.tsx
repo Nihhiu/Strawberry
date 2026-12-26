@@ -1,4 +1,5 @@
 import { providerIconSrc } from "../../lib/extensions/icons";
+import { useAppStore } from "../../lib/store";
 import { ExtensionIcon, type ExtensionIconProps } from "./ExtensionIcon";
 
 export interface ProviderIconProps extends Omit<ExtensionIconProps, "manifest"> {
@@ -17,13 +18,14 @@ export function ProviderIcon({
   platformColor = "#FF2D55",
   ...props
 }: ProviderIconProps) {
+  const extensions = useAppStore((s) => s.extensions);
   return (
     <ExtensionIcon
       manifest={{
         id: providerId ?? `com.strawberry.${platformId ?? ""}`,
         platform: { name: platformName, color: platformColor },
       }}
-      src={providerIconSrc(providerId, platformId)}
+      src={providerIconSrc(providerId, platformId, extensions)}
       {...props}
     />
   );

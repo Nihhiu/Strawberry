@@ -1,13 +1,16 @@
 /**
- * Offline spellcheck engine: real Hunspell compiled to WebAssembly
- * (`hunspell-wasm`), loaded lazily on first use with the bundled PT-PT and EN
- * dictionaries. Hunspell instances are cached per dictionary; a word is valid
- * when ANY active dictionary accepts it.
+ * Spellcheck engine: real Hunspell compiled to WebAssembly (`hunspell-wasm`),
+ * loaded lazily on first use. Dictionaries are downloaded on demand and cached
+ * locally (`dictionaries.ts`), so later runs need no network. Hunspell
+ * instances are cached per dictionary; a word is valid when ANY active
+ * dictionary accepts it.
  */
 import { rankSuggestions, type SuggestionCandidate } from "./ranking";
 import type { DictionaryId } from "./types";
 
 type HunspellInstance = import("hunspell-wasm").Hunspell;
+
+export type DictionaryStatus = "idle" | "loading" | "ready" | "error";
 
 interface EngineRuntime {
   Hunspell: typeof import("hunspell-wasm").Hunspell;
@@ -18,17 +21,33 @@ const MAX_SUGGESTIONS = 5;
 const MAX_CACHE_ENTRIES = 600;
 
 let runtimePromise: Promise<EngineRuntime> | null = null;
+let engineVersion = 0;
 const instances = new Map<DictionaryId, HunspellInstance>();
 const loading = new Map<DictionaryId, Promise<void>>();
+const failures = new Map<DictionaryId, unknown>();
 const listeners = new Set<() => void>();
 const suggestionCache = new Map<string, string[]>();
 const validityCache = new Map<string, boolean>();
 
 function notify() {
+  engineVersion += 1;
   for (const listener of listeners) listener();
 }
 
-/** Subscribe to dictionary-ready notifications (fired after each instance loads). */
+/** Monotonic snapshot for `useSyncExternalStore` subscribers. */
+export function getEngineVersion(): number {
+  return engineVersion;
+}
+
+/** Whether a dictionary is waiting, downloading/parsing, ready, or failed. */
+export function getDictionaryStatus(id: DictionaryId): DictionaryStatus {
+  if (instances.has(id)) return "ready";
+  if (loading.has(id)) return "loading";
+  if (failures.has(id)) return "error";
+  return "idle";
+}
+
+/** Subscribe to dictionary status notifications (load start, success, error). */
 export function subscribeEngine(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -63,15 +82,21 @@ async function loadDictionary(id: DictionaryId): Promise<void> {
   if (instances.has(id)) return;
   const pending = loading.get(id);
   if (pending) return pending;
+
+  failures.delete(id);
   const promise = (async () => {
-    const [runtime, sources] = await Promise.all([getRuntime(), import("./dictionaries")]);
-    let source: { aff: string; dic: string } | null = await sources.loadDictionarySource(id);
+    let source: { aff: string; dic: string } | null = null;
     try {
+      const [runtime, sources] = await Promise.all([getRuntime(), import("./dictionaries")]);
+      source = await sources.loadDictionarySource(id);
       const instance = new runtime.Hunspell(runtime.module, source.aff, source.dic);
       instances.set(id, instance);
+      failures.delete(id);
       suggestionCache.clear();
       validityCache.clear();
-      notify();
+    } catch (error) {
+      failures.set(id, error);
+      throw error;
     } finally {
       // Hunspell copies the dictionaries into WASM memory; release our raw
       // string references as soon as the instance is constructed.
@@ -83,8 +108,10 @@ async function loadDictionary(id: DictionaryId): Promise<void> {
     }
   })().finally(() => {
     loading.delete(id);
+    notify();
   });
   loading.set(id, promise);
+  notify();
   return promise;
 }
 

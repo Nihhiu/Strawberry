@@ -1,7 +1,16 @@
 // Testes do catálogo + pacotes zip (M4): parsing puro, sem rede real.
 // Corre com: node src/lib/extensions/catalog.test.mjs   (Node >= 23 corre o .ts direto)
 import assert from "node:assert/strict";
-import { parseCatalog, fetchCatalog } from "./catalog.ts";
+import {
+  parseCatalog,
+  fetchCatalog,
+  findCatalogUpdates,
+  compareVersions,
+  isNewerVersion,
+  normalizeSha256,
+  sha256Hex,
+  OFFICIAL_CATALOG_URL,
+} from "./catalog.ts";
 import { parseZip, normalizeExtensionPackage, ZipPackageError } from "./zip.ts";
 
 let n = 0;
@@ -65,6 +74,49 @@ const sidecarManifest = {
 {
   const r = parseCatalog([{ manifest: "manifestos/eco.json" }], "https://cat.exemplo/cat.json");
   ok(r.entries[0].manifestUrl === "https://cat.exemplo/manifestos/eco.json" && !r.entries[0].manifest, "manifest por URL fica por resolver no parse síncrono");
+}
+{
+  const sha = "A".repeat(64);
+  const r = parseCatalog(
+    [{ manifest: sidecarManifest, packageUrl: "p.zip", packageSha256: `sha256:${sha}` }],
+    "https://cat.exemplo/catalog.json",
+  );
+  ok(r.entries[0].packageSha256 === "a".repeat(64), "packageSha256 é normalizado (prefixo/minúsculas)");
+  const bad = parseCatalog(
+    [{ manifest: sidecarManifest, packageUrl: "p.zip", packageSha256: "não-é-hash" }],
+    "https://cat.exemplo/catalog.json",
+  );
+  ok(bad.entries.length === 0 && bad.errors.length === 1, "packageSha256 inválido rejeita a entrada");
+  ok(normalizeSha256(`sha256:${sha}`) === "a".repeat(64), "normalizeSha256 aceita prefixo e maiúsculas");
+}
+{
+  ok(compareVersions("0.2.0", "0.1.0") > 0, "compareVersions: 0.2.0 > 0.1.0");
+  ok(compareVersions("v1.10.0", "1.2.0") > 0, "compareVersions: comparação numérica (10 > 2)");
+  ok(compareVersions("1.0.0", "1.0.0") === 0, "compareVersions: iguais");
+  ok(compareVersions("1.0.0-beta.1", "1.0.0") < 0, "compareVersions: pré-lançamento < estável");
+  ok(isNewerVersion("0.2.0", "0.1.0") && !isNewerVersion("0.1.0", "0.1.0"), "isNewerVersion só aceita versões mais recentes");
+}
+{
+  const entries = parseCatalog(
+    [
+      { manifest: { ...bridgeManifest, version: "1.2.0" } },
+      { manifest: { ...sidecarManifest, version: "2.0.0" }, packageUrl: "p.zip" },
+    ],
+    "https://cat.exemplo/catalog.json",
+  ).entries;
+  const updates = findCatalogUpdates(entries, [
+    { manifest: { id: "com.exemplo.eco", version: "1.1.0" } },
+    { manifest: { id: "com.exemplo.local", version: "2.0.0" } },
+  ]);
+  ok(updates.size === 1 && updates.get("com.exemplo.eco")?.manifest?.version === "1.2.0", "findCatalogUpdates devolve só versões mais recentes");
+  ok(OFFICIAL_CATALOG_URL.includes("Nihhiu/strawberry-extensions"), "catálogo oficial aponta para o repo público");
+}
+{
+  const digest = await sha256Hex(new TextEncoder().encode("abc"));
+  ok(
+    digest === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "sha256Hex('abc') coincide com o vetor conhecido",
+  );
 }
 
 // ---------- fetchCatalog (fetch falso) ----------

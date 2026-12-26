@@ -282,8 +282,7 @@ src/components/preferences/
 src/components/onboarding/
   Onboarding.tsx        Fluxo de primeiro arranque (5 passos, rail de passos à esquerda)
   WelcomeIntro.tsx      Ecrã inicial "Welcome to Strawberry" (letras 1 a 1; clique/tecla ou ~3 s)
-  ExtensionsStep.tsx    Escolha das extensões base a instalar
-  AccountsStep.tsx      Contas por extensão escolhida (reutiliza AccountSetup)
+  AccountsStep.tsx      Contas por extensão instalada (reutiliza AccountSetup)
   SettingsTourStep.tsx  Miniatura minimalista (só contentores) com cursor até à engrenagem; abre as definições em fade
 src/lib/
   profile.ts            Zustand persist strawberry-profile-v1

@@ -49,11 +49,10 @@ export interface ExtensionManifest {
    */
   endpoint?: string;
   /**
-   * Pasta (relativa à raiz do projeto) com o `server.mjs` da bridge local que
-   * o núcleo pode arrancar/parar. Declarar isto no manifesto é o contrato que
-   * permite à app iniciar a bridge ao ligar a extensão e pará-la ao desligar
-   * — sem código específico da plataforma no núcleo. Ausente = bridge gerida
-   * externamente (a app apenas liga ao `endpoint`).
+   * Pasta (relativa à pasta de dados da app) com o `server.mjs` da bridge
+   * local que o núcleo pode arrancar/parar. Normalmente preenchida pelo
+   * importador (`import_extension_files` → `.strawberry-extensions/<id>`).
+   * Ausente = bridge gerida externamente (a app apenas liga ao `endpoint`).
    */
   localBridgeDir?: string;
   entrypoint?: string;
@@ -159,7 +158,7 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
       segments.includes("..") ||
       segments.length === 0
     ) {
-      errors.push("localBridgeDir tem de ser um caminho relativo dentro do projeto (sem '..' nem unidades).");
+      errors.push("localBridgeDir tem de ser um caminho relativo dentro da pasta de dados da app (sem '..' nem unidades).");
     }
   }
 
@@ -231,99 +230,5 @@ export function isProviderExtension(manifest: ExtensionManifest): boolean {
   return (manifest.kind ?? "provider") === "provider";
 }
 
-/** Verdadeiro por omissão quando o manifesto não traz endpoint. */
+/** Endpoint por omissão quando o manifesto não traz endpoint. */
 export const DEFAULT_EXTENSION_ENDPOINT = DEFAULT_ENDPOINT;
-
-/**
- * Extensões provider pré-instaladas (instaladas pelo utilizador via
- * "Adicionar extensão"). Manter em sincronia com bridges/<plataforma>/manifest.json.
- */
-export const WHATSAPP_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.whatsapp",
-  name: "WhatsApp",
-  version: "0.1.0",
-  description:
-    "WhatsApp chats extension. In WhatsApp, go to Settings → Linked Devices and scan the QR code shown in Strawberry. Experimental — unofficial automation may put your account at risk.",
-  kind: "provider",
-  platform: { name: "WhatsApp", color: "#25D366", icon: "icon.svg" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8791",
-  localBridgeDir: "bridges/whatsapp",
-  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
-  auth: { type: "qr", fields: [] },
-  permissions: ["network:127.0.0.1", "network:web.whatsapp.com"],
-  protocol: "bridge/1.1",
-  sessionDirHint: ".strawberry-bridges/sessions/",
-};
-
-export const SIGNAL_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.signal",
-  name: "Signal",
-  version: "0.1.0",
-  description:
-    "Signal chats extension. In Signal, go to Associated Devices (Linked Devices) and scan the QR code shown in Strawberry. Needs signal-cli 0.14+ and Java 25 on your computer.",
-  kind: "provider",
-  platform: { name: "Signal", color: "#3A76F0", icon: "icon.svg" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8792",
-  localBridgeDir: "bridges/signal",
-  capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups"],
-  auth: { type: "qr", fields: [] },
-  permissions: ["network:127.0.0.1"],
-  protocol: "bridge/1.1",
-  sessionDirHint: ".strawberry-bridges/sessions/",
-  // Coincide com o MAX_IMAGE_BYTES de bridges/signal/server.mjs.
-  limits: { imageBytes: 10 * 1024 * 1024 },
-};
-
-export const INSTAGRAM_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.instagram",
-  name: "Instagram",
-  version: "0.1.0",
-  description:
-    "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
-  kind: "provider",
-  platform: { name: "Instagram", color: "#E1306C", icon: "icon.svg" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8793",
-  localBridgeDir: "bridges/instagram",
-  capabilities: ["sendText"],
-  auth: { type: "cookies", fields: [{ key: "cookie", label: "Cookie de sessão (instagram.com)", secret: true }] },
-  permissions: ["network:127.0.0.1", "network:www.instagram.com"],
-  protocol: "bridge/1.1",
-  sessionDirHint: ".strawberry-bridges/sessions/",
-};
-
-export const MESSENGER_MANIFEST: ExtensionManifest = {
-  id: "com.strawberry.messenger",
-  name: "Messenger",
-  version: "0.1.0",
-  description:
-    "Messenger extension (work in progress). Copy the c_user and xs cookies from messenger.com (DevTools → Application → Cookies) and paste them into Strawberry — chats and sending aren't available yet.",
-  kind: "provider",
-  platform: { name: "Messenger", color: "#0084FF", icon: "icon.svg" },
-  transport: "sidecar",
-  entrypoint: "server.mjs",
-  endpoint: "http://127.0.0.1:8794",
-  localBridgeDir: "bridges/messenger",
-  capabilities: ["sendText"],
-  auth: { type: "cookies", fields: [{ key: "cookie", label: "Cookie de sessão (messenger.com)", secret: true }] },
-  permissions: ["network:127.0.0.1", "network:www.messenger.com"],
-  protocol: "bridge/1.1",
-  sessionDirHint: ".strawberry-bridges/sessions/",
-};
-
-/** Extensões disponíveis para instalar (Signal, WhatsApp, Instagram, Messenger). */
-export const BUILTIN_MANIFESTS: ExtensionManifest[] = [
-  WHATSAPP_MANIFEST,
-  SIGNAL_MANIFEST,
-  INSTAGRAM_MANIFEST,
-  MESSENGER_MANIFEST,
-];
-
-export function builtinInstalled(manifest: ExtensionManifest): InstalledExtension {
-  return { manifest };
-}

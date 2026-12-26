@@ -1,17 +1,19 @@
-# Offline spellcheck
+# Multilingual spellcheck
 
-Bilingual, offline spellchecking for the message composer and the Settings live demo.
+On-demand, offline-capable spellchecking for the message composer and the Settings live demo.
 
 ## Architecture
 
 - `engine.ts` — lazy loader around **`hunspell-wasm`** (real Hunspell in WASM). The engine chunk,
-  the Emscripten glue, the `.wasm` binary (via Vite `?url` + `locateFile`) and the raw dictionaries
-  (`dictionaries.ts`, per-language Vite `?raw` dynamic imports) are all lazy, so only the chunks for
-  the needed language(s) load and nothing loads until the user enters non-empty text in a
-  spellchecked field. With the performance setting `spellcheckUiLanguageOnly`, only the dictionary
-  matching the current UI language is loaded/used (until the setting is turned off).
+  the Emscripten glue and the `.wasm` binary (via Vite `?url` + `locateFile`) are lazy, so nothing
+  loads until the user enters non-empty text in a spellchecked field (or opens the dictionary
+  settings with spellcheck enabled). Dictionary files are fetched on demand by `dictionaries.ts`.
+  With the performance setting `spellcheckUiLanguageOnly`, only dictionaries for the current UI
+  language are loaded/used (until the setting is turned off).
   - One cached Hunspell instance per dictionary; a word is valid if **any** active dictionary accepts
     it (original, lowercase, Capitalized and UPPERCASE variants are tried).
+  - Per-dictionary status (`idle` / `loading` / `ready` / `error`) is exposed through
+    `getDictionaryStatus` + `engineVersion` snapshots for reactive UI.
   - `matchCase` preserves ALL-CAPS / Capitalized style on replacement.
 - `ranking.ts` — pure suggestion ranking (`rankSuggestions`, `scoreSuggestion`, `editDistance`; no
   runtime imports, runnable directly in Node for checks). Hunspell's list is only a candidate pool:
@@ -34,11 +36,14 @@ Bilingual, offline spellchecking for the message composer and the Settings live 
   URLs, emails, `@mentions`, `#hashtags`, tokens with digits/`_`, single letters. `finalized` is true
   only when a delimiter follows the token (the word still being typed at the end is never flagged).
 - `store.ts` — Zustand + persist (`strawberry-spellcheck-v1`): `enabled` (default true),
-  `dictionaries` (`pt`, `en`, both true by default; the last active one cannot be turned off),
-  `personalWords` (persisted, case-insensitive). `ignoredWords` is session-only (excluded from
-  `partialize`).
-- `useSpellcheck.ts` — reactive settings + flagged-token memo (recomputes on text, blur,
-  dictionaries, personal/ignored words, engine-ready tick).
+  `dictionaries` (all available ids; `pt` and `en` are active by default, the rest start inactive;
+  the last active one cannot be turned off; merge fills newly available dictionaries and ignores
+  old/invalid values), `personalWords` (persisted, case-insensitive). `ignoredWords` is
+  session-only (excluded from `partialize`).
+- `useSpellcheck.ts` — reactive settings + dictionary statuses (`useDictionaryStatuses`) + flagged-
+  token memo (recomputes on text, blur, dictionaries, personal/ignored words, engine-ready tick).
+  A failed load is not retried in a loop: retry happens when the active ids change or the user
+  presses the retry button.
 - `src/components/spellcheck/SpellcheckedTextarea.tsx` — reusable controlled textarea + overlay
   mirror. The mirror shares the textarea's `className` (minus background/shadow; borders kept
   transparent) so wrapping stays pixel-identical; flagged spans are the only `pointer-events: auto`
@@ -79,21 +84,43 @@ Bilingual, offline spellchecking for the message composer and the Settings live 
   dismiss. Applying a suggestion rewrites the exact token range; the caret stays at the same
   relative offset when it was already after the trailing delimiter (e.g. after auto-open on
   `gousto `), otherwise it lands right after the replacement.
-- Settings → **Funcionalidades** → Escrita holds the master switch, dictionary cards and the live
-  demo (same component). Settings search entries `setting-spellcheck*` target that block.
-  Spellcheck surfaces use `text-ink-secondary` for informative small copy (helper text, card codes,
-  section labels, empty state) so they meet 4.5:1 in light theme without touching the shared
-  `--ink-muted` token; the dictionary cards show a short title below `sm` (one title line on both
-  cards at 390px) and the last-dictionary hint renders only while active (announced by a persistent
-  `sr-only` live region with no reserved space).
+- Settings → **Funcionalidades** → Escrita holds the master switch, active dictionary chips, an
+  “Adicionar idioma” dropdown with checkbox items for every available dictionary (stays open while
+  toggling), and the live demo (same component). Opening the tab prefetches active dictionaries;
+  chips show a spinner while downloading and an error mark on failure, with a status line plus
+  “Tentar novamente” retry button under the helper copy. Settings search entries
+  `setting-spellcheck*` target that block. Spellcheck surfaces use `text-ink-secondary` for
+  informative small copy (helper text, dictionary codes, section labels, empty state) so they meet
+  4.5:1 in light theme without touching the shared `--ink-muted` token; the last-dictionary hint
+  renders only while active (announced by a persistent `sr-only` live region with no reserved
+  space).
 
 ## Dictionaries
 
-Bundled raw files live in `src/assets/dictionaries/` with licences and `NOTICE.md`.
+No dictionary files are committed or bundled. `dictionaries.ts` downloads each language once from
+jsDelivr (pinned npm packages from `wooorm/dictionaries`), validates both files, and stores
+`{ version, aff, dic }` in IndexedDB (`strawberry-spellcheck-dictionaries`, store `dictionaries`).
+Later runs read straight from IndexedDB and work offline; package-version changes invalidate stale
+cache entries. Downloads time out after 30 s and concurrent requests for the same language share one
+promise. Licences live in `src/assets/dictionaries/licenses/` and notices in
+`src/assets/dictionaries/NOTICE.md`.
 
-- `pt-PT.aff` / `pt-PT.dic` — Portuguese (Portugal), © 2006–2009 Almeida, Vilela, Simões
-  (GPL-2.0 OR LGPL-2.1 OR MPL-1.1).
-- `en.aff` / `en.dic` — en_US Hunspell Dictionary v2020.12.07 / SCOWL (MIT AND BSD).
+- `dictionary-pt-pt@2.0.0` (`index.aff`, `index.dic`) — Portuguese (Portugal), © 2006–2009
+  Almeida, Vilela, Simões (GPL-2.0 OR LGPL-2.1 OR MPL-1.1).
+- `dictionary-en@4.0.0` (`index.aff`, `index.dic`) — en_US Hunspell Dictionary v2020.12.07 /
+  SCOWL (MIT AND BSD).
+- `dictionary-es@4.0.0` — Spanish (`sbosio/rla-es`; GPL-3.0 OR LGPL-3.0 OR MPL-1.1).
+- `dictionary-fr@3.0.0` — French (`grammalecte.net`; MPL-2.0).
+- `dictionary-de@3.0.0` — German (`j3e.de`; GPL-2.0 OR GPL-3.0).
+- `dictionary-it@2.0.0` — Italian (`plio.it`; GPL-3.0).
+- `dictionary-nl@2.0.0` — Dutch (`OpenTaal/opentaal-hunspell`; BSD-3-Clause OR CC-BY-3.0).
+- `dictionary-pl@2.0.0` — Polish (`extensions.openoffice.org`; GPL-3.0 OR LGPL-3.0 OR MPL-2.0).
+
+Dictionary metadata (id, base UI language, display code, i18n label key) lives in `types.ts`;
+package/version pins and download/cache logic live in `dictionaries.ts`. Adding a language means
+adding a package entry there, metadata in `types.ts`, a licence file under
+`src/assets/dictionaries/licenses/`, updating `NOTICE.md`, and adding the localized label key in
+each locale JSON.
 
 Note: `hunspell-wasm`'s `wasm/hunspell.js` resolves `hunspell.wasm` relative to `import.meta.url`;
 the engine passes `locateFile` pointing at Vite's emitted asset, and `vite.config.ts` excludes

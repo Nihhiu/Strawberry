@@ -121,8 +121,9 @@ function platformGlyph(id: string, name: string) {
  * informações do contacto.
  */
 function ConversationAvatar({ conversation }: { conversation: Conversation }) {
+  const extensions = useAppStore((s) => s.extensions);
   const glyph = platformGlyph(conversation.platformId, conversation.platformName);
-  const iconSrc = providerIconSrc(conversation.providerId, conversation.platformId);
+  const iconSrc = providerIconSrc(conversation.providerId, conversation.platformId, extensions);
   return (
     <span className="relative inline-flex shrink-0">
       <Avatar initials={conversation.initials} size="row" tone={conversation.tone} src={conversation.avatarUrl} />
