@@ -1,3 +1,4 @@
+import { INBOX_MAX_ROWS, isRecentActivity } from "./inboxWindow.ts";
 import type { Conversation } from "./providers/types";
 import type { InboxView } from "./store";
 
@@ -11,22 +12,29 @@ export interface VisibleConversationInput {
   /** Seleção única com `filter`: quando definido, mostra só este `platformId`. */
   providerId?: string | null;
   scheduledIds: Set<string>;
+  /** Instante atual (epoch ms) para a janela de atividade do Inbox. */
+  now: number;
+  /** Conversa selecionada: fica sempre visível no Inbox. */
+  selectedId?: string | null;
 }
 
 export interface VisibleConversationResult {
-  groups: Record<Conversation["groupLabel"] | "Archived", Conversation[]>;
+  groups: Record<Conversation["groupLabel"] | "Older" | "Archived", Conversation[]>;
   unreadCount: number;
 }
 
 /**
  * Seleção pura das conversas visíveis na sidebar: ordenação, deduplicação,
  * vista, filtro «Não lidos» / por provedor e pesquisa (com arquivados numa
- * secção final). Sem dependências de store nem de React.
+ * secção final). No Inbox sem pesquisa aplica a janela de atividade recente
+ * e o limite de linhas (não-lidas e selecionada ficam sempre); com pesquisa
+ * as correspondências antigas vão para «Older». Sem dependências de store nem
+ * de React.
  */
 export function selectVisibleConversations(
   input: VisibleConversationInput,
 ): VisibleConversationResult {
-  const { conversations, view, query, filter, providerId, scheduledIds } = input;
+  const { conversations, view, query, filter, providerId, scheduledIds, now, selectedId } = input;
 
   // Ordenação decrescente por sortKey; em caso de duplicado vence a primeira ocorrência.
   const sorted: Conversation[] = [];
@@ -41,6 +49,7 @@ export function selectVisibleConversations(
     Today: [],
     Yesterday: [],
     Earlier: [],
+    Older: [],
     Archived: [],
   };
 
@@ -61,6 +70,7 @@ export function selectVisibleConversations(
     return true;
   };
 
+  let keptRecent = 0;
   for (const c of sorted) {
     if (view === "archive") {
       if (c.archived && matchesQuery(c)) groups[c.groupLabel].push(c);
@@ -76,6 +86,23 @@ export function selectVisibleConversations(
 
     if (view === "scheduled" && !scheduledIds.has(c.id)) continue;
     if (view === "people" && c.kind !== "dm") continue;
+
+    if (view === "inbox") {
+      const recent = isRecentActivity(c.sortKey, now);
+      if (!hasQuery) {
+        const mandatory = c.unread > 0 || (!!selectedId && c.id === selectedId);
+        if (recent) {
+          if (keptRecent < INBOX_MAX_ROWS) keptRecent += 1;
+          else if (!mandatory) continue;
+        } else if (!mandatory) {
+          continue;
+        }
+      } else if (!recent) {
+        groups.Older.push(c);
+        continue;
+      }
+    }
+
     groups[c.groupLabel].push(c);
   }
 

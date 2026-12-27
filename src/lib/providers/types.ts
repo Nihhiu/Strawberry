@@ -72,6 +72,28 @@ export const ALL_CAPABILITIES: Capability[] = [
   "voiceNotes",
 ];
 
+export type AvatarTone = "peach" | "berry" | "plum" | "mint" | "sky";
+
+export type ConversationMemberRole = "owner" | "admin" | "member";
+
+/**
+ * Membro de um grupo (Bridge v1.x, aditivo). Opcional: bridges antigas não o
+ * enviam e a UI mostra o grupo sem lista de membros.
+ */
+export interface ConversationMember {
+  /** Id estável do membro no provider. É o mesmo `id` usado em
+   *  `Message.authorId`/`Message.readBy` e, quando existe DM com a pessoa,
+   *  o `externalId` dessa DM. */
+  id: string;
+  name: string;
+  initials?: string;
+  tone?: AvatarTone;
+  avatarUrl?: string;
+  role?: ConversationMemberRole;
+  /** Verdadeiro no membro que representa o utilizador local nesta conta. */
+  isSelf?: boolean;
+}
+
 export interface Conversation {
   /** `${accountId}:${externalId}` — único entre contas/providers. */
   id: string;
@@ -83,7 +105,7 @@ export interface Conversation {
   platformName: string;
   title: string;
   initials: string;
-  tone?: "peach" | "berry" | "plum" | "mint" | "sky";
+  tone?: AvatarTone;
   /** URL do avatar (absoluta após o BridgeAdapter); ausente = iniciais. */
   avatarUrl?: string;
   subtitle?: string;
@@ -100,6 +122,10 @@ export interface Conversation {
   catchUp?: string;
   encryptionNote?: string;
   capabilities: Capability[];
+  /** Membros do grupo (só `kind === "group"`; opcional). */
+  members?: ConversationMember[];
+  /** Descrição do grupo, quando o provider a fornece. */
+  description?: string;
 }
 
 export type MessageStatus =
@@ -113,7 +139,7 @@ export type MessageStatus =
 export interface AttachmentRef {
   name: string;
   meta: string;
-  kind?: "image" | "audio" | "voice" | "file";
+  kind?: "image" | "audio" | "voice" | "video" | "file";
   mimeType?: string;
   /** Duração em ms (áudio/nota de voz), quando a bridge a conhece. */
   durationMs?: number;
@@ -158,6 +184,8 @@ export interface Message {
   conversationId: string;
   side: "in" | "out";
   authorName: string;
+  /** Id do membro autor (`Conversation.members[].id`), quando conhecido. */
+  authorId?: string;
   text: string;
   atLabel: string;
   /** Timestamp epoch-ms da mensagem (quando a bridge o fornece). Usado apenas
@@ -185,7 +213,9 @@ export interface Message {
   editedAt?: number;
   /** Hora local em que a leitura foi observada (recibo ou abertura da conversa). */
   readAt?: number;
-  /** Nomes locais de quem leu a mensagem, quando observado. */
+  /** Quem leu a mensagem, quando observado: em DMs, nomes locais; em grupos,
+   *  ids (ou nomes) de membros de `Conversation.members`. Nunca é inferido do
+   *  título da conversa: sem `readBy` num grupo, só há checks de enviado/entregue. */
   readBy?: string[];
   /** Reações alternadas localmente com autor e hora. */
   reactionEvents?: MessageReactionEvent[];

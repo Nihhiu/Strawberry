@@ -28,7 +28,8 @@ import {
   requestAuroraBloom,
   useActiveAuroraBloom,
 } from "../../../lib/auroraBloom";
-import { VoiceNotePlayer } from "../conversation/VoiceNotePlayer";
+import { usePlaybackSpeedSettings } from "../../../lib/playbackSpeedSettings";
+import { PlaybackSpeedDropdown, VoiceNotePlayer } from "../conversation/VoiceNotePlayer";
 import { AuroraBurst } from "./AuroraLens";
 import { BubbleImage, type LightboxImage } from "./BubbleImage";
 import { HighlightedMessageText } from "./HighlightedMessageText";
@@ -42,6 +43,52 @@ export function isImageAttachment(a: AttachmentRef) {
 
 export function isAudioAttachment(a: AttachmentRef) {
   return a.kind === "audio" || a.kind === "voice" || !!a.mimeType?.startsWith("audio/");
+}
+
+export function isVideoAttachment(a: AttachmentRef) {
+  return a.kind === "video" || !!a.mimeType?.startsWith("video/");
+}
+
+/** Áudio genérico (kind !== "voice"): player nativo + seletor de velocidade
+ *  partilhado, que persiste como padrão para os restantes áudios. */
+function AudioAttachmentPlayer({
+  url,
+  name,
+  durationMs,
+}: {
+  url: string;
+  name: string;
+  durationMs?: number;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackSpeed = usePlaybackSpeedSettings((s) => s.playbackSpeed);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
+  }, [playbackSpeed]);
+
+  return (
+    <span className="mt-2 block w-[min(320px,62vw)] max-w-full">
+      <audio
+        ref={audioRef}
+        controls
+        preload="metadata"
+        src={url}
+        aria-label={name}
+        className="w-full"
+        onLoadedMetadata={(event) => {
+          event.currentTarget.playbackRate = playbackSpeed;
+        }}
+      />
+      <span className="mt-1 flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[11px] opacity-70">
+          {name}
+          {durationMs != null ? ` · ${Math.round(durationMs / 1000)}s` : ""}
+        </span>
+        <PlaybackSpeedDropdown compact />
+      </span>
+    </span>
+  );
 }
 
 type Entrance = "none" | "send" | "receive" | "receive-next" | "restore";
@@ -84,6 +131,7 @@ export function MessageBubble({
   onOpenImage,
   exitMotion,
   formatting,
+  layout = "bubbles",
   ...anchorProps
 }: {
   message: Message;
@@ -91,6 +139,8 @@ export function MessageBubble({
   selfLabel: string;
   editing: boolean;
   pinned?: boolean;
+  /** "discord": sem bolha — texto plano a toda a largura, citação em linha. */
+  layout?: "bubbles" | "discord";
   hits?: Array<[number, number]>;
   activeOrdinal?: number;
   liveEvent?: MessageLiveEvent;
@@ -385,8 +435,9 @@ export function MessageBubble({
   ]);
 
   const isOutgoing = message.side === "out";
+  const flat = layout === "discord";
   const isImage = (message.attachments ?? []).some((a) => isImageAttachment(a));
-  const receivedShadow = isOutgoing ? undefined : { boxShadow: RECEIVED_BUBBLE_SHADOW };
+  const receivedShadow = flat || isOutgoing ? undefined : { boxShadow: RECEIVED_BUBBLE_SHADOW };
 
   // Frame: receção assenta de baixo-esquerda (11px, .935→1, ~440 ms); bursts
   // seguintes deslizam 6px em ~280 ms; restore é um fade calmo de ~260 ms.
@@ -433,17 +484,22 @@ export function MessageBubble({
       animate={frameAnimate}
       exit={exitMotion}
       transition={frameTransition}
-      style={{ transformOrigin: isOutgoing ? "100% 100%" : "0% 100%" }}
+      style={{ transformOrigin: flat ? "0% 100%" : isOutgoing ? "100% 100%" : "0% 100%" }}
       className={cn(
-        "message-frame relative isolate max-w-[min(432px,88%)] rounded-[18px] text-[14px] leading-[1.52] sm:text-[14.5px]",
-        isOutgoing
-          ? cn(
-              "message-bubble-out-frame rounded-br-[6px]",
-              groupedWithPrev && "rounded-tr-[6px]",
-            )
+        "message-frame relative isolate text-[14px] leading-[1.52] sm:text-[14.5px]",
+        flat
+          ? "w-full max-w-none text-[15px] leading-[1.45]"
           : cn(
-              "rounded-bl-[6px]",
-              groupedWithPrev && "rounded-tl-[6px]",
+              "max-w-[min(432px,88%)] rounded-[18px]",
+              isOutgoing
+                ? cn(
+                    "message-bubble-out-frame rounded-br-[6px]",
+                    groupedWithPrev && "rounded-tr-[6px]",
+                  )
+                : cn(
+                    "rounded-bl-[6px]",
+                    groupedWithPrev && "rounded-tl-[6px]",
+                  ),
             ),
       )}
     >
@@ -463,14 +519,16 @@ export function MessageBubble({
         }
         animate={shellControls}
         style={{
-          transformOrigin: isOutgoing ? "100% 100%" : "0% 100%",
+          transformOrigin: flat ? "0% 100%" : isOutgoing ? "100% 100%" : "0% 100%",
           ...receivedShadow,
         }}
         className={cn(
           "message-shell pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]",
-          isOutgoing
-            ? "message-bubble-out"
-            : "border border-line bg-panel",
+          flat
+            ? undefined
+            : isOutgoing
+              ? "message-bubble-out"
+              : "border border-line bg-panel",
         )}
       >
         {sweepSeq > 0 && !reduceMotion && (
@@ -520,11 +578,28 @@ export function MessageBubble({
         transition={entrance === "send" ? sendContentTransition : undefined}
         data-edit-hold={editPhase === "out" ? "true" : undefined}
         className={cn(
-          "message-bubble-content relative z-10 px-4 py-3",
-          isOutgoing ? "text-[#fbf7f4]" : "text-ink",
+          "message-bubble-content relative z-10",
+          flat ? "px-0 py-0 text-ink" : cn("px-4 py-3", isOutgoing ? "text-[#fbf7f4]" : "text-ink"),
         )}
       >
-        {message.replyTo && (
+        {message.replyTo && flat && (
+          <div
+            title={message.replyTo.text}
+            className="mb-1 flex max-w-full items-end gap-1.5 text-[12px] leading-tight text-ink-muted"
+          >
+            <span
+              aria-hidden
+              className="mb-[1px] h-[13px] w-5 shrink-0 rounded-bl-[7px] border-b-2 border-l-2 border-current opacity-60"
+            />
+            <span className="min-w-0 truncate">
+              <span className="font-semibold text-ink-secondary">
+                {message.replyTo.authorIsYou ? selfLabel : message.replyTo.author}
+              </span>{" "}
+              <span>{formatting ? stripFormatting(message.replyTo.text, formatting) : message.replyTo.text}</span>
+            </span>
+          </div>
+        )}
+        {message.replyTo && !flat && (
           <div
             title={message.replyTo.text}
             className={cn(
@@ -602,7 +677,12 @@ export function MessageBubble({
               return (
                 <span
                   key={`${a.name}-${attachIndex}`}
-                  className="mt-2 block w-[min(320px,62vw)] max-w-full"
+                  className={cn(
+                    "block w-[min(368px,80vw)] max-w-full",
+                    // Sem conteúdo antes do player, o mt-2 só desalinhava o
+                    // padding vertical da bolha (player fora do centro).
+                    (message.text || message.replyTo || isImage || attachIndex > 0) && "mt-2",
+                  )}
                 >
                   <VoiceNotePlayer
                     url={a.url}
@@ -616,27 +696,39 @@ export function MessageBubble({
             return isAudioAttachment(a) && a.url ? (
               // Áudio recebido ou otimista: player nativo (kind !== "voice");
               // sem URL (bytes perdidos ao persistir) cai no chip.
-              <span key={`${a.name}-${attachIndex}`} className="mt-2 block w-[min(320px,62vw)] max-w-full">
-                <audio
+              <AudioAttachmentPlayer
+                key={`${a.name}-${attachIndex}`}
+                url={a.url}
+                name={a.name}
+                durationMs={a.durationMs}
+              />
+            ) : isVideoAttachment(a) && a.url ? (
+              // Vídeo recebido ou otimista: player nativo; sem URL (bytes
+              // perdidos ao persistir) cai no chip genérico abaixo.
+              <span
+                key={`${a.name}-${attachIndex}`}
+                className={cn(
+                  "block w-[min(320px,62vw)] max-w-full",
+                  (message.text || message.replyTo || isImage || attachIndex > 0) && "mt-2",
+                )}
+              >
+                <video
                   controls
                   preload="metadata"
                   src={a.url}
                   aria-label={a.name}
-                  className="w-full"
+                  className="w-full rounded-[10px]"
                 />
-                <span className="mt-1 block truncate text-[11px] opacity-70">
-                  {a.name}
-                  {a.durationMs != null ? ` · ${Math.round(a.durationMs / 1000)}s` : ""}
-                </span>
+                <span className="mt-1 block truncate text-[11px] opacity-70">{a.name}</span>
               </span>
             ) : (
               <span
                 key={`${a.name}-${attachIndex}`}
                 className={cn(
                   "mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
-                  isOutgoing
-                    ? "bg-white/[0.12] text-inherit"
-                    : "bg-inset text-ink-secondary",
+                  flat || !isOutgoing
+                    ? "bg-inset text-ink-secondary"
+                    : "bg-white/[0.12] text-inherit",
                 )}
               >
                 <Paperclip className="size-3.5 shrink-0" />
@@ -654,8 +746,8 @@ export function MessageBubble({
           <motion.span
             key={`${editGhost.seq}-${editGhost.text}`}
             className={cn(
-              "block whitespace-pre-wrap break-words px-4 py-3 text-[14px] leading-[1.52] sm:text-[14.5px]",
-              isOutgoing ? "text-[#fbf7f4]" : "text-ink",
+              "block whitespace-pre-wrap break-words text-[14px] leading-[1.52] sm:text-[14.5px]",
+              flat ? "px-0 py-0 text-ink" : cn("px-4 py-3", isOutgoing ? "text-[#fbf7f4]" : "text-ink"),
             )}
             initial={reduceMotion ? { opacity: 1 } : { opacity: 1, filter: "blur(0px)" }}
             animate={reduceMotion ? { opacity: 0 } : { opacity: 0, filter: "blur(4px)" }}
@@ -675,7 +767,7 @@ export function MessageBubble({
           title={t("chat.pinnedMessage")}
           className={cn(
             "pointer-events-none absolute -top-1 z-20 inline-flex text-berry drop-shadow-[0_1px_1px_rgba(28,21,24,0.18)]",
-            isOutgoing ? "-right-1" : "-left-1",
+            flat ? "right-0" : isOutgoing ? "-right-1" : "-left-1",
           )}
         >
           <Pin className="size-[13px]" strokeWidth={2.3} aria-hidden />

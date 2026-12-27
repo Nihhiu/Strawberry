@@ -1,13 +1,17 @@
+import { useMemo } from "react";
 import { Menu, PanelLeftOpen, Phone, Pin, Settings, Info, Search, Video } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
-import { conversationDetail } from "../../../lib/conversationDetail";
+import { conversationSubtitle } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
+import { personDisplayName, personOfConversation } from "../../../lib/people";
 import type { Capability, Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { Avatar } from "../../ui/Avatar";
 import { IconButton } from "../../ui/Button";
 import { Keycap } from "../../ui/Keycap";
+import { PlatformBadge } from "../ChatAvatars";
+import { PersonChatSwitcher } from "./PersonChatSwitcher";
 import { IS_MAC, SEARCH_SHORTCUT } from "./ConversationSearch";
 
 interface ConversationHeaderProps {
@@ -46,10 +50,31 @@ export function ConversationHeader({
 }: ConversationHeaderProps) {
   const { t } = useI18n();
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);
+  const people = useAppStore((s) => s.people);
+  const allConversations = useAppStore((s) => s.conversations);
   // A plataforma não se repete sob o nome: fica no badge do avatar e em
   // «Plataforma ligada» no drawer. Aqui importa presença e contexto do contacto.
-  const detail = conversationDetail(conversation, t("chat.groupCap"));
+  // Grupos com membros mostram «Grupo · N membros»; DMs mantêm o contexto.
+  const detail = conversationSubtitle(conversation, t("chat.groupCap"), (count) =>
+    count === 1 ? t("chat.groupMembersOne") : t("chat.groupMembers", { count }),
+  );
   const statusLabel = typing ? t("chat.typing") : conversation.online ? t("chat.online") : undefined;
+
+  // Pessoa da conversa ativa (só DMs ligadas): com 2+ conversas ligadas, o
+  // header ganha o seletor compacto para trocar de chat da mesma pessoa. O
+  // avatar/badge do header continuam a ser os da CONVERSA ATIVA.
+  const person = conversation.kind === "dm" ? personOfConversation(people, conversation.id) : undefined;
+  const conversationsById = useMemo(
+    () => new Map(allConversations.map((c) => [c.id, c] as const)),
+    [allConversations],
+  );
+  const linked = useMemo(() => {
+    if (!person) return [] as Conversation[];
+    return person.conversationIds
+      .map((id) => conversationsById.get(id))
+      .filter((c): c is Conversation => !!c);
+  }, [person, conversationsById]);
+  const personName = person ? personDisplayName(person, conversationsById) : "";
 
   return (
     <header className="glass app-header-glass absolute inset-x-0 top-0 z-20 flex h-[72px] items-center md:h-[88px]">
@@ -79,16 +104,31 @@ export function ConversationHeader({
             <PanelLeftOpen />
           </IconButton>
         )}
-        <Avatar
-          initials={conversation.initials}
-          size="header"
-          tone={conversation.tone}
-          online={conversation.online}
-          src={conversation.avatarUrl}
-        />
+        {/* Avatar e plataforma da CONVERSA ATIVA (mesmo quando a conversa
+            pertence a uma pessoa): identifica de onde vem a mensagem. O badge
+            fica em baixo à esquerda para não colidir com o dot de presença. */}
+        <span className="relative inline-flex shrink-0">
+          <Avatar
+            initials={conversation.initials}
+            size="header"
+            tone={conversation.tone}
+            online={conversation.online}
+            src={conversation.avatarUrl}
+          />
+          <PlatformBadge
+            conversation={conversation}
+            size={15}
+            className="absolute -bottom-0.5 -left-0.5 border-[1.6px] border-canvas"
+          />
+        </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[17px] font-semibold leading-[1.25] tracking-[-0.01em] text-ink sm:text-[18px]">
-            {conversation.title}
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0 truncate text-[17px] font-semibold leading-[1.25] tracking-[-0.01em] text-ink sm:text-[18px]">
+              {conversation.title}
+            </div>
+            {person && linked.length >= 2 && (
+              <PersonChatSwitcher conversation={conversation} linked={linked} personName={personName} />
+            )}
           </div>
           {(statusLabel || detail) && (
             <div className="mt-1 flex items-center gap-1 text-[12.5px] leading-none sm:gap-1.5">

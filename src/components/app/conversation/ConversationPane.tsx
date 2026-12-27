@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowDown, Paperclip, Sparkles, X } from "lucide-react";
+import { ArrowDown, Sparkles, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import {
+  groupMembers,
+  readWatermarks,
+  receiptStatusFor,
+  resolveAuthor,
+  type GroupMember,
+} from "../../../lib/groupChat";
+import { useChatLayoutSettings } from "../../../lib/chatLayoutSettings";
 import { useI18n } from "../../../lib/i18n";
 import { usePerformanceSettings } from "../../../lib/performanceSettings";
 import type { Conversation, Message } from "../../../lib/providers/types";
-import { useProfileStore } from "../../../lib/profile";
+import { nameInitials, useProfileStore } from "../../../lib/profile";
 import { useAppStore } from "../../../lib/store";
 import { MOTION, messageMotionKey } from "../../../lib/messageMotion";
 import type { LightboxImage } from "../chat/BubbleImage";
@@ -22,6 +30,7 @@ import { ImageLightbox } from "./ImageLightbox";
 // Referência estável: um `[]` novo por snapshot faz o useSyncExternalStore
 // entrar em loop quando não há mensagens.
 const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_WATERMARKS: ReadonlyMap<string, GroupMember[]> = new Map();
 
 /** Duração do clarão de vapor ao chegar mensagem com o utilizador subido
  *  (sincronizada com a animação CSS `.incoming-vapor--visible`). */
@@ -38,6 +47,13 @@ function pinToBottom(el: HTMLDivElement) {
 
 interface ConversationPaneProps {
   conversation: Conversation;
+  /** Ref do composer elevada ao ConversationView: é ela que recebe os
+   *  ficheiros largados em qualquer ponto da janela (drop global). */
+  composerRef?: RefObject<ConversationComposerHandle | null>;
+  /** Painel de detalhes aberto/fechado: vive no ConversationView para
+   *  sobreviver à troca de conversa (trocar de chat dentro do painel). */
+  contactOpen: boolean;
+  onContactOpenChange: (open: boolean) => void;
   onOpenMobile?: () => void;
   showExpandSidebar?: boolean;
   onExpandSidebar?: () => void;
@@ -48,12 +64,16 @@ interface ConversationPaneProps {
  *  overlays (contacto + lightbox). Só é montada quando há uma conversa ativa. */
 export function ConversationPane({
   conversation,
+  composerRef: externalComposerRef,
+  contactOpen,
+  onContactOpenChange,
   onOpenMobile,
   showExpandSidebar = false,
   onExpandSidebar,
   onOpenSettings,
 }: ConversationPaneProps) {
   const { t } = useI18n();
+  const chatLayout = useChatLayoutSettings((s) => s.chatLayout);
   const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
   // O manifesto da extensão é a fonte atual das capacidades: o snapshot em
   // `conversation.capabilities` pode vir persistido de uma versão antiga.
@@ -75,12 +95,42 @@ export function ConversationPane({
     return null;
   }, [messages]);
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+  // Grupos: membros normalizados e watermark de leitores (última mensagem
+  // enviada que cada membro leu). Em DMs nada disto se aplica.
+  const isGroupConversation = conversation.kind === "group";
+  const members = useMemo(
+    () => (isGroupConversation ? groupMembers(conversation) : []),
+    [isGroupConversation, conversation],
+  );
+  const watermarks = useMemo(
+    () => (isGroupConversation ? readWatermarks(messages, members) : EMPTY_WATERMARKS),
+    [isGroupConversation, messages, members],
+  );
   // Nome local para "eu": o nome definido em Settings > Profile (o mesmo da
   // sidebar) ou, sem nome definido, o pronome localizado. Nas citações de
   // mensagens minhas mostramos isto em vez do nome do perfil do provider.
   const profileName = useProfileStore((s) => s.name);
   const selfLabel =
     profileName?.trim() && !["You", "Você", "Eu"].includes(profileName.trim()) ? profileName.trim() : t("chat.you");
+  // Modo Discord: identidade de cada lado como no cabeçalho (sou eu / o contacto).
+  const selfAuthor = useMemo<GroupMember>(() => {
+    const selfMember = members.find((m) => m.isSelf);
+    if (selfMember) {
+      return { ...selfMember, name: selfLabel, initials: nameInitials(selfLabel) };
+    }
+    return { id: "self", name: selfLabel, initials: nameInitials(selfLabel), tone: "berry", isSelf: true };
+  }, [members, selfLabel]);
+  const contactAuthor = useMemo<GroupMember>(
+    () => ({
+      id: conversation.id,
+      name: conversation.title,
+      initials: conversation.initials?.trim() ? conversation.initials : nameInitials(conversation.title),
+      tone: conversation.tone ?? "peach",
+      ...(conversation.avatarUrl ? { avatarUrl: conversation.avatarUrl } : {}),
+      isSelf: false,
+    }),
+    [conversation],
+  );
   const typing = useAppStore((s) => !!s.typingByConversation[conversation.id]);
   const contactInfoRequest = useAppStore((s) => s.contactInfoRequest);
   const clearContactInfoRequest = useAppStore((s) => s.clearContactInfoRequest);
@@ -97,17 +147,15 @@ export function ConversationPane({
   const mountSeqRef = useRef(useAppStore.getState().liveSeq ?? 0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<ConversationComposerHandle>(null);
+  const ownComposerRef = useRef<ConversationComposerHandle>(null);
+  const composerRef = externalComposerRef ?? ownComposerRef;
   const [replyToId, setReplyToId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [contactOpen, setContactOpen] = useState(false);
   const [inspector, setInspector] = useState<{
     mode: MessageInspectorMode;
     messageId: string;
   } | null>(null);
-  const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
-  const dragCounterRef = useRef(0);
   const lastContactInfoSeqRef = useRef<number | null>(null);
 
   const conversationId = conversation.id;
@@ -120,9 +168,9 @@ export function ConversationPane({
     if (lastContactInfoSeqRef.current === contactInfoRequest.seq) return;
     lastContactInfoSeqRef.current = contactInfoRequest.seq;
     setInspector(null);
-    setContactOpen(true);
+    onContactOpenChange(true);
     clearContactInfoRequest();
-  }, [contactInfoRequest, conversationId, clearContactInfoRequest]);
+  }, [contactInfoRequest, conversationId, clearContactInfoRequest, onContactOpenChange]);
 
   // Utilizador subido na conversa (longe do fundo) + mensagens de entrada
   // por ler em baixo: alimentam o botão de salto e o vapor no fundo do
@@ -250,7 +298,7 @@ export function ConversationPane({
     scrollRef,
     reduceMotion: Boolean(reduceMotion),
     onBeforeOpen: () => {
-      setContactOpen(false);
+      onContactOpenChange(false);
       setInspector(null);
       pinsRef.current?.closePins(false);
     },
@@ -261,7 +309,7 @@ export function ConversationPane({
     scrollRef,
     reduceMotion: Boolean(reduceMotion),
     onBeforeOpen: () => {
-      setContactOpen(false);
+      onContactOpenChange(false);
       setInspector(null);
       search.closeSearch(false);
     },
@@ -336,12 +384,12 @@ export function ConversationPane({
   const closeInspector = useCallback(() => setInspector(null), []);
   const openInspector = useCallback(
     (m: Message, mode: MessageInspectorMode) => {
-      setContactOpen(false);
+      onContactOpenChange(false);
       searchApiRef.current.closeSearch(false);
       pinsApiRef.current.closePins(false);
       setInspector({ mode, messageId: m.id });
     },
-    [],
+    [onContactOpenChange],
   );
   const handleOpenDetails = useCallback(
     (m: Message) => openInspector(m, "details"),
@@ -387,30 +435,7 @@ export function ConversationPane({
   );
 
   return (
-    <main
-      className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas"
-      onDragEnter={(e) => {
-        if (e.dataTransfer.types.includes("Files")) {
-          dragCounterRef.current += 1;
-          setDragOver(true);
-        }
-      }}
-      onDragLeave={() => {
-        dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-        if (dragCounterRef.current === 0) setDragOver(false);
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
-      }}
-      onDrop={(e) => {
-        dragCounterRef.current = 0;
-        setDragOver(false);
-        if (e.dataTransfer.files.length) {
-          e.preventDefault();
-          void composerRef.current?.addFiles(e.dataTransfer.files);
-        }
-      }}
-    >
+    <main className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
       {/* Decorative Aurora bloom — very restrained, behind everything */}
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
         {disableBackdropBlur ? (
@@ -444,25 +469,6 @@ export function ConversationPane({
         )}
       </div>
 
-      {/* Arrastar-e-largar: overlay tracejado sobre toda a conversa */}
-      <AnimatePresence>
-        {dragOver && (
-          <motion.div
-            key="drop-overlay"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.15 }}
-            className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-[24px] border-2 border-dashed border-berry/70 bg-canvas/70 text-center backdrop-blur-[2px]"
-            role="status"
-          >
-            <Paperclip className="size-7 text-berry" aria-hidden />
-            <p className="text-[15px] font-semibold text-ink">{t("chat.dropTitle")}</p>
-            <p className="text-[12px] text-ink-muted">{t("chat.dropHint")}</p>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       <ConversationHeader
         conversation={conversation}
         caps={caps}
@@ -479,7 +485,7 @@ export function ConversationPane({
             pins.closePins(false);
             setInspector(null);
           }
-          setContactOpen((v) => !v);
+          onContactOpenChange(!contactOpen);
         }}
         onOpenMobile={onOpenMobile}
         showExpandSidebar={showExpandSidebar}
@@ -594,6 +600,23 @@ export function ConversationPane({
                     liveEventCandidate.conversationId === message.conversationId
                       ? liveEventCandidate
                       : undefined;
+                  const outgoing = message.side === "out";
+                  const sender =
+                    isGroupConversation && !outgoing ? resolveAuthor(message, members) : undefined;
+                  const author =
+                    chatLayout === "discord"
+                      ? outgoing
+                        ? selfAuthor
+                        : isGroupConversation
+                          ? resolveAuthor(message, members)
+                          : contactAuthor
+                      : undefined;
+                  const readers =
+                    isGroupConversation && outgoing ? watermarks.get(message.id) : undefined;
+                  const receiptStatus =
+                    isGroupConversation && outgoing
+                      ? receiptStatusFor(message, members)
+                      : undefined;
                   return (
                     <MessageRow
                       key={motionKey}
@@ -619,6 +642,11 @@ export function ConversationPane({
                       reduceMotion={Boolean(reduceMotion)}
                       liveEvent={liveEvent}
                       historical={index < recentRowStart}
+                      sender={sender}
+                      chatLayout={chatLayout}
+                      author={author}
+                      readers={readers}
+                      receiptStatus={receiptStatus}
                       onReact={handleReact}
                       onReply={handleReply}
                       onTogglePin={handleTogglePin}
@@ -635,7 +663,11 @@ export function ConversationPane({
                 })}
               </AnimatePresence>
 
-              <TypingBubble show={typing} title={conversation.title} />
+              <TypingBubble
+                show={typing}
+                title={isGroupConversation ? t("chat.someone") : conversation.title}
+                layout={chatLayout}
+              />
             </div>
           </div>
         </div>
@@ -709,9 +741,9 @@ export function ConversationPane({
 
       <ContactDrawer
         conversation={conversation}
-        messages={messages}
         open={contactOpen}
-        onClose={() => setContactOpen(false)}
+        onClose={() => onContactOpenChange(false)}
+        onOpenImage={handleOpenImage}
       />
 
       <MessageInspectorDrawer
@@ -719,6 +751,7 @@ export function ConversationPane({
         mode={inspector?.mode ?? null}
         selfLabel={selfLabel}
         conversationTitle={conversation.title}
+        groupMembers={isGroupConversation ? members : undefined}
         reduceMotion={Boolean(reduceMotion)}
         onClose={closeInspector}
         onSwitchMode={handleSwitchInspectorMode}

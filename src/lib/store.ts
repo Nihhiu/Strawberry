@@ -22,6 +22,7 @@ import type {
 } from "./providers/types";
 import { isWindowFocused, notifyNewMessage } from "./notifications";
 import { messageTimestamp } from "./messageGrouping";
+import { conversationPreview, groupMembers } from "./groupChat";
 import {
   bumpReadCutoff,
   isAlreadyReadLocally,
@@ -52,6 +53,20 @@ import {
   type PendingSend,
   type QueuePendingSendInput,
 } from "./pendingSend";
+import {
+  autoUnarchiveIdsOnNewMessage,
+  cleanPeople,
+  isLinkableConversation,
+  linkConversations as linkPeopleConversations,
+  newPersonId,
+  personById,
+  renamePerson as renamePersonInList,
+  setPersonAvatar as setPersonAvatarInList,
+  setPersonNote as setPersonNoteInList,
+  unlinkConversation as unlinkPersonConversation,
+  type Person,
+  type PersonAvatar,
+} from "./people";
 
 export type InboxView = "inbox" | "people" | "scheduled" | "archive";
 
@@ -154,6 +169,9 @@ interface AppState {
   /** Override local de arquivo por conversa: tem precedência sobre o valor da
    *  bridge em todos os syncs; uma mensagem nova remove o override. */
   conversationArchiveOverrides: Record<string, boolean>;
+  /** Pessoas: grupos manuais de conversas DM ligadas pelo utilizador (nunca
+   *  automáticos; grupos nunca entram). Persiste. */
+  people: Person[];
   /** Conversas marcadas como não-lidas pelo utilizador: o sync força `unread`
    *  a pelo menos 1 mesmo quando o diff de ids lidos dá 0. */
   unreadConversationIds: string[];
@@ -177,6 +195,20 @@ interface AppState {
   setConversationUnread: (id: string, unread: boolean) => void;
   /** Arquiva/desarquiva localmente (override com precedência sobre a bridge). */
   setConversationArchived: (id: string, archived: boolean) => void;
+  /** Liga duas conversas DM na mesma pessoa (cria uma pessoa ou funde as
+   *  existentes; a pessoa da primeira conversa prevalece). Devolve o id da
+   *  pessoa, ou null se alguma conversa não existir/não for DM. */
+  linkConversations: (conversationId: string, otherConversationId: string) => string | null;
+  /** Desassocia a conversa da pessoa a que pertence (pessoa sem conversas some). */
+  unlinkConversationFromPerson: (conversationId: string) => void;
+  /** Nome da pessoa; vazio volta ao título da primeira conversa ligada. */
+  renamePerson: (personId: string, name: string) => void;
+  /** Nota pessoal da pessoa (local, só visível para ti). */
+  setPersonNote: (personId: string, note: string) => void;
+  /** Avatar da pessoa: `null` volta ao automático (primeira conversa ligada). */
+  setPersonAvatar: (personId: string, avatar: PersonAvatar | null) => void;
+  /** Arquiva/desarquiva a pessoa inteira (todas as conversas ligadas). */
+  setPersonArchived: (personId: string, archived: boolean) => void;
   /** Remove a conversa só da app (com "Desfazer" via unhideConversation). */
   hideConversation: (id: string) => void;
   unhideConversation: (id: string) => void;
@@ -336,8 +368,14 @@ function preserveLocalMessageFields(incoming: Message, previous?: Message): Mess
     }
     if (previous.editedAt !== undefined) local.editedAt = previous.editedAt;
     if (previous.readAt !== undefined) local.readAt = previous.readAt;
-    if (previous.readBy?.length) local.readBy = previous.readBy;
     if (previous.reactionEvents?.length) local.reactionEvents = previous.reactionEvents;
+  }
+  // `readBy` vindo da bridge (ex.: quem leu num grupo) ganha ao snapshot
+  // local; sem leitores no evento, preserva o que já estava observado.
+  if (incoming.readBy?.length) {
+    local.readBy = incoming.readBy;
+  } else if (previous?.readBy?.length) {
+    local.readBy = previous.readBy;
   }
   return Object.keys(local).length ? { ...incoming, ...local } : incoming;
 }
@@ -345,6 +383,13 @@ function preserveLocalMessageFields(incoming: Message, previous?: Message): Mess
 function localReaderName(): string {
   const profile = useProfileStore.getState();
   return profile.name?.trim() || defaultName(profile.language);
+}
+
+/** Chave local de leitura: em grupos com membro `isSelf`, o id desse membro
+ *  (para o watermark não me mostrar como leitor externo); senão o meu nome. */
+function localReaderKey(conversation?: Pick<Conversation, "members">): string {
+  const self = conversation ? groupMembers(conversation).find((m) => m.isSelf) : undefined;
+  return self?.id ?? localReaderName();
 }
 
 /** Carimba a leitura LOCAL de mensagens específicas (sem enviar recibos). */
@@ -748,19 +793,25 @@ function mergeLocalOptimisticMessages(
 
 /** Última mensagem visível (ignora apagadas/escondidas) para o preview da
  *  conversa na sidebar. undefined = nada visível (manter o preview atual). */
-function previewFromMessages(list: Message[], hiddenIds?: string[]): string | undefined {
-  const hidden = new Set(hiddenIds ?? []);
-  for (let i = list.length - 1; i >= 0; i--) {
-    const m = list[i];
-    if (!m || m.deleted || hidden.has(m.id)) continue;
-    const text = m.text?.trim();
-    if (text) {
-      if (text === "[mensagem apagada]") continue;
-      return text;
-    }
-    if (m.attachments?.length) return `📎 ${m.attachments[0].name}`;
+function previewFromMessages(
+  list: Message[],
+  hiddenIds?: string[],
+  conversation?: Pick<Conversation, "kind" | "members">,
+): string | undefined {
+  return conversationPreview(list, conversation ?? { kind: "dm" }, hiddenIds);
+}
+
+/** Atividade real da conversa: maior timestamp de mensagem visível no store
+ *  (ignora apagadas e escondidas). 0 = nenhuma mensagem conhecida. */
+function activityTsFromMessages(list: Message[], hiddenIds?: string[]): number {
+  let max = 0;
+  for (const m of list) {
+    if (m.deleted) continue;
+    if (hiddenIds && hiddenIds.includes(m.id)) continue;
+    const at = messageTimestamp(m);
+    if (at !== undefined && at > max) max = at;
   }
-  return undefined;
+  return max;
 }
 
 const bridgeAdapters = new Map<string, BridgeAdapter>();
@@ -969,6 +1020,11 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     // voltar a devolver o id (ex.: logout/login), a conversa continua oculta.
     unreadConversationIds: (state.unreadConversationIds ?? []).filter((cid) => !removedConvIds.has(cid)),
     conversationArchiveOverrides: drop(state.conversationArchiveOverrides ?? {}),
+    // Pessoas: ligações a conversas removidas com a conta deixam de existir.
+    people: cleanPeople(
+      state.people ?? [],
+      new Map(remaining.map((c) => [c.id, c] as const)),
+    ),
     scheduledMessages: state.scheduledMessages.filter((m) => !removedConvIds.has(m.conversationId)),
     typingByConversation: drop(state.typingByConversation),
     selectedId: removedConvIds.has(state.selectedId) ? "" : state.selectedId,
@@ -1235,11 +1291,14 @@ function applyUpdatedMessage(
     attachments,
   };
   // Recibo de leitura recebido do provider: o destinatário leu a mensagem.
+  const conv = state.conversations.find((c) => c.id === conversationId);
   const becameRead = merged.status === "read" && previous.status !== "read";
   if (becameRead) {
-    const conv = state.conversations.find((c) => c.id === conversationId);
     merged.readAt = Date.now();
-    merged.readBy = [conv?.title ?? merged.authorName];
+    // Numa DM o leitor é o destinatário (título da conversa). Num grupo só a
+    // bridge sabe quem leu (`readBy` do evento); sem isso não se inventa
+    // ninguém — o UI mostra apenas checks de enviado/entregue.
+    if (conv?.kind !== "group") merged.readBy = [conv?.title ?? merged.authorName];
   }
   const key = messageMotionKey(previous);
   const next = list.map((m) => (m === previous ? merged : m));
@@ -1263,7 +1322,7 @@ function applyUpdatedMessage(
     );
   }
   const preview = isDeleted
-    ? previewFromMessages(next, state.hiddenMessageIds?.[conversationId])
+    ? previewFromMessages(next, state.hiddenMessageIds?.[conversationId], conv)
     : undefined;
   let pinnedMessageIds: Record<string, string[]> | undefined = state.pinnedMessageIds;
   if (previous.id !== merged.id) {
@@ -1318,7 +1377,7 @@ function applyDeletedMessage(
     pinnedMessageIds: withoutPinnedMessageId(state.pinnedMessageIds, conversationId, messageId) ?? {},
     conversations: state.conversations.map((c) =>
       c.id === conversationId
-        ? { ...c, lastPreview: previewFromMessages(next, state.hiddenMessageIds?.[conversationId]) ?? "" }
+        ? { ...c, lastPreview: previewFromMessages(next, state.hiddenMessageIds?.[conversationId], c) ?? "" }
         : c,
     ),
   });
@@ -1338,10 +1397,20 @@ function receiveMessage(
   if (list.some((m) => m.id === message.id)) return;
   // Mensagem nova numa conversa arquivada localmente: desarquiva de imediato
   // (remove o override) para não a deixar num "buraco negro" na vista Archive.
-  const autoUnarchive = state.conversationArchiveOverrides?.[conversationId] === true;
-  const conversationArchiveOverrides = autoUnarchive
-    ? withoutConversationKey(state.conversationArchiveOverrides, conversationId)
-    : undefined;
+  // Se a conversa pertence a uma pessoa toda arquivada, desarquiva a pessoa
+  // inteira — a mensagem nova em QUALQUER conversa ligada devolve o grupo ao Inbox.
+  const autoUnarchiveIds = autoUnarchiveIdsOnNewMessage(
+    state.people ?? [],
+    conversationId,
+    state.conversationArchiveOverrides,
+  );
+  const autoUnarchive = autoUnarchiveIds.length > 0;
+  let conversationArchiveOverrides: Record<string, boolean> | undefined;
+  if (autoUnarchive) {
+    const next = { ...(state.conversationArchiveOverrides ?? {}) };
+    for (const id of autoUnarchiveIds) delete next[id];
+    conversationArchiveOverrides = next;
+  }
   const isActive = state.selectedId === conversationId;
   // Aberta mas minimizada/sem foco não foi vista: não fica lida já — conta
   // como não-lida (e notifica; ver notifications.ts). Ao recuperar o foco,
@@ -1365,7 +1434,7 @@ function receiveMessage(
     ...(markRead || alreadyRead
       ? {
           readAt: markRead ? Date.now() : (state.readCutoffs?.[conversationId] ?? Date.now()),
-          readBy: [localReaderName()],
+          readBy: [localReaderKey(conv)],
         }
       : {}),
   };
@@ -1385,21 +1454,27 @@ function receiveMessage(
         }
       : {}),
     ...(nextReadCutoffs !== state.readCutoffs ? { readCutoffs: nextReadCutoffs } : {}),
-    conversations: state.conversations.map((c) =>
-      c.id === conversationId
-        ? {
-            ...c,
-            ...(autoUnarchive ? { archived: false } : {}),
-            lastPreview:
-              message.deleted || message.text === "[mensagem apagada]"
-                ? c.lastPreview
-                : message.text || (message.attachments?.length ? `📎 ${message.attachments[0].name}` : ""),
-            lastAtLabel: message.atLabel.split("·").pop()?.trim() ?? "now",
-            sortKey: Date.now(),
-            unread: message.deleted ? c.unread : seen ? 0 : alreadyRead ? c.unread : c.unread + 1,
-          }
-        : c,
-    ),
+    conversations: state.conversations.map((c) => {
+      if (c.id !== conversationId) {
+        // Irmãs da mesma pessoa (incluindo noutra conta): também saem do Arquivo.
+        return autoUnarchive && c.archived && autoUnarchiveIds.includes(c.id)
+          ? { ...c, archived: false }
+          : c;
+      }
+      // Em grupos o preview leva o primeiro nome do autor (`Sofia: …`).
+      const preview = conversationPreview([message], c);
+      return {
+        ...c,
+        ...(autoUnarchive ? { archived: false } : {}),
+        lastPreview:
+          message.deleted || message.text === "[mensagem apagada]"
+            ? c.lastPreview
+            : (preview ?? ""),
+        lastAtLabel: message.atLabel.split("·").pop()?.trim() ?? "now",
+        sortKey: Date.now(),
+        unread: message.deleted ? c.unread : seen ? 0 : alreadyRead ? c.unread : c.unread + 1,
+      };
+    }),
   });
   // Conversa aberta e à vista ao chegar: a leitura local já ficou registada
   // acima — avisar o provider (v1.4) é fire-and-forget e nunca a condiciona.
@@ -1409,12 +1484,10 @@ function receiveMessage(
   if (isIncomingVisible(message) && !alreadyRead && !options?.suppressNotification) {
     notifyNewMessage({
       conversationId,
+      messageId: message.id,
+      messageTs: sentAt,
       title: conv?.title ?? conversationId,
-      preview: message.text?.trim()
-        ? message.text.trim()
-        : message.attachments?.length
-          ? `📎 ${message.attachments[0].name}`
-          : "",
+      preview: conv ? (conversationPreview([message], conv) ?? "") : "",
       muted: state.mutedConversationIds?.includes(conversationId) ?? false,
       isActive,
       onOpen: () => useAppStore.getState().selectConversation(conversationId),
@@ -1566,6 +1639,21 @@ async function runSyncAccountConversations(
     // mensagem nova numa conversa arquivada remove o override automaticamente.
     const overrides = before.conversationArchiveOverrides ?? {};
     const nextOverrides = { ...overrides };
+    const people = before.people ?? [];
+    // Override de arquivo + mensagem nova: desarquiva já (a pessoa inteira se
+    // estava toda arquivada; ver autoUnarchiveIdsOnNewMessage). Calculado antes
+    // do mapa para as irmãs da mesma pessoa saírem do Arquivo no mesmo sync.
+    const autoUnarchivedIds = new Set<string>();
+    for (const c of conversations) {
+      if (overrides[c.id] !== true) continue;
+      const previousIds = new Set((before.messages[c.id] ?? []).map((m) => m.id));
+      const gotNewMessage = (messages[c.id] ?? []).some((m) => !previousIds.has(m.id));
+      if (!gotNewMessage) continue;
+      for (const id of autoUnarchiveIdsOnNewMessage(people, c.id, overrides)) {
+        autoUnarchivedIds.add(id);
+      }
+    }
+    for (const id of autoUnarchivedIds) delete nextOverrides[id];
     const unreadIds = before.unreadConversationIds ?? [];
     // Conversas desta conta que já não vêm no sync: descarta o registo.
     for (const old of before.conversations) {
@@ -1593,7 +1681,10 @@ async function runSyncAccountConversations(
     const readReceiptDispatches: Array<[string, string[]]> = [];
     const syncedConversations = conversations.map((c) => {
       const list = messages[c.id] ?? [];
-      const derived = previewFromMessages(list, hidden[c.id]);
+      const derived = previewFromMessages(list, hidden[c.id], c);
+      // A ordenação/janela do Inbox usa a atividade real das mensagens
+      // visíveis; o `sortKey` da bridge só é fallback quando não há nenhuma.
+      const activity = activityTsFromMessages(list, hidden[c.id]);
       const incoming = incomingVisibleIds(list, hidden[c.id]);
       const byId = new Map(list.map((m) => [m.id, m] as const));
       const present = new Set(list.map((m) => m.id));
@@ -1650,17 +1741,14 @@ async function runSyncAccountConversations(
       // Marcação explícita de não-lida sobrevive a syncs em que o diff de ids
       // lidos dá 0 (ex.: conversa sem mensagens carregadas ou já lidas).
       const unread = computedUnread === 0 && unreadIds.includes(c.id) ? 1 : computedUnread;
-      let archived = overrides[c.id] ?? c.archived;
-      if (overrides[c.id] === true) {
-        const previousIds = new Set((before.messages[c.id] ?? []).map((m) => m.id));
-        const gotNewMessage = (messages[c.id] ?? []).some((m) => !previousIds.has(m.id));
-        if (gotNewMessage) {
-          delete nextOverrides[c.id];
-          archived = false;
-        }
-      }
+      const archived = autoUnarchivedIds.has(c.id) ? false : (overrides[c.id] ?? c.archived);
       const withPreview = derived !== undefined ? { ...c, lastPreview: derived } : c;
-      return { ...withPreview, unread, archived };
+      return {
+        ...withPreview,
+        ...(activity > 0 ? { sortKey: activity } : {}),
+        unread,
+        archived,
+      };
     });
     const overridesChanged = Object.keys(nextOverrides).length !== Object.keys(overrides).length;
     // Set funcional que devolve o próprio estado quando nada mudou: um poll
@@ -1674,7 +1762,13 @@ async function runSyncAccountConversations(
       const nextConversations = [
         ...s.conversations.filter((c) => (c.accountId ?? c.providerId) !== accountId),
         ...reusedSynced,
-      ].sort((a, b) => b.sortKey - a.sortKey);
+      ]
+        // Irmãs de pessoa noutra conta que não passaram por este sync também
+        // saem do Arquivo quando a pessoa toda foi desarquivada.
+        .map((c) =>
+          autoUnarchivedIds.has(c.id) && c.archived ? { ...c, archived: false } : c,
+        )
+        .sort((a, b) => b.sortKey - a.sortKey);
       const conversationsSame =
         nextConversations.length === s.conversations.length &&
         nextConversations.every((c, i) => c === s.conversations[i]);
@@ -1690,9 +1784,11 @@ async function runSyncAccountConversations(
       // Ids recém-lidos na conversa aberta: carimba a leitura local observada.
       if (readReceiptDispatches.length) {
         const at = Date.now();
-        const by = localReaderName();
         for (const [cid, ids] of readReceiptDispatches) {
-          const stamped = stampLocalRead(nextMessages, cid, ids, by, at);
+          const readerKey = localReaderKey(
+            nextConversations.find((c) => c.id === cid) ?? s.conversations.find((c) => c.id === cid),
+          );
+          const stamped = stampLocalRead(nextMessages, cid, ids, readerKey, at);
           if (stamped) nextMessages = stamped;
         }
       }
@@ -1915,6 +2011,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         mutedConversationIds: [],
         hiddenConversationIds: [],
         conversationArchiveOverrides: {},
+        people: [],
         unreadConversationIds: [],
         contactInfoRequest: null,
         liveSeq: 0,
@@ -1954,7 +2051,13 @@ export const useAppStore = create<AppState>()((set, get) => {
               id,
               Math.max(Date.now(), maxMessageTs(s.messages[id])),
             ),
-            ...(stampLocalRead(s.messages, id, freshReadIds, localReaderName(), Date.now()) ?? {}),
+            ...(stampLocalRead(
+              s.messages,
+              id,
+              freshReadIds,
+              localReaderKey(s.conversations.find((c) => c.id === id)),
+              Date.now(),
+            ) ?? {}),
           }));
           sendReadReceipt(get, id, freshReadIds);
         },
@@ -2030,6 +2133,48 @@ export const useAppStore = create<AppState>()((set, get) => {
             },
             conversations: s.conversations.map((c) => (c.id === id ? { ...c, archived } : c)),
           })),
+        linkConversations: (conversationId, otherConversationId) => {
+          const state = get();
+          const first = state.conversations.find((c) => c.id === conversationId);
+          const second = state.conversations.find((c) => c.id === otherConversationId);
+          if (!first || !second) return null;
+          if (!isLinkableConversation(first) || !isLinkableConversation(second)) return null;
+          const current = state.people ?? [];
+          const result = linkPeopleConversations(
+            current,
+            conversationId,
+            otherConversationId,
+            newPersonId(current),
+          );
+          if (result.changed) set({ people: result.people });
+          return result.personId || null;
+        },
+        unlinkConversationFromPerson: (conversationId) =>
+          set((s) => {
+            const current = s.people ?? [];
+            const people = unlinkPersonConversation(current, conversationId);
+            return people === current ? s : { people };
+          }),
+        renamePerson: (personId, name) =>
+          set((s) => ({ people: renamePersonInList(s.people ?? [], personId, name) })),
+        setPersonNote: (personId, note) =>
+          set((s) => ({ people: setPersonNoteInList(s.people ?? [], personId, note) })),
+        setPersonAvatar: (personId, avatar) =>
+          set((s) => ({ people: setPersonAvatarInList(s.people ?? [], personId, avatar) })),
+        setPersonArchived: (personId, archived) =>
+          set((s) => {
+            const person = personById(s.people ?? [], personId);
+            if (!person || person.conversationIds.length === 0) return s;
+            const linked = new Set(person.conversationIds);
+            const conversationArchiveOverrides = { ...(s.conversationArchiveOverrides ?? {}) };
+            for (const id of linked) conversationArchiveOverrides[id] = archived;
+            return {
+              conversationArchiveOverrides,
+              conversations: s.conversations.map((c) =>
+                linked.has(c.id) && c.archived !== archived ? { ...c, archived } : c,
+              ),
+            };
+          }),
         hideConversation: (id) => {
           if (get().selectedId === id) stopOutboundTyping(get, id);
           set((s) => ({
@@ -2439,7 +2584,7 @@ export const useAppStore = create<AppState>()((set, get) => {
               // Preview volta a ser a última mensagem visível que resta.
               conversations: s.conversations.map((c) =>
                 c.id === conversationId
-                  ? { ...c, lastPreview: previewFromMessages(list, hiddenList) ?? "" }
+                  ? { ...c, lastPreview: previewFromMessages(list, hiddenList, c) ?? "" }
                   : c,
               ),
             };
@@ -3258,6 +3403,9 @@ function buildPersistedState(s: AppState) {
     mutedConversationIds: s.mutedConversationIds ?? [],
     hiddenConversationIds: s.hiddenConversationIds ?? [],
     conversationArchiveOverrides: s.conversationArchiveOverrides ?? {},
+    // Pessoas (ligações manuais de DMs, nome, avatar local e nota). O avatar
+    // carregado é uma data URL pequena (comprimida antes de guardar).
+    people: s.people ?? [],
     unreadConversationIds: s.unreadConversationIds ?? [],
     // `contactInfoRequest` é efémero: nunca persiste.
     drafts: s.drafts,
@@ -3444,13 +3592,19 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
         const unreadConversationIds = normalizeIdList(
           saved.unreadConversationIds ?? current.unreadConversationIds ?? [],
         ).filter((cid) => conversationIds.has(cid));
+        // Pessoas: só conversas existentes (e DMs), sem duplicados; ligações
+        // órfãs a conversas que já não existem são limpas aqui na hidratação.
+        const people = cleanPeople(
+          Array.isArray(saved.people) ? saved.people : current.people,
+          new Map(accountConversations.map((c) => [c.id, c] as const)),
+        );
         // As conversas também guardam um snapshot de capabilities da altura
         // da sincronização: refresca a partir dos manifestos já refrescados.
         const capsByProvider = new Map(savedExtensions.map((e) => [e.manifest.id, e.manifest.capabilities]));
         const refreshedConversations = accountConversations.map((c) => {
           const caps = capsByProvider.get(c.providerId);
           // O preview guardado pode referir uma mensagem depois apagada/escondida.
-          const derived = previewFromMessages(messages[c.id] ?? [], hiddenMessageIds[c.id]);
+          const derived = previewFromMessages(messages[c.id] ?? [], hiddenMessageIds[c.id], c);
           const archived = conversationArchiveOverrides[c.id];
           return caps || derived !== undefined || archived !== undefined
             ? {
@@ -3518,6 +3672,7 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           ).filter((id) => conversationIds.has(id)),
           hiddenConversationIds,
           conversationArchiveOverrides,
+          people,
           unreadConversationIds,
           contactInfoRequest: null,
           drafts: onlyForConversations(saved.drafts),
@@ -3639,6 +3794,7 @@ function persistedSlicesChanged(a: AppState, b: AppState): boolean {
     a.mutedConversationIds !== b.mutedConversationIds ||
     a.hiddenConversationIds !== b.hiddenConversationIds ||
     a.conversationArchiveOverrides !== b.conversationArchiveOverrides ||
+    a.people !== b.people ||
     a.unreadConversationIds !== b.unreadConversationIds
   );
 }

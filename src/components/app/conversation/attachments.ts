@@ -25,7 +25,7 @@ export interface PendingAttachment {
   id: string;
   name: string;
   meta: string;
-  kind?: "image" | "audio" | "voice" | "file";
+  kind?: "image" | "audio" | "voice" | "video" | "file";
   mimeType?: string;
   durationMs?: number;
   /** Picos normalizados (0..1) da nota de voz já gravada (só `kind: "voice"`). */
@@ -144,17 +144,18 @@ export async function pendingFromFile(
 ): Promise<PendingAttachment> {
   const isImage = file.type.startsWith("image/");
   const isAudio = file.type.startsWith("audio/");
+  const isVideo = file.type.startsWith("video/");
   const imageLimitBytes = effectiveImageLimitBytes(options.imageLimitBytes);
   const base: PendingAttachment = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: file.name || tr("chat.pastedImage"),
     meta: formatFileMeta(file.type, file.size),
-    kind: isImage ? "image" : isAudio ? "audio" : "file",
+    kind: isImage ? "image" : isAudio ? "audio" : isVideo ? "video" : "file",
     mimeType: file.type || undefined,
     sizeBytes: file.size,
-    // Preview local (imagem ou player de áudio otimista) na bolha antes da
+    // Preview local (imagem ou player de áudio/vídeo otimista) na bolha antes da
     // bridge devolver a sua URL; forWire() retira blob: antes do envio.
-    previewUrl: isImage || isAudio ? URL.createObjectURL(file) : undefined,
+    previewUrl: isImage || isAudio || isVideo ? URL.createObjectURL(file) : undefined,
     sourceFile: file,
   };
   if (isImage && file.size > MAX_IMAGE_SOURCE_BYTES) {

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { selectVisibleConversations, type ConversationFilter } from "../../lib/conversationList";
+import type { ConversationFilter } from "../../lib/conversationList";
 import { useI18n, type TranslationKey } from "../../lib/i18n";
 import { nameInitials, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
@@ -26,8 +26,14 @@ import {
   DropdownSeparator,
   DropdownTrigger,
 } from "../ui/Dropdown";
-import { providerIconSrc } from "../../lib/extensions/icons";
 import { formatScheduleCompact } from "../../lib/scheduleTime";
+import {
+  selectSidebarCounts,
+  selectSidebarFilterCounts,
+  selectSidebarRows,
+  type SidebarPersonRow,
+  type SidebarRow,
+} from "../../lib/sidebarRows";
 import { useAppStore, type InboxView } from "../../lib/store";
 import { useNow } from "../../lib/useNow";
 import { Avatar } from "../ui/Avatar";
@@ -36,19 +42,20 @@ import { Button } from "../ui/Button";
 import { ConversationContextMenu, type ConversationMenuLabels } from "../ui/ContextMenu";
 import { Input } from "../ui/Input";
 import { Keycap } from "../ui/Keycap";
-import { ProviderIcon } from "../ui/ProviderIcon";
 import { Tooltip } from "../ui/Tooltip";
+import { ConversationAvatar, PersonAvatar } from "./ChatAvatars";
 
 /** Plataforma atual: define o modificador mostrado no atalho de pesquisa. */
 const IS_MAC =
   typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
 
-type GroupLabel = Conversation["groupLabel"] | "Archived";
+type GroupLabel = Conversation["groupLabel"] | "Older" | "Archived";
 
 const GROUP_LABEL_KEY: Record<GroupLabel, TranslationKey> = {
   Today: "sidebar.group.Today",
   Yesterday: "sidebar.group.Yesterday",
   Earlier: "sidebar.group.Earlier",
+  Older: "sidebar.group.older",
   Archived: "sidebar.group.archived",
 };
 
@@ -63,99 +70,6 @@ const NAV: {
   { id: "scheduled", label: "sidebar.nav.scheduled", icon: Calendar },
   { id: "archive", label: "sidebar.nav.archive", icon: Archive },
 ];
-
-const PLATFORM_GLYPH: Record<string, string> = {
-  whatsapp: "W",
-  telegram: "T",
-  signal: "S",
-  instagram: "I",
-  email: "E",
-  slack: "SL",
-  matrix: "M",
-  strawberry: "ST",
-  custom: "C",
-};
-
-/** Hex espelhado dos tokens `--platform-*` (usado só para calcular o contraste do glifo). */
-const PLATFORM_HEX: Record<string, string> = {
-  whatsapp: "#25D366",
-  telegram: "#2AABEE",
-  slack: "#E01E5A",
-  instagram: "#E1306C",
-  signal: "#3A76F0",
-  email: "#E8A33D",
-  matrix: "#0DBD8B",
-  strawberry: "#FF2D55",
-  custom: "#FF2D55",
-};
-
-function platformColor(id: string) {
-  return PLATFORMS[id]?.color ?? "#FF2D55";
-}
-
-/** Luminância relativa (WCAG) de um hex #RRGGBB. */
-function relativeLuminance(hex: string): number {
-  const clean = hex.replace("#", "");
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0;
-  const [r, g, b] = [0, 2, 4].map((offset) => {
-    const channel = parseInt(clean.slice(offset, offset + 2), 16) / 255;
-    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** Tinta do glifo: ink plum em fundos claros (Email dourado, WhatsApp, Matrix…), branco nos escuros. */
-function platformGlyphInk(id: string) {
-  const hex = PLATFORM_HEX[id] ?? "#FF2D55";
-  return relativeLuminance(hex) > 0.3 ? "#2B0F18" : "#FFFFFF";
-}
-
-function platformGlyph(id: string, name: string) {
-  return PLATFORM_GLYPH[id] ?? (name.slice(0, 2).toUpperCase() || "?");
-}
-
-/**
- * Avatar 32px da sidebar com o glifo da plataforma no canto inferior direito
- * (W / T / S / I / E / SL…). O glifo é decorativo: a plataforma também está
- * acessível no botão de nova mensagem e em «Plataforma ligada» no drawer de
- * informações do contacto.
- */
-function ConversationAvatar({ conversation }: { conversation: Conversation }) {
-  const extensions = useAppStore((s) => s.extensions);
-  const glyph = platformGlyph(conversation.platformId, conversation.platformName);
-  const iconSrc = providerIconSrc(conversation.providerId, conversation.platformId, extensions);
-  return (
-    <span className="relative inline-flex shrink-0">
-      <Avatar initials={conversation.initials} size="row" tone={conversation.tone} src={conversation.avatarUrl} />
-      {iconSrc ? (
-        <ProviderIcon
-          providerId={conversation.providerId}
-          platformId={conversation.platformId}
-          platformName={conversation.platformName}
-          platformColor={platformColor(conversation.platformId)}
-          size={14}
-          rounded="soft"
-          background="platform"
-          className="absolute -bottom-px -right-px border-[1.6px] border-sidebar"
-        />
-      ) : (
-        <span
-          aria-hidden
-          className={cn(
-            "absolute -bottom-px -right-px flex size-[14px] items-center justify-center rounded-full border-[1.6px] border-sidebar font-mono font-bold uppercase leading-none tracking-[-0.02em]",
-            glyph.length > 1 ? "text-[6.2px]" : "text-[7.2px]",
-          )}
-          style={{
-            backgroundColor: platformColor(conversation.platformId),
-            color: platformGlyphInk(conversation.platformId),
-          }}
-        >
-          {glyph}
-        </span>
-      )}
-    </span>
-  );
-}
 
 function ConversationRow({
   conversation,
@@ -204,7 +118,7 @@ function ConversationRow({
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
       >
-        <ConversationAvatar conversation={conversation} />
+        <ConversationAvatar conversation={conversation} ringClassName="border-sidebar" />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
             <span
@@ -215,13 +129,20 @@ function ConversationRow({
             >
               {conversation.title}
             </span>
-            <span className="flex shrink-0 items-center gap-1">
-              {muted && (
-                <>
-                  <BellOff className="size-3 shrink-0 text-sidebar-ink-muted" aria-hidden />
-                  <span className="sr-only">{t("sidebar.menu.mute")}</span>
-                </>
-              )}
+            {/* O espaço do ícone de silenciado (12px + 4px) fica sempre
+                reservado à esquerda do timestamp, mesmo quando o ícone está
+                invisível. Assim, alternar `muted` só muda a opacidade: nem o
+                título, nem o timestamp, nem o preview mudam de tamanho ou
+                posição, e a linha base do grupo continua a ser a do timestamp. */}
+            <span className="relative flex shrink-0 items-center pl-4">
+              <BellOff
+                className={cn(
+                  "absolute left-0 top-1/2 size-3 -translate-y-1/2 text-sidebar-ink-muted transition-opacity duration-250 ease-out motion-reduce:transition-none",
+                  muted ? "opacity-100" : "opacity-0",
+                )}
+                aria-hidden
+              />
+              {muted && <span className="sr-only">{t("sidebar.menu.mute")}</span>}
               <span className="font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
                 {timeLabel ?? conversation.lastAtLabel}
               </span>
@@ -237,6 +158,102 @@ function ConversationRow({
                 className="h-5 w-7 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
               >
                 {conversation.unread}
+              </Badge>
+            )}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Linha de uma pessoa (conversas DM ligadas manualmente): mesmo ritmo e
+ * estados da linha de conversa, com o avatar da pessoa + badges das
+ * plataformas ligadas, não-lidas agregadas e preview/hora do membro mais
+ * recente representado nesta vista.
+ */
+function PersonRow({
+  row,
+  active,
+  onPick,
+  timeLabel,
+  muted = false,
+  className,
+  "aria-label": ariaLabel,
+  ...rest
+}: {
+  row: SidebarPersonRow;
+  active: boolean;
+  onPick: () => void;
+  timeLabel?: string;
+  muted?: boolean;
+} & Omit<ComponentProps<"div">, "children">) {
+  const { t } = useI18n();
+  const long = row.unread > 99;
+  return (
+    <div
+      {...rest}
+      className={cn(
+        "group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
+        active
+          ? "bg-sidebar-raised shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),inset_0_1px_0_rgba(255,255,255,0.07)]"
+          : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0),inset_0_1px_0_rgba(255,255,255,0)] hover:bg-white/[0.05]",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "aurora-bar absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-[2px] transition-[opacity,transform] duration-250 ease-out",
+          active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0",
+        )}
+      />
+      <button
+        type="button"
+        aria-current={active ? "true" : undefined}
+        aria-label={ariaLabel}
+        onClick={onPick}
+        className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
+      >
+        <PersonAvatar avatar={row.avatar} platforms={row.platforms} size="row" ringClassName="border-sidebar" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span
+              className={cn(
+                "nav-fluid-text row-fluid-text min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.25] transition-colors duration-250",
+                active ? "text-transparent" : "text-sidebar-ink",
+              )}
+            >
+              {row.name}
+            </span>
+            <span className="relative flex shrink-0 items-center pl-4">
+              <BellOff
+                className={cn(
+                  "absolute left-0 top-1/2 size-3 -translate-y-1/2 text-sidebar-ink-muted transition-opacity duration-250 ease-out motion-reduce:transition-none",
+                  muted ? "opacity-100" : "opacity-0",
+                )}
+                aria-hidden
+              />
+              {muted && <span className="sr-only">{t("sidebar.menu.mute")}</span>}
+              <span className="font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
+                {timeLabel ?? row.primary.lastAtLabel}
+              </span>
+            </span>
+          </span>
+          <span className="mt-[5px] flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
+              {row.primary.lastPreview}
+            </span>
+            {row.unread > 0 && (
+              <Badge
+                variant="count"
+                className={cn(
+                  "h-5 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
+                  long ? "w-auto min-w-7 px-1" : "w-7",
+                )}
+              >
+                {long ? "99+" : row.unread}
               </Badge>
             )}
           </span>
@@ -273,6 +290,7 @@ export function Sidebar({
   const mutedConversationIds = useAppStore((s) => s.mutedConversationIds);
   const hiddenConversationIds = useAppStore((s) => s.hiddenConversationIds);
   const conversationArchiveOverrides = useAppStore((s) => s.conversationArchiveOverrides);
+  const people = useAppStore((s) => s.people);
   const unreadConversationIds = useAppStore((s) => s.unreadConversationIds);
   const selectConversation = useAppStore((s) => s.selectConversation);
   const closeConversation = useAppStore((s) => s.closeConversation);
@@ -281,12 +299,14 @@ export function Sidebar({
   const setSettingsOpen = useAppStore((s) => s.setExtensionsOpen);
   const setConversationUnread = useAppStore((s) => s.setConversationUnread);
   const setConversationArchived = useAppStore((s) => s.setConversationArchived);
+  const setPersonArchived = useAppStore((s) => s.setPersonArchived);
   const setConversationMuted = useAppStore((s) => s.setConversationMuted);
   const hideConversation = useAppStore((s) => s.hideConversation);
   const unhideConversation = useAppStore((s) => s.unhideConversation);
   const requestContactInfo = useAppStore((s) => s.requestContactInfo);
 
   const [showNewList, setShowNewList] = useState(false);
+  const [newListQuery, setNewListQuery] = useState("");
   const [filterChoice, setFilterChoice] = useState<FilterChoice>({ kind: "all" });
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
@@ -320,36 +340,23 @@ export function Sidebar({
     return map;
   }, [scheduledMessages]);
 
-  const counts = useMemo(() => {
-    const active = effectiveConversations.filter((c) => !c.archived);
-    const activeIds = new Set(active.map((c) => c.id));
-    return {
-      // Inbox: total de mensagens não lidas (não o nº de chats com não-lidas).
-      inbox: active.reduce((sum, c) => sum + (c.unread ?? 0), 0),
-      people: active.filter((c) => c.kind === "dm").length,
-      // Agendadas: total de mensagens agendadas (várias por conversa contam todas).
-      scheduled: scheduledMessages.filter((m) => activeIds.has(m.conversationId)).length,
-      archive: effectiveConversations.filter((c) => c.archived).length,
-    };
-  }, [effectiveConversations, scheduledMessages]);
+  // Contagens da navegação e do filtro pelos helpers puros (linhas da
+  // sidebar: pessoa = 1, conversas soltas = 1 cada).
+  const counts = useMemo(
+    () => selectSidebarCounts({ conversations: effectiveConversations, people, scheduledMessages }),
+    [effectiveConversations, people, scheduledMessages],
+  );
 
-  const filterCounts = useMemo(() => {
-    const active = effectiveConversations.filter((c) => !c.archived);
-    const providers = new Map<string, { id: string; name: string; color: string; count: number }>();
-    for (const c of active) {
-      const meta = PLATFORMS[c.platformId];
-      const name = meta?.name ?? c.platformName ?? c.platformId;
-      const color = meta?.color ?? "currentColor";
-      const entry = providers.get(c.platformId);
-      if (entry) entry.count += 1;
-      else providers.set(c.platformId, { id: c.platformId, name, color, count: 1 });
-    }
-    return {
-      all: active.length,
-      unread: active.filter((c) => c.unread > 0).length,
-      providers: [...providers.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-    };
-  }, [effectiveConversations]);
+  const filterCounts = useMemo(
+    () =>
+      selectSidebarFilterCounts({
+        conversations: effectiveConversations,
+        people,
+        now,
+        selectedId,
+      }),
+    [effectiveConversations, people, now, selectedId],
+  );
 
   const filter: ConversationFilter = filterChoice.kind === "unread" ? "unread" : "all";
   const providerId = filterChoice.kind === "provider" ? filterChoice.platformId : null;
@@ -366,16 +373,52 @@ export function Sidebar({
 
   const { groups: grouped } = useMemo(
     () =>
-      selectVisibleConversations({
+      selectSidebarRows({
         conversations: effectiveConversations,
+        people,
         view,
         query,
         filter,
         providerId,
         scheduledIds: new Set(scheduledByConversation.keys()),
+        scheduledByConversation,
+        mutedIds: mutedConversationIds,
+        now,
+        selectedId,
       }),
-    [effectiveConversations, view, query, filter, providerId, scheduledByConversation],
+    [
+      effectiveConversations,
+      people,
+      view,
+      query,
+      filter,
+      providerId,
+      scheduledByConversation,
+      mutedConversationIds,
+      now,
+      selectedId,
+    ],
   );
+
+  // Lista completa do menu «Nova mensagem»: todas as conversas (incluindo as
+  // arquivadas), por atividade decrescente, filtrável por título/plataforma.
+  const newMessageList = useMemo(() => {
+    const q = newListQuery.trim().toLowerCase();
+    const seen = new Set<string>();
+    return [...effectiveConversations]
+      .sort((a, b) => b.sortKey - a.sortKey)
+      .filter((c) => {
+        if (seen.has(c.id)) return false;
+        seen.add(c.id);
+        if (!q) return true;
+        return `${c.title} ${c.platformName}`.toLowerCase().includes(q);
+      });
+  }, [effectiveConversations, newListQuery]);
+
+  // Limpa a pesquisa do menu «Nova mensagem» ao fechá-lo.
+  useEffect(() => {
+    if (!showNewList) setNewListQuery("");
+  }, [showNewList]);
 
   // Fecha o menu de filtro quando a lista muda de vista, pesquisa ou filtro.
   useEffect(() => {
@@ -438,6 +481,88 @@ export function Sidebar({
     onCloseMobile?.();
   }
 
+  /** Clique numa linha da sidebar: pessoa → conversa a abrir (não-lida mais
+   *  recente, ou a mais recente); se a pessoa já está aberta, fecha. */
+  function pickRow(row: SidebarRow) {
+    if (row.kind === "person") {
+      const isActive = row.allMembers.some((m) => m.id === selectedId);
+      if (isActive) closeConversation();
+      else selectConversation(row.openTarget.id);
+    } else if (selectedId === row.conversation.id) {
+      closeConversation();
+    } else {
+      selectConversation(row.conversation.id);
+    }
+    setShowNewList(false);
+    onCloseMobile?.();
+  }
+
+  function findPersonRow(personId: string): SidebarPersonRow | null {
+    for (const items of Object.values(grouped)) {
+      for (const row of items) {
+        if (row.kind === "person" && row.personId === personId) return row;
+      }
+    }
+    return null;
+  }
+
+  function handlePersonArchive(personId: string, archived: boolean) {
+    setPersonArchived(personId, archived);
+    toast(archived ? t("people.toastArchived") : t("people.toastUnarchived"), {
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          setPersonArchived(personId, !archived);
+        },
+      },
+    });
+  }
+
+  function handlePersonUnread(personId: string, unread: boolean) {
+    const person = people.find((p) => p.id === personId);
+    if (!person) return;
+    if (!unread) {
+      // «Marcar como lida» numa pessoa: todas as conversas ligadas.
+      for (const cid of person.conversationIds) setConversationUnread(cid, false);
+      return;
+    }
+    // «Marcar como não lida»: a mensagem mais recente da pessoa.
+    const row = findPersonRow(personId);
+    if (row) setConversationUnread(row.primary.id, true);
+  }
+
+  function handlePersonMute(personId: string, muted: boolean) {
+    const person = people.find((p) => p.id === personId);
+    if (!person) return;
+    for (const cid of person.conversationIds) setConversationMuted(cid, muted);
+  }
+
+  function handlePersonInfo(personId: string) {
+    const row = findPersonRow(personId);
+    if (!row) return;
+    selectConversation(row.openTarget.id);
+    requestContactInfo(row.openTarget.id);
+    onCloseMobile?.();
+  }
+
+  function handlePersonRemove(personId: string) {
+    const person = people.find((p) => p.id === personId);
+    if (!person) return;
+    const ids = [...person.conversationIds];
+    for (const cid of ids) hideConversation(cid);
+    toast(t("sidebar.toast.removedPerson"), {
+      description: t("sidebar.toast.removedDesc"),
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          for (const cid of ids) unhideConversation(cid);
+        },
+      },
+    });
+  }
+
   function handleArchive(id: string, archived: boolean) {
     setConversationArchived(id, archived);
     toast(archived ? t("sidebar.toast.archived") : t("sidebar.toast.unarchived"), {
@@ -491,6 +616,15 @@ export function Sidebar({
     targetAria: (title: string) => t("sidebar.menu.targetAria", { title }),
   };
 
+  // Menu de contexto das linhas de pessoa: arquivar/desarquivar e remover são
+  // ao nível da pessoa; as restantes ações seguem o mesmo rótulo das conversas.
+  const personMenuLabels: ConversationMenuLabels = {
+    ...menuLabels,
+    archive: t("sidebar.menu.archivePerson"),
+    unarchive: t("sidebar.menu.unarchivePerson"),
+    remove: t("sidebar.menu.removePerson"),
+  };
+
   const emptyMessage = query.trim()
     ? t("sidebar.emptyQuery")
     : view === "scheduled"
@@ -499,7 +633,9 @@ export function Sidebar({
         ? t("sidebar.emptyArchive")
         : view === "people"
           ? t("sidebar.emptyPeople")
-          : t("sidebar.emptyDefault");
+          : view === "inbox" && effectiveConversations.some((c) => !c.archived)
+            ? t("sidebar.emptyInboxRecent")
+            : t("sidebar.emptyDefault");
   const linkedAccounts = accounts.filter(
     (a) => a.connected || authByAccount[a.id]?.state === "logged_in",
   ).length;
@@ -584,33 +720,50 @@ export function Sidebar({
           <div
             role="menu"
             aria-label={t("sidebar.existingConversations")}
-            className="absolute inset-x-0 top-[calc(100%+8px)] z-30 max-h-72 overflow-y-auto rounded-[18px] border border-white/10 bg-[#231b20] p-1.5 shadow-float"
+            className="absolute inset-x-0 top-[calc(100%+8px)] z-30 rounded-[18px] border border-white/10 bg-[#231b20] p-1.5 shadow-float"
           >
-            <p className="px-2 pb-1.5 pt-1 text-[11px] font-semibold text-sidebar-ink-muted">
-              {t("sidebar.existingConversations")}
-            </p>
-            {effectiveConversations
-              .filter((c) => !c.archived)
-              .filter((c, index, all) => all.findIndex((x) => x.id === c.id) === index)
-              .map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => pick(c)}
-                  className="focus-aura flex w-full items-center gap-2.5 rounded-[12px] px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
-                >
-                  <ConversationAvatar conversation={c} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-semibold leading-tight text-sidebar-ink">
-                      {c.title}
+            <Input
+              leading={<Search />}
+              placeholder={t("sidebar.newMessageSearch")}
+              aria-label={t("sidebar.newMessageSearch")}
+              inputSize="sm"
+              wrapperClassName="mb-1 h-9 gap-2 rounded-[12px] border-white/[0.09] px-2.5 shadow-none [&>span:first-child]:text-sidebar-ink-muted"
+              className="text-[12px] font-normal text-sidebar-ink placeholder:text-sidebar-ink-muted"
+              value={newListQuery}
+              onChange={(e) => setNewListQuery(e.target.value)}
+            />
+            <div className="max-h-72 overflow-y-auto">
+              <p className="px-2 pb-1.5 pt-1 text-[11px] font-semibold text-sidebar-ink-muted">
+                {t("sidebar.existingConversations")}
+              </p>
+              {newMessageList.length === 0 ? (
+                <p className="px-2 py-2 text-[11px] leading-relaxed text-sidebar-ink-muted">
+                  {t("sidebar.emptyQuery")}
+                </p>
+              ) : (
+                newMessageList.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => pick(c)}
+                    className="focus-aura flex w-full items-center gap-2.5 rounded-[12px] px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
+                  >
+                    <ConversationAvatar conversation={c} ringClassName="border-sidebar" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12.5px] font-semibold leading-tight text-sidebar-ink">
+                        {c.title}
+                      </span>
+                      <span className="mt-0.5 block truncate text-[10.5px] text-sidebar-ink-muted">
+                        {c.archived
+                          ? `${c.platformName} · ${t("sidebar.group.archived")}`
+                          : c.platformName}
+                      </span>
                     </span>
-                    <span className="mt-0.5 block truncate text-[10.5px] text-sidebar-ink-muted">
-                      {c.platformName}
-                    </span>
-                  </span>
-                </button>
-              ))}
+                  </button>
+                ))
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -803,13 +956,43 @@ export function Sidebar({
                   {t(GROUP_LABEL_KEY[label])}
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  {grouped[label].map((c) => {
-                    const rowMuted = mutedConversationIds.includes(c.id);
-                    const rowUnread = c.unread > 0;
-                    const rowArchived = c.archived;
+                  {grouped[label].map((row) => {
+                    const rowMuted = row.muted;
+                    const rowUnread = row.unread > 0;
+                    const rowArchived = row.archived;
+                    const timeLabel =
+                      view === "scheduled" && row.nextScheduledAt !== undefined
+                        ? formatScheduleCompact(row.nextScheduledAt, now, language)
+                        : undefined;
+                    if (row.kind === "person") {
+                      return (
+                        <ConversationContextMenu
+                          key={row.key}
+                          conversation={{ id: row.personId, title: row.name }}
+                          muted={rowMuted}
+                          archived={rowArchived}
+                          unread={rowUnread}
+                          labels={personMenuLabels}
+                          onMarkUnread={handlePersonUnread}
+                          onMute={handlePersonMute}
+                          onArchive={handlePersonArchive}
+                          onInfo={handlePersonInfo}
+                          onRemove={handlePersonRemove}
+                        >
+                          <PersonRow
+                            row={row}
+                            active={row.allMembers.some((m) => m.id === selectedId)}
+                            onPick={() => pickRow(row)}
+                            muted={rowMuted && view !== "archive"}
+                            timeLabel={timeLabel}
+                          />
+                        </ConversationContextMenu>
+                      );
+                    }
+                    const c = row.conversation;
                     return (
                       <ConversationContextMenu
-                        key={c.id}
+                        key={row.key}
                         conversation={c}
                         muted={rowMuted}
                         archived={rowArchived}
@@ -824,17 +1007,9 @@ export function Sidebar({
                         <ConversationRow
                           conversation={c}
                           active={selectedId === c.id}
-                          onPick={() => pick(c, true)}
+                          onPick={() => pickRow(row)}
                           muted={rowMuted && view !== "archive"}
-                          timeLabel={
-                            view === "scheduled" && scheduledByConversation.has(c.id)
-                              ? formatScheduleCompact(
-                                  scheduledByConversation.get(c.id)!,
-                                  now,
-                                  language,
-                                )
-                              : undefined
-                          }
+                          timeLabel={timeLabel}
                         />
                       </ConversationContextMenu>
                     );

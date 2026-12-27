@@ -70,6 +70,7 @@ import {
 } from "../preferences/PerformanceSettings";
 import { useFormattingSettings } from "../../lib/formattingSettings";
 import { SettingsPage, SettingsRow, SettingsSection } from "../preferences/SettingsLayout";
+import { ChatLayoutPicker } from "../preferences/ChatLayoutPicker";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
 import { ThemePicker } from "../preferences/ThemePicker";
 import { Button } from "../ui/Button";
@@ -173,6 +174,9 @@ function AppearanceTab() {
       </SettingsSection>
       <SettingsSection title={t("prefs.sidebarLabel")} settingId="setting-sidebar-layout">
         <SidebarLayoutPicker hideLabel />
+      </SettingsSection>
+      <SettingsSection title={t("prefs.chatLayoutLabel")} settingId="setting-chat-layout">
+        <ChatLayoutPicker hideLabel />
       </SettingsSection>
       <SettingsSection title={t("settings.performance.master")} settingId="setting-performance">
         <PerformanceAppearanceSettings />
@@ -854,6 +858,13 @@ export function SettingsDialog() {
         title: t("prefs.sidebarLabel"),
         keywords: "sidebar layout organizacao organisation",
         targetId: "setting-sidebar-layout",
+      },
+      {
+        id: "appearance-chat-layout",
+        tab: "appearance",
+        title: t("prefs.chatLayoutLabel"),
+        keywords: "mensagens messages chat bolhas bubbles discord layout agrupado",
+        targetId: "setting-chat-layout",
       },
       {
         id: "notifications",

@@ -1,4 +1,4 @@
-import { languageLocale } from "./languages";
+import { languageLocale } from "./languages.ts";
 import type { Language } from "./profile";
 
 /**

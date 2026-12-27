@@ -149,6 +149,15 @@ quando o provider a suporta).
   A bridge converte para o formato do upstream e devolve a `Message` sem
   bytes (com `url`/`id`/`mimeType`/`durationMs`/`waveform` quando os tiver).
 
+**Grupos e recibos por membro (aditivo — sem nova versão de manifesto):**
+
+- **`Conversation.members?: ConversationMember[]`** — só em `kind: "group"`. Cada membro: `{ id, name, initials?, tone?, avatarUrl?, role?: "owner" | "admin" | "member", isSelf? }`. `id` é estável no provider e é o mesmo usado em `Message.authorId`/`Message.readBy`; quando existe DM com a pessoa na mesma conta/provider, o `externalId` dessa DM é igual ao `id` do membro (é o que permite clicar no membro na lista do grupo e abrir a DM). `isSelf: true` marca o utilizador local (mostra «Tu» e nunca aparece como leitor externo). `initials`/`tone` são opcionais: a app deriva-os do nome/id.
+- **`Conversation.description?: string`** — descrição do grupo, mostrada no painel de detalhes.
+- **`Message.authorId?: string`** — id do membro autor; sem ele a app tenta casar `authorName` com `members[].name` e, em último caso, mostra o nome como veio.
+- **`Message.readBy?: string[]`** — em grupos, ids (ou nomes) dos membros que leram a mensagem; em DMs, nomes locais. A app coloca o avatar de cada membro na última mensagem enviada que ele leu (watermark estilo Instagram, com tooltip «Lida por …»).
+- **Sem dados de leitura:** se a bridge não souber quem leu, não envie `readBy` e mantenha `status` em `sent`/`delivered` (ou mesmo `read`). Num grupo a app nunca acende o gradiente de lida sem `readBy` com pelo menos um membro que não seja `isSelf` — mostra no máximo os dois checks de entregue. Mensagens de grupo também nunca são marcadas como lidas pelo título da conversa.
+- Estes campos viajam sem alterações em `GET /conversations`, `GET /conversations/:id/messages` e nos eventos `message.created`/`message.updated` (o BridgeAdapter faz passthrough dos campos opcionais).
+
 **Transporte stdio (M2 — desktop, zero portas):** com `transport: "sidecar"`
 (manifesto) e o harness a correr com `STRAWBERRY_TRANSPORT=stdio`, os mesmos
 handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
@@ -454,7 +463,7 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
 {
   "name": "foto.png",          // nome original do ficheiro
   "meta": "PNG · 200 KB",      // fallback legível (bridges antigas)
-  "kind": "image",             // "image" | "audio" | "voice" | "file" (opcional)
+  "kind": "image",             // "image" | "audio" | "voice" | "video" | "file" (opcional)
   "durationMs": 4200,          // opcional (áudio/voz)
   "waveform": [0.2, 0.8, 0.4], // opcional (voz): picos normalizados 0..1 — ver Bridge v1.6
   "mimeType": "image/png",     // opcional

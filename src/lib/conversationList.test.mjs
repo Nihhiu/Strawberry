@@ -2,6 +2,12 @@
 // Corre com: node --test src/lib/conversationList.test.mjs
 import assert from "node:assert/strict";
 import { selectVisibleConversations } from "./conversationList.ts";
+import { INBOX_MAX_ROWS, INBOX_WINDOW_MS } from "./inboxWindow.ts";
+
+// NOW pequeno: os sortKeys dos fixtures (1..60) ficam dentro da janela de 30
+// dias; conversas antigas usam `oldKey`.
+const NOW = 10_000;
+const oldKey = (offset = 0) => NOW - INBOX_WINDOW_MS - 1 - offset;
 
 const conv = (id, overrides = {}) => ({
   id,
@@ -30,6 +36,7 @@ const run = (conversations, overrides = {}) =>
     query: "",
     filter: "all",
     scheduledIds: new Set(),
+    now: NOW,
     ...overrides,
   });
 
@@ -170,7 +177,7 @@ const mainIds = (groups) => [
   const { groups } = run(list, { query: "  aNa  " });
   assert.deepEqual(mainIds(groups), ["today", "preview"]);
   assert.deepEqual(groups.Archived.map((c) => c.id), ["archMatch"]);
-  assert.deepEqual(Object.keys(groups), ["Today", "Yesterday", "Earlier", "Archived"]);
+  assert.deepEqual(Object.keys(groups), ["Today", "Yesterday", "Earlier", "Older", "Archived"]);
 
   // Sem pesquisa, «Arquivados» fica vazio.
   assert.deepEqual(run(list).groups.Archived, []);
@@ -207,6 +214,87 @@ const mainIds = (groups) => [
   const searched = run(list, { view: "archive", query: "a2" });
   assert.deepEqual(mainIds(searched.groups), ["a2"]);
   assert.deepEqual(searched.groups.Archived, []);
+}
+
+// --- Janela de atividade do Inbox (30 dias) ---------------------------------
+{
+  const list = [
+    conv("recent", { sortKey: NOW - 1 }),
+    conv("oldUnread", { unread: 2, sortKey: oldKey(5), groupLabel: "Earlier" }),
+    conv("selectedOld", { sortKey: oldKey(10), groupLabel: "Earlier" }),
+    conv("oldRead", { sortKey: oldKey(), groupLabel: "Earlier" }),
+    conv("archOld", { title: "oldRead arquivado", archived: true, sortKey: oldKey(15), groupLabel: "Earlier" }),
+  ];
+  // Sem seleção: só a recente e a não-lida antiga.
+  const plain = run(list);
+  assert.deepEqual(mainIds(plain.groups), ["recent", "oldUnread"]);
+  assert.equal(plain.unreadCount, 1);
+
+  // Selecionada antiga continua visível.
+  const selected = run(list, { selectedId: "selectedOld" });
+  assert.deepEqual(selected.groups.Earlier.map((c) => c.id), ["oldUnread", "selectedOld"]);
+
+  // Pesquisa pesquisa todas: a lida antiga aparece em «Older».
+  const searched = run(list, { query: "oldRead" });
+  assert.deepEqual(searched.groups.Older.map((c) => c.id), ["oldRead"]);
+  assert.deepEqual(searched.groups.Archived.map((c) => c.id), ["archOld"]);
+
+  // Vista Arquivo, Agendadas e Pessoas ignoram a janela.
+  assert.deepEqual(run(list, { view: "archive" }).groups.Earlier.map((c) => c.id), ["archOld"]);
+  assert.deepEqual(
+    run(list, { view: "scheduled", scheduledIds: new Set(["oldRead"]) }).groups.Earlier.map((c) => c.id),
+    ["oldRead"],
+  );
+  assert.equal(run(list, { view: "people" }).groups.Earlier.length, 3);
+}
+
+// --- Limite de 50 linhas no Inbox; não-lidas e selecionada sempre ------------
+{
+  const list = [];
+  for (let i = 0; i < 55; i++) list.push(conv(`c${i}`, { sortKey: NOW - 1 - i }));
+  list.push(conv("oldUnread", { unread: 1, sortKey: oldKey(), groupLabel: "Earlier" }));
+  list.push(conv("oldRead", { unread: 0, sortKey: oldKey(5), groupLabel: "Earlier" }));
+
+  const { groups } = run(list);
+  const kept = mainIds(groups);
+  assert.equal(kept.length, INBOX_MAX_ROWS + 1); // 50 recentes + não-lida antiga
+  assert.equal(kept.includes("c0"), true);
+  assert.equal(kept.includes("c49"), true);
+  assert.equal(kept.includes("c50"), false);
+  assert.equal(kept.includes("oldUnread"), true);
+  assert.equal(kept.includes("oldRead"), false);
+
+  // Selecionada além do limite continua.
+  const withSelected = mainIds(run(list, { selectedId: "c54" }).groups);
+  assert.equal(withSelected.length, INBOX_MAX_ROWS + 2);
+  assert.equal(withSelected.includes("c54"), true);
+
+  // Não-lida recente além do top 50 também fica.
+  const unreadList = list.map((c) => (c.id === "c52" ? { ...c, unread: 3 } : c));
+  const withUnread = mainIds(run(unreadList).groups);
+  assert.equal(withUnread.length, INBOX_MAX_ROWS + 2);
+  assert.equal(withUnread.includes("c52"), true);
+}
+
+// --- Pesquisa: correspondências antigas vão para «Older», sem limite --------
+{
+  const list = [
+    conv("recentMatch", { title: "match recente", sortKey: NOW - 1 }),
+    conv("oldMatch", { title: "match antigo", sortKey: oldKey(), groupLabel: "Earlier" }),
+    conv("oldUnreadMatch", { title: "match não lido", unread: 1, sortKey: oldKey(5), groupLabel: "Earlier" }),
+    conv("archMatch", { title: "match arquivado", archived: true, sortKey: oldKey(10), groupLabel: "Earlier" }),
+    conv("other", { title: "outro", sortKey: NOW - 2 }),
+  ];
+  const { groups } = run(list, { query: "match" });
+  assert.deepEqual(Object.keys(groups), ["Today", "Yesterday", "Earlier", "Older", "Archived"]);
+  assert.deepEqual(groups.Today.map((c) => c.id), ["recentMatch"]);
+  assert.deepEqual(groups.Earlier, []);
+  assert.deepEqual(groups.Older.map((c) => c.id), ["oldMatch", "oldUnreadMatch"]);
+  assert.deepEqual(groups.Archived.map((c) => c.id), ["archMatch"]);
+
+  const many = [];
+  for (let i = 0; i < 60; i++) many.push(conv(`m${i}`, { title: `match ${i}`, sortKey: NOW - 1 - i }));
+  assert.equal(mainIds(run(many, { query: "match" }).groups).length, 60);
 }
 
 console.log("conversationList: OK");

@@ -8,9 +8,23 @@ import {
   type PointerEvent as ReactPointerEvent,
   type SyntheticEvent,
 } from "react";
-import { Paperclip, Pause, Play } from "lucide-react";
+import { ChevronDown, Paperclip, Pause, Play } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import {
+  PLAYBACK_SPEEDS,
+  formatPlaybackSpeed,
+  isPlaybackSpeed,
+  usePlaybackSpeedSettings,
+} from "../../../lib/playbackSpeedSettings";
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownLabel,
+  DropdownRadioGroup,
+  DropdownRadioItem,
+  DropdownTrigger,
+} from "../../ui/Dropdown";
 
 export interface VoiceNotePlayerProps {
   url?: string;
@@ -180,6 +194,56 @@ function formatClock(totalSeconds: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+/** Seletor de velocidade (0.5×–2×) partilhado pelos players das mensagens.
+ *  A escolha persiste e passa a ser a velocidade padrão de todos os áudios. */
+export function PlaybackSpeedDropdown({ compact = false }: { compact?: boolean }): JSX.Element {
+  const { t } = useI18n();
+  const playbackSpeed = usePlaybackSpeedSettings((s) => s.playbackSpeed);
+  const setPlaybackSpeed = usePlaybackSpeedSettings((s) => s.setPlaybackSpeed);
+  const speedLabel = formatPlaybackSpeed(playbackSpeed);
+
+  return (
+    <Dropdown>
+      <DropdownTrigger asChild>
+        <button
+          type="button"
+          aria-label={`${t("chat.playbackSpeed")}: ${speedLabel}`}
+          title={`${t("chat.playbackSpeed")}: ${speedLabel}`}
+          onClick={(event) => event.stopPropagation()}
+          className={cn(
+            "focus-aura group inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 font-mono font-medium leading-none tabular-nums opacity-80 outline-none transition-opacity hover:opacity-100",
+            compact ? "text-[10px]" : "text-[11px]",
+          )}
+        >
+          <span>{speedLabel}</span>
+          <ChevronDown
+            className="size-3 opacity-70 transition-transform duration-200 group-data-[state=open]:rotate-180"
+            strokeWidth={2}
+            aria-hidden
+          />
+        </button>
+      </DropdownTrigger>
+      <DropdownContent side="top" align="end" className="w-[148px] min-w-0">
+        <DropdownLabel>{t("chat.playbackSpeed")}</DropdownLabel>
+        <DropdownRadioGroup
+          value={String(playbackSpeed)}
+          aria-label={t("chat.playbackSpeed")}
+          onValueChange={(value) => {
+            const next = Number(value);
+            if (isPlaybackSpeed(next)) setPlaybackSpeed(next);
+          }}
+        >
+          {PLAYBACK_SPEEDS.map((speed) => (
+            <DropdownRadioItem key={speed} value={String(speed)}>
+              {formatPlaybackSpeed(speed)}
+            </DropdownRadioItem>
+          ))}
+        </DropdownRadioGroup>
+      </DropdownContent>
+    </Dropdown>
+  );
+}
+
 export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
   const { url, waveform, durationMs, mimeType, compact = false } = props;
   const { t } = useI18n();
@@ -194,6 +258,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
   const [metadataDurationSec, setMetadataDurationSec] = useState<number | undefined>(undefined);
   const [hasError, setHasError] = useState(false);
   const [decodedPeaks, setDecodedPeaks] = useState<number[] | null>(null);
+  const playbackSpeed = usePlaybackSpeedSettings((s) => s.playbackSpeed);
 
   const barCount = compact ? COMPACT_BAR_COUNT : BAR_COUNT;
   const totalDurationSec =
@@ -234,6 +299,13 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
       decodeCtxRef.current = null;
     };
   }, [pauseSelf]);
+
+  // Velocidade padrão partilhada: aplica-se já a este elemento (mesmo em
+  // pausa) para todos os áudios usarem a mesma taxa.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) audio.playbackRate = playbackSpeed;
+  }, [playbackSpeed]);
 
   // Nova URL = novo áudio: repõe tempo/erro e reaproveita picos descodificados.
   useEffect(() => {
@@ -285,6 +357,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
         audio.currentTime = 0;
         setCurrentTimeSec(0);
       }
+      audio.playbackRate = playbackSpeed;
       await audio.play();
       if (!mountedRef.current) return;
       setIsPlaying(true);
@@ -297,15 +370,16 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
       const aborted = error instanceof DOMException && error.name === "AbortError";
       if (!aborted) setHasError(true);
     }
-  }, [url, hasError, isPlaying, pauseSelf, maybeDecodePeaks]);
+  }, [url, hasError, isPlaying, pauseSelf, maybeDecodePeaks, playbackSpeed]);
 
   const handleLoadedMetadata = useCallback(() => {
     const audio = audioRef.current;
+    if (audio) audio.playbackRate = playbackSpeed;
     if (audio && Number.isFinite(audio.duration)) {
       setMetadataDurationSec(audio.duration);
     }
     if (audio) setCurrentTimeSec(audio.currentTime);
-  }, []);
+  }, [playbackSpeed]);
 
   const handleTimeUpdate = useCallback(() => {
     const audio = audioRef.current;
@@ -385,7 +459,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
       : currentLabel;
 
   return (
-    <div className={cn("flex items-center", compact ? "gap-2" : "gap-2.5")}>
+    <div className={cn("flex items-center", compact ? "h-8 gap-2" : "h-9 gap-2.5")}>
       <button
         type="button"
         aria-label={isPlaying ? t("chat.voicePause") : t("chat.voicePlay")}
@@ -408,7 +482,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
         aria-hidden="true"
         onPointerDown={handleSeekPointerDown}
         className={cn(
-          "flex min-w-0 flex-1 cursor-pointer items-center gap-[2px]",
+          "flex min-w-0 flex-1 cursor-pointer items-center gap-[2px] overflow-hidden",
           compact ? "h-6" : "h-8",
         )}
       >
@@ -417,7 +491,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
           return (
             <span
               key={index}
-              className="min-w-[2px] flex-1 rounded-full transition-colors duration-150"
+              className="min-w-0 flex-1 rounded-full transition-colors duration-150"
               style={{
                 height: `${Math.round(18 + clamp01(peak) * 82)}%`,
                 backgroundColor: played
@@ -430,12 +504,13 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
       </div>
       <span
         className={cn(
-          "shrink-0 font-mono tabular-nums opacity-80",
+          "shrink-0 font-mono leading-none tabular-nums opacity-80",
           compact ? "text-[10px]" : "text-[11px]",
         )}
       >
         {timeLabel}
       </span>
+      <PlaybackSpeedDropdown compact={compact} />
       <audio
         ref={audioRef}
         hidden

@@ -4,9 +4,17 @@ import { Copy, Info, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import type { TextFormatting } from "../../../lib/formatting";
-import { messageGapMs, messagesGrouped } from "../../../lib/messageGrouping";
+import type { ChatLayout } from "../../../lib/chatLayoutSettings";
+import {
+  formatMessageClock,
+  formatMessageDateTime,
+  messageGapMs,
+  messageTimestamp,
+  messagesGrouped,
+} from "../../../lib/messageGrouping";
 import { useI18n } from "../../../lib/i18n";
-import type { Capability, Message } from "../../../lib/providers/types";
+import type { GroupMember } from "../../../lib/groupChat";
+import type { Capability, Message, MessageStatus } from "../../../lib/providers/types";
 import {
   MOTION,
   SPRINGS,
@@ -14,10 +22,11 @@ import {
   reducedTransition,
   type MessageLiveEvent,
 } from "../../../lib/messageMotion";
+import { Avatar } from "../../ui/Avatar";
 import { MessageToolbar, type ToolbarAction } from "../../ui/MessageToolbar";
 import type { LightboxImage } from "./BubbleImage";
 import { MessageBubble } from "./MessageBubble";
-import { MessageMeta } from "./MessageMeta";
+import { MessageMeta, messageMetaLabel } from "./MessageMeta";
 
 function isDeletedMessage(message: Message) {
   return message.deleted || message.text === "[mensagem apagada]";
@@ -137,6 +146,17 @@ export interface MessageRowProps {
   /** Row antiga fora da janela recente: sem projeção de layout e com
    *  content-visibility para saltar layout/paint enquanto está fora do ecrã. */
   historical: boolean;
+  /** Grupos: identidade de quem enviou (avatar + nome na 1.ª bolha da série).
+   *  Ausente em DMs e nas minhas mensagens. */
+  sender?: GroupMember;
+  /** Organização visual: "bubbles" (predefinido) ou "discord" (plano). */
+  chatLayout?: ChatLayout;
+  /** Modo Discord: identidade de quem enviou, nos dois lados (DM e grupo). */
+  author?: GroupMember;
+  /** Grupos: membros que leram esta mensagem (watermark de leitores). */
+  readers?: GroupMember[];
+  /** Grupos: estado do recibo sem nunca acender `read` sem leitores confirmados. */
+  receiptStatus?: MessageStatus;
   onReact: (message: Message) => void;
   onReply: (message: Message) => void;
   onTogglePin: (message: Message) => void;
@@ -170,6 +190,11 @@ export const MessageRow = memo(function MessageRow({
   reduceMotion,
   liveEvent,
   historical,
+  sender,
+  chatLayout = "bubbles",
+  author,
+  readers,
+  receiptStatus,
   onReact,
   onReply,
   onTogglePin,
@@ -182,7 +207,7 @@ export const MessageRow = memo(function MessageRow({
   onOpenDetails,
   onOpenEditHistory,
 }: MessageRowProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const motionKey = messageMotionKey(message);
   const isPresent = useIsPresent();
 
@@ -192,6 +217,21 @@ export const MessageRow = memo(function MessageRow({
   const gapAfterPrev = messageGapMs(prev, message);
   const isOutgoing = message.side === "out";
   const align = isOutgoing ? "items-end" : "items-start";
+  // Em grupos, mensagens recebidas ganham uma gutter de 24 px com o avatar do
+  // autor no início de cada série; o nome fica por cima da primeira bolha.
+  const senderIdentity = !isOutgoing && sender ? sender : undefined;
+  const showSenderAvatar = Boolean(senderIdentity) && !groupedWithPrev;
+  // Modo Discord: sem bolhas, tudo alinhado à esquerda; cada grupo (e cada
+  // resposta) abre com avatar + nome + data, e as continuações só mostram a
+  // hora pequena no gutter ao passar o rato.
+  const discord = chatLayout === "discord";
+  const discordAuthor = discord ? author : undefined;
+  const discordHeader = Boolean(discordAuthor) && (!groupedWithPrev || Boolean(message.replyTo));
+  const discordName = discordAuthor?.isSelf ? selfLabel : discordAuthor?.name;
+  const discordDate =
+    formatMessageDateTime(messageTimestamp(message), language) ??
+    messageMetaLabel(message.atLabel, platformName);
+  const discordClock = formatMessageClock(messageTimestamp(message), language);
 
   // Colapso suave da row na transição bubble → tombstone: a altura do
   // conteúdo é fixada na medida antiga antes do paint (callback do pill) e
@@ -397,7 +437,7 @@ export const MessageRow = memo(function MessageRow({
       data-message-id={message.id}
       data-motion-key={motionKey}
       style={{
-        transformOrigin: isOutgoing ? "100% 100%" : "0% 100%",
+        transformOrigin: discord ? "0% 100%" : isOutgoing ? "100% 100%" : "0% 100%",
         ...(historical
           ? {
               contentVisibility: "auto" as const,
@@ -436,14 +476,20 @@ export const MessageRow = memo(function MessageRow({
       }
       className={cn(
         "flex w-full flex-col",
-        isDeleted ? "items-center" : align,
+        discord ? "group/msg items-start" : isDeleted ? "items-center" : align,
         index === 0
           ? "pt-0"
-          : groupedWithPrev
-            ? "pt-1"
-            : gapAfterPrev !== undefined
-              ? "pt-7"
-              : "pt-3.5",
+          : discord
+            ? groupedWithPrev && !message.replyTo
+              ? "pt-0.5"
+              : gapAfterPrev !== undefined
+                ? "pt-7"
+                : "pt-5"
+            : groupedWithPrev
+              ? "pt-1"
+              : gapAfterPrev !== undefined
+                ? "pt-7"
+                : "pt-3.5",
         highlighted && "search-hit-active",
         !isPresent && "overflow-hidden",
       )}
@@ -453,7 +499,7 @@ export const MessageRow = memo(function MessageRow({
         animate={contentControls}
         className={cn(
           "flex w-full flex-col",
-          isDeleted ? "items-center" : align,
+          discord ? "items-start" : isDeleted ? "items-center" : align,
         )}
       >
         <AnimatePresence mode="wait">
@@ -467,49 +513,157 @@ export const MessageRow = memo(function MessageRow({
               onRemove={onDeleteLocal}
               onEnter={handleTombstoneEnter}
             />
+          ) : discord ? (
+            <motion.div
+              key="alive"
+              exit={aliveTombstoneWrapperExit}
+              style={{ transformOrigin: "0% 100%" }}
+              className="-mx-4 flex w-[calc(100%+2rem)] items-start px-4 transition-colors hover:bg-panel/60 sm:-mx-6 sm:w-[calc(100%+3rem)] sm:px-6"
+            >
+              <div className="flex w-14 shrink-0 justify-center">
+                {discordHeader && discordAuthor ? (
+                  <Avatar
+                    initials={discordAuthor.initials}
+                    size="lg"
+                    tone={discordAuthor.tone}
+                    src={discordAuthor.avatarUrl}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="pt-[5px] text-[10px] leading-none text-ink-muted opacity-0 transition-opacity group-hover/msg:opacity-100"
+                  >
+                    {discordClock ?? ""}
+                  </span>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col items-start">
+                {discordHeader && (
+                  <div className="mb-0.5 flex max-w-full flex-wrap items-baseline gap-x-2">
+                    <span className="truncate text-[15px] font-semibold leading-snug text-ink">
+                      {discordName}
+                    </span>
+                    <span className="whitespace-nowrap text-[11px] leading-none text-ink-muted">
+                      {discordDate}
+                    </span>
+                  </div>
+                )}
+                <MessageToolbar
+                  actions={actions}
+                  label={t("chat.actionsFor", { author: message.authorName })}
+                  align="start"
+                  side="top"
+                  sideOffset={8}
+                >
+                  <MessageBubble
+                    message={message}
+                    groupedWithPrev={groupedWithPrev && !message.replyTo}
+                    selfLabel={selfLabel}
+                    editing={editing}
+                    pinned={pinned}
+                    hits={hits}
+                    activeOrdinal={activeOrdinal}
+                    formatting={formatting}
+                    liveEvent={liveEvent}
+                    mountSeq={mountSeq}
+                    reduceMotion={reduceMotion}
+                    onOpenImage={onOpenImage}
+                    exitMotion={aliveTombstoneFrameExit}
+                    layout="discord"
+                  />
+                </MessageToolbar>
+                <MessageMeta
+                  message={message}
+                  platformName={platformName}
+                  isLastOfGroup={isLastOfGroup}
+                  isLastOutgoing={isLastOutgoing}
+                  hideTime
+                  liveEvent={liveEvent}
+                  mountSeq={mountSeq}
+                  reduceMotion={reduceMotion}
+                  readers={readers}
+                  receiptStatus={receiptStatus}
+                  onRetrySend={onRetrySend}
+                  onDeleteLocal={onDeleteLocal}
+                  onRetryEdit={onRetryEdit}
+                  onOpenEditHistory={onOpenEditHistory}
+                />
+              </div>
+            </motion.div>
           ) : (
             <motion.div
               key="alive"
               exit={aliveTombstoneWrapperExit}
               style={{ transformOrigin: isOutgoing ? "100% 100%" : "0% 100%" }}
-              className={cn("flex w-full flex-col", align)}
+              className={cn(
+                "flex w-full",
+                senderIdentity ? "items-start gap-2" : cn("flex-col", align),
+              )}
             >
-              <MessageToolbar
-                actions={actions}
-                label={t("chat.actionsFor", { author: message.authorName })}
-                align={isOutgoing ? "end" : "start"}
-                side="top"
-                sideOffset={8}
+              {senderIdentity &&
+                (showSenderAvatar ? (
+                  <span className="flex w-6 shrink-0 justify-center pt-4" aria-hidden="true">
+                    <Avatar
+                      initials={senderIdentity.initials}
+                      size="xs"
+                      tone={senderIdentity.tone}
+                      src={senderIdentity.avatarUrl}
+                    />
+                  </span>
+                ) : (
+                  // Mantém a gutter nas bolhas seguradas da mesma série.
+                  <span className="w-6 shrink-0" aria-hidden="true" />
+                ))}
+              <div
+                className={cn(
+                  "flex min-w-0 flex-col",
+                  senderIdentity ? "flex-1 items-start" : cn("w-full", align),
+                )}
               >
-                <MessageBubble
+                {senderIdentity && !groupedWithPrev && (
+                  <span className="mb-1 max-w-full truncate px-1 text-[12px] font-semibold leading-none text-ink-secondary">
+                    {senderIdentity.name}
+                  </span>
+                )}
+                <MessageToolbar
+                  actions={actions}
+                  label={t("chat.actionsFor", { author: message.authorName })}
+                  align={isOutgoing ? "end" : "start"}
+                  side="top"
+                  sideOffset={8}
+                >
+                  <MessageBubble
+                    message={message}
+                    groupedWithPrev={groupedWithPrev}
+                    selfLabel={selfLabel}
+                    editing={editing}
+                    pinned={pinned}
+                    hits={hits}
+                    activeOrdinal={activeOrdinal}
+                    formatting={formatting}
+                    liveEvent={liveEvent}
+                    mountSeq={mountSeq}
+                    reduceMotion={reduceMotion}
+                    onOpenImage={onOpenImage}
+                    exitMotion={aliveTombstoneFrameExit}
+                  />
+                </MessageToolbar>
+                <MessageMeta
                   message={message}
-                  groupedWithPrev={groupedWithPrev}
-                  selfLabel={selfLabel}
-                  editing={editing}
-                  pinned={pinned}
-                  hits={hits}
-                  activeOrdinal={activeOrdinal}
-                  formatting={formatting}
+                  platformName={platformName}
+                  isLastOfGroup={isLastOfGroup}
+                  isLastOutgoing={isLastOutgoing}
                   liveEvent={liveEvent}
                   mountSeq={mountSeq}
                   reduceMotion={reduceMotion}
-                  onOpenImage={onOpenImage}
-                  exitMotion={aliveTombstoneFrameExit}
+                  readers={readers}
+                  receiptStatus={receiptStatus}
+                  onRetrySend={onRetrySend}
+                  onDeleteLocal={onDeleteLocal}
+                  onRetryEdit={onRetryEdit}
+                  onOpenEditHistory={onOpenEditHistory}
                 />
-              </MessageToolbar>
-              <MessageMeta
-                message={message}
-                platformName={platformName}
-                isLastOfGroup={isLastOfGroup}
-                isLastOutgoing={isLastOutgoing}
-                liveEvent={liveEvent}
-                mountSeq={mountSeq}
-                reduceMotion={reduceMotion}
-                onRetrySend={onRetrySend}
-                onDeleteLocal={onDeleteLocal}
-                onRetryEdit={onRetryEdit}
-                onOpenEditHistory={onOpenEditHistory}
-              />
+              </div>
             </motion.div>
           )}
         </AnimatePresence>

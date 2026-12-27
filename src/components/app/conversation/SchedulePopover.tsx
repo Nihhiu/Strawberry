@@ -35,6 +35,27 @@ const PRESET_KEYS: Record<SchedulePresetId, TranslationKey> = {
 
 type Mode = "suggestions" | "calendar";
 
+const LAST_MODE_STORAGE_KEY = "strawberry.schedule.lastMode";
+
+/** Última aba usada no Schedule (padrão: sugestões); best-effort. */
+function loadLastScheduleMode(): Mode {
+  try {
+    const saved = globalThis.localStorage?.getItem(LAST_MODE_STORAGE_KEY);
+    if (saved === "calendar" || saved === "suggestions") return saved;
+  } catch {
+    /* localStorage indisponível (ex.: Node/testes) */
+  }
+  return "suggestions";
+}
+
+function saveLastScheduleMode(mode: Mode): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_MODE_STORAGE_KEY, mode);
+  } catch {
+    /* localStorage indisponível */
+  }
+}
+
 /** Curva de saída longa, para a altura assentar sem bounce. */
 const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 /** Folga invisível para o anel de foco não ser cortado pelo overflow-hidden. */
@@ -133,7 +154,7 @@ export function SchedulePopover({
     calendar: null,
   });
 
-  const [mode, setMode] = useState<Mode>("suggestions");
+  const [mode, setMode] = useState<Mode>(loadLastScheduleMode);
   /** Altura natural do painel ativo, para o popover esticar/encolher entre abas. */
   const [panelHeight, setPanelHeight] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -148,11 +169,18 @@ export function SchedulePopover({
   /** Seleção antes de começar a escrever: repõe-se ao apagar a query. */
   const preQuerySelectionRef = useRef<number | null>(initialAt ?? null);
 
-  // Cada abertura recomeça limpa a partir do valor de origem (novo ou reagendar).
+  // Memória da última aba: enquanto aberto, a aba atual fica guardada para a
+  // próxima abertura (cobre clique, teclado e a troca automática ao escrever).
+  useEffect(() => {
+    if (open) saveLastScheduleMode(mode);
+  }, [open, mode]);
+
+  // Cada abertura recomeça limpa a partir do valor de origem (novo ou reagendar),
+  // mas repõe a aba deixada da vez anterior em vez de voltar sempre às sugestões.
   useEffect(() => {
     if (!open) return;
     const stamp = Date.now();
-    setMode("suggestions");
+    setMode(loadLastScheduleMode());
     setQuery("");
     setSelectedAt(initialAt ?? null);
     setTimeText(initialAt != null ? formatTimeInput(initialAt) : "09:00");

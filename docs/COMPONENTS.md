@@ -89,8 +89,8 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | Componente | Variantes / estados | Evidência | Estado |
 | --- | --- | --- | --- |
 | **MessageBubble** | Recebida (painel + borda) / enviada no mockup: light `#1C1518` com texto `#FBF7F4`; dark gradiente `#4A1F2E → #2C1922` com stroke `#FF8FA3` a 24%; agrupada; raio 18 com canto 6; edited, delivered, “Sending…”, erro; tamanhos até 432 px | `Bubble / *` (várias), `Bubble / Ana grouped 1–3`, `Bubble / Marina reply + edit`, `Rules` em `States & Content Contract` | 🧩 no `InboxPreview` + demo (`.message-bubble-out`); extrair `MessageBubble` ⬜ |
-| **MessageGroup** | Mesmo remetente: sem avatar repetido, gap 4 px, um único meta/timestamp por baixo da última; se o intervalo entre mensagens consecutivas for > 5 min (`MESSAGE_GROUP_GAP_MS`), quebra o agrupamento com maior separação vertical (`pt-7`), sem separador de hora, e o meta é mostrado em ambos os lados do corte | `Bubble / Ana grouped 1–3`, `Meta / grouped` | ✅ `messagesGrouped` / `messageGapMs` em `src/lib/messageGrouping.ts`, aplicado em `MessageRow` |
-| **MessageMeta** | `10:45 · WhatsApp`, `10:44 · Delivered`, `Edited · 10:47 · Delivered`, check; “Edited” é botão clicável (sublinhado pontilhado no hover) que abre o histórico local de edições no drawer à direita | `Meta / grouped`, `MessageMeta` nas bolhas | ✅ `MessageMeta` (`onOpenEditHistory`) |
+| **MessageGroup** | Mesmo remetente: sem avatar repetido, gap 4 px, um único meta/timestamp por baixo da última; se o intervalo entre mensagens consecutivas for > 5 min (`MESSAGE_GROUP_GAP_MS`), quebra o agrupamento com maior separação vertical (`pt-7`), sem separador de hora, e o meta é mostrado em ambos os lados do corte. Em **grupos**, mensagens recebidas têm uma gutter de 24 px à esquerda com o avatar do autor (`Avatar xs`) no início da série e o nome por cima da primeira bolha (`12 px semibold text-ink-secondary`); as bolhas seguintes da mesma série mantêm a gutter vazia. As minhas mensagens e as DMs não mudam. | `Bubble / Ana grouped 1–3`, `Meta / grouped` | ✅ `messagesGrouped` / `messageGapMs` em `src/lib/messageGrouping.ts` (+ `authorId` diferente quebra o grupo) e identidade em `src/lib/groupChat.ts`, aplicados em `MessageRow` |
+| **MessageMeta** | `10:45 · WhatsApp`, `10:44 · Delivered`, `Edited · 10:47 · Delivered`, check; “Edited” é botão clicável (sublinhado pontilhado no hover) que abre o histórico local de edições no drawer à direita. Em **grupos**, depois da hora, o watermark de leitores estilo Instagram: avatares `xs` (24 px) sobrepostos com anel `ring-2 ring-canvas`, um por membro que leu, colocados na última mensagem enviada que cada um leu; cada avatar tem tooltip «Lida por {name}». Sem `readBy` de membros, o glifo nunca passa de dois checks (entregue). | `Meta / grouped`, `MessageMeta` nas bolhas | ✅ `MessageMeta` (`onOpenEditHistory`, `readers`, `receiptStatus`); posições em `readWatermarks` e clamp em `receiptStatusFor` (`src/lib/groupChat.ts`) |
 | **DateDivider** | Linha + label (`Today`), `Divider left/right`, `Date divider` (15×) | `Inbox *` boards | 🧩 |
 | **TypingIndicator** | Três pontos animados, avatar do remetente; “Ana is typing…”; também “AI draft ready · Tab to insert” | `Typing / *`, `States / Typing`, `Typing & reply example` | 🧩 no `InboxPreview` + demo |
 | **CatchUpStrip** | Faixa IA `Catch up` + resumo + X; borda/tinge berry; light/dark | `Catch-up strip` (13×), `States & Content Contract` | 🧩 no `InboxPreview` + demo |
@@ -101,8 +101,8 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **EmojiPicker** | Grelha 7×3 de emojis; tipos de conteúdo no topo: *Emoji* ativo, *GIF* e *Stickers* “em breve” | — (só no app) | ✅ popover do sorriso no `ConversationComposer` com `Tabs` da plataforma (252 px): `TabsList` `bg-inset` + `rounded-xl`; *Emoji* ativo (`TabsTrigger` `data-[state=active]:bg-panel`, 17.95:1 claro / 15.78:1 escuro) dentro do `TabsContent` com a grelha 7×3 inalterada; *GIF* e *Stickers* `TabsTrigger disabled` (“em breve” no `aria-label`, sem `title` nativo), texto `color-mix(in oklab, var(--text-primary) 28%, var(--text-secondary))` (6.49:1 / 11.89:1, sem opacidade, sem hover); `TabsTrigger` partilhado com `disabled:pointer-events-none` + esse token |
 | **FileChip / FileRow** | Nome + meta (PDF · 8.4 MB) + X; ficheiros partilhados; recentes | `File / Brand_handoff_v4.pdf`, `File / Berry_tokens.fig`, `Recent / *`, `Shared files` | 🧩 demo |
 | **MessageToolbar** | Ações em hover/contexto: react, reply, edit (próprias), forward, more; hover abre após 260 ms e fecha 160 ms depois de sair de mensagem+toolbar; botão direito/teclado fixam até ação, Escape ou clique fora; popover anima entrada/saída (`.overlay-popover`: 180 ms in / 130 ms out, opacity + scale + translate side-aware) | `Message toolbar`, `Action / reply`, `Action / edit`, `Action / forward`, `Action / more`, `Tooltip / Reply` | ✅ `MessageToolbar` (Radix Popover + Portal, ações genéricas, Tooltip por ação) no `InboxPreview` |
-| **ContactInfoDrawer** | Drawer à direita: header, avatar, “Brand Lead · Lisbon”, ações Call/Video/Mute, Shared files, Notes, Linked platforms, Privacy & notifications com Toggle, Open full profile, Block or report | `Contact info drawer example`, `Contact info drawer`, `Drawer shadow line`, `Open full profile`, `Linked / *`, `Mute row` | 🧩 visual no board (não implementado no app demo); extrair `Drawer`/`Sheet` + conteúdo ⬜ |
-| **MessageInspectorDrawer** | Drawer à direita (320 px, `bg-panel`, backdrop `bg-black/20`, exclusivo com ContactInfoDrawer/pesquisa/pins): modo *Message details* (pré-visualização, Enviado com hora local ou etiqueta do provedor, autor, Editado, Reações com quem/hora, Leitura com quem/hora) e modo *Edit history* (timeline das versões locais, atual destacada); nota explícita de que os dados são apenas locais; Geist Mono para horas, sem eyebrows; reduced motion sem mola | — (só no app) | ✅ `MessageInspectorDrawer` acionado pelo botão `Info` no `MessageToolbar` e por “Edited” no `MessageMeta` |
+| **ContactInfoDrawer** | Drawer à direita (320 px, `bg-panel`, backdrop, exclusivo com pesquisa/pins/inspector) com abas **Info | Ficheiros**. Cabeçalho: avatar (com badges de plataforma), nome — editável quando a conversa DM pertence a uma **pessoa** —, presença só real (online / a escrever) e contexto (`conversationDetail`). Ações: **silenciar** (switch na conversa solta/grupo; numa pessoa, o silenciar é por chat — sino em cada card de conversa) + **arquivar** (a pessoa inteira, ou a conversa se não houver pessoa; toast + Desfazer) — substituem os antigos cartões de contagem/estado, «Abrir perfil completo», «Bloquear ou denunciar» e a lista de ficheiros no Info. Em DMs: «Conversas com esta pessoa» (trocar de chat sem fechar o painel; cada card tem sino de notificações e desassociar com confirmação em 2 cliques, como apagar uma mensagem), «Associar conversa» (seletor pesquisável de outras DMs; funde pessoas), nota pessoal local. Informação de contacto só com campos existentes (plataforma, detalhe; copiáveis — a conta local da bridge não aparece). Ficheiros: anexos das mensagens guardadas de todas as conversas ligadas, mais recentes primeiro (miniaturas → lightbox; ficheiros → descarregar; sem contagens; dica quando faltam mensagens carregadas). Grupos: sem secção de pessoa/nota; a primeira secção do Info é **Membros · N** (proprietário, administradores e depois alfabética; avatar 32 px + nome + badge de papel + «Tu» no próprio; pesquisa quando há mais de 8). Clicar num membro com DM na mesma conta/provider abre essa DM (`selectConversation`); sem DM a linha é estática com tooltip «Sem conversa direta nesta plataforma». Cabeçalho do grupo: `Grupo · N membros` e descrição do grupo quando existe. | `Contact info drawer` (desenho base); comportamento definido no app | ✅ `conversation/ContactDrawer.tsx`, `ContactFilesTab.tsx`, `ContactLinkPicker.tsx`, `PersonChatSwitcher.tsx`, `app/ChatAvatars.tsx`; regras puras em `src/lib/people.ts`, `src/lib/sidebarRows.ts` e `src/lib/groupChat.ts` |
+| **MessageInspectorDrawer** | Drawer à direita (320 px, `bg-panel`, backdrop `bg-black/20`, exclusivo com ContactInfoDrawer/pesquisa/pins): modo *Message details* (pré-visualização, Enviado com hora local ou etiqueta do provedor, autor, Editado, Reações com quem/hora, Leitura com quem/hora) e modo *Edit history* (timeline das versões locais, atual destacada); nota explícita de que os dados são apenas locais; Geist Mono para horas, sem eyebrows; reduced motion sem mola. Em grupos, «Lida por» resolve ids de `readBy` para nomes dos membros e nunca inventa o leitor a partir do título da conversa. | — (só no app) | ✅ `MessageInspectorDrawer` acionado pelo botão `Info` no `MessageToolbar` e por “Edited” no `MessageMeta` |
 | **Voice note** | Gravador (até 5:00), bolha de voz (“Voice message · 0:24”) | `Voice / Card` (página 01), `Option / Voice note`, `Voice` (18×) | ⬜ |
 | **EncryptionNote** | Lock + “Encrypted in transit on WhatsApp” | `Encryption` (5×), `Encryption icon` (13×) | 🧩 no `InboxPreview` |
 | **KeyHints** | “Enter ↵ to send · Shift Enter new line” | `Key hints` (18×) | 🧩 no `InboxPreview` |
@@ -240,6 +240,40 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
     conta no fundo (avatar circular + 2 linhas). Qualquer alteração de ordem na sidebar
     real tem de ser replicada na miniatura e vice-versa. A sidebar é sempre ameixa escura
     nos dois temas; não existem variantes de cor nem `data-sidebar`.
+12. **Pessoas (ligação manual, estilo Beeper) e linhas da sidebar:** uma pessoa
+    é um grupo **criado pelo utilizador** (`people: Person[]` na store, persistido):
+    `{ id, conversationIds[], name?, avatar?, note? }`. Nunca há associação
+    automática por nome/telefone/email; só DMs entram numa pessoa e grupos nunca
+    são fundidos. Ligações órfãs (conversas que já não existem) são limpas na
+    hidratação; uma pessoa sem conversas desaparece; um avatar escolhido a partir
+    de uma conversa desassociada volta a automático. Na sidebar há **uma linha
+    por pessoa** (avatar da pessoa + um badge por plataforma distinta das
+    ligadas, não-lidas agregadas, preview/hora do membro mais recente da vista)
+    e uma linha por cada conversa não ligada. A pesquisa da sidebar encontra a
+    pessoa pelo nome + títulos/handles (`title`/`subtitle`) das conversas
+    ligadas (o preview só conta nas conversas soltas). Abrir uma pessoa seleciona
+    a conversa ligada não-lida mais recente ou, sem não-lidas, a mais recente.
+    Vista **Pessoas** = pessoas + DMs soltas; **Agendadas** agrupa por pessoa só
+    os membros com agendados; **Arquivo** mostra uma linha por pessoa (com os
+    membros arquivados). No header da conversa ativa, o avatar/badge continuam a
+    ser os da própria conversa; se a pessoa tem 2+ conversas ligadas aparece a
+    pill compacta `PersonChatSwitcher` (avatar + plataforma + não-lidas de cada
+    conversa; escolher troca de chat; no fim, arquivar **só** a conversa ativa).
+    **Arquivo:** o painel de detalhes arquiva a **pessoa inteira** (todas as
+    conversas ligadas; se não houver pessoa, a conversa; grupos = conversa) com
+    toast + Desfazer; o menu de contexto da linha de pessoa arquiva/remove a
+    pessoa, o menu de uma conversa solta arquiva/remove a conversa. Mensagem nova
+    numa conversa de uma pessoa toda arquivada (todos os overrides `true`)
+    desarquiva a pessoa toda (SSE e sync); uma conversa arquivada
+    individualmente só sai do Arquivo com mensagem própria
+    (`autoUnarchiveIdsOnNewMessage`). **Avatar da pessoa:** automático = avatar
+    da primeira conversa ligada (ordem de ligação, estável); editável para o
+    avatar de outra ligada, imagem local comprimida (`compressImage`, JPEG/WebP
+    ≤ 160 KB) guardada como data URL, ou de volta a automático; os badges de
+    plataforma mantêm-se sempre. **Painel de detalhes:** ver linha
+    `ContactInfoDrawer` em §2.4; abas Info/Ficheiros; os anexos do separador
+    Ficheiros vêm só das mensagens guardadas (`messages`) das conversas
+    abrangidas e nunca entram na pesquisa da sidebar nem na pesquisa da conversa.
 
 ---
 
@@ -267,6 +301,14 @@ src/components/ui/
 src/components/app/conversation/
   ConversationComposer.tsx ✅ composer real (envio, reply/edit, anexos, emojis, agendamento)
   SchedulePopover.tsx      ✅ popover de agendamento (só inputs/botões: texto → sugestão clicável; presets quando vazio; abas Sugestões/Calendário)
+  ContactDrawer.tsx        ✅ painel de detalhes (pessoa ou conversa): ações, conversas ligadas, nota, contacto, ficheiros
+  ContactFilesTab.tsx      ✅ separador Ficheiros (anexos das conversas abrangidas, mais recentes primeiro)
+  ContactLinkPicker.tsx    ✅ seletor pesquisável de DMs para «Associar conversa»
+  PersonChatSwitcher.tsx   ✅ pill/dropdown no header para trocar entre conversas da mesma pessoa
+src/components/app/ChatAvatars.tsx ✅ PlatformBadge, ConversationAvatar e PersonAvatar (avatar + badges de plataforma)
+src/lib/
+  people.ts                ✅ modelo puro de pessoas (ligação/desligar/fundir, avatar, auto-arquivo, anexos) — testes em people.test.mjs
+  sidebarRows.ts           ✅ linhas da sidebar (pessoa/conversa), contagens de navegação e do filtro — testes em sidebarRows.test.mjs
 src/components/showcase/
   ThemeCustomizer.tsx   Theme Studio (aparência, acento, custom colour, glass)
   Foundations.tsx       Tokens, tipografia, raios, Glass Lab

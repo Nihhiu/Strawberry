@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { toast } from "sonner";
 import { useProfileStore } from "./profile";
+import { notificationDeduper } from "./notificationDedupe";
 
 /** Sons personalizados Strawberry disponíveis (ficheiros .opus em public/). */
 export const CUSTOM_SOUNDS = [1, 2, 3, 4] as const;
@@ -327,15 +328,25 @@ export function initOsNotificationClicks(onOpen: (conversationId: string) => voi
 // --- Regra principal (chamada pela store em mensagens novas) ----------------
 export interface NotifyOptions {
   conversationId: string;
+  /** Id da mensagem: impede notificar duas vezes o mesmo evento reemitido. */
+  messageId?: string;
+  /** Timestamp epoch-ms da mensagem: assinatura estável entre reemissões. */
+  messageTs?: number;
   title: string;
   preview: string;
   muted: boolean;
   isActive: boolean;
   onOpen?: () => void;
 }
-function showToast(title: string, body: string, onOpen?: () => void): void {
+function showToast(
+  title: string,
+  body: string,
+  onOpen?: () => void,
+  toastId?: string,
+): void {
   const lang = useProfileStore.getState().language;
   toast(title, {
+    ...(toastId ? { id: toastId } : {}),
     description: body,
     // preventDefault: sem isto o Sonner fecha o popup ao clicar na ação.
     action: onOpen
@@ -353,6 +364,13 @@ function showToast(title: string, body: string, onOpen?: () => void): void {
 export function notifyNewMessage(opts: NotifyOptions): void {
   const { enabled, osEnabled, showPreview } = useNotificationsStore.getState();
   if (!enabled || opts.muted) return;
+  // A bridge pode reemitir o mesmo `message.created` (reconexão, replay do
+  // signal-cli, sync que repõe a mensagem, id que muda ao resolver o
+  // contacto): o mesmo evento nunca pode encher o centro de notificações.
+  if (!notificationDeduper.shouldNotify(opts)) return;
+  const toastId = opts.messageId
+    ? `strawberry-msg:${opts.conversationId}:${opts.messageId}`
+    : undefined;
   lastNotifiedConversationId = opts.conversationId;
   const lang = useProfileStore.getState().language;
   const body = !showPreview
@@ -365,17 +383,17 @@ export function notifyNewMessage(opts: NotifyOptions): void {
   const focused = isWindowFocused();
   if (opts.isActive && focused) return; // conversa aberta e janela focada: silêncio
   if (focused) {
-    showToast(opts.title, body, opts.onOpen);
+    showToast(opts.title, body, opts.onOpen, toastId);
     playConfiguredSound();
     return;
   }
   if (osEnabled) {
     void sendOsNotification(opts.title, body).then((ok) => {
-      if (!ok) showToast(opts.title, body, opts.onOpen);
+      if (!ok) showToast(opts.title, body, opts.onOpen, toastId);
       playConfiguredSound();
     });
   } else {
-    showToast(opts.title, body, opts.onOpen);
+    showToast(opts.title, body, opts.onOpen, toastId);
     playConfiguredSound();
   }
 }

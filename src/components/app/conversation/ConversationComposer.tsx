@@ -12,16 +12,14 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { Popover } from "radix-ui";
 import {
-  Camera,
-  ChartNoAxesColumn,
   Clock,
   Combine,
   FileText,
   Image as ImageIcon,
   LoaderCircle,
   Lock,
-  MapPin,
   Mic,
+  Music,
   Pause,
   Paperclip,
   Pencil,
@@ -32,7 +30,7 @@ import {
   Square,
   Timer,
   Trash2,
-  UserRound,
+  Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -215,6 +213,9 @@ export function ConversationComposer({
   const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLInputElement>(null);
+  const documentRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLInputElement>(null);
   const [sendPulsing, setSendPulsing] = useState(false);
   const sendPulseTimerRef = useRef<number | undefined>(undefined);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -1341,15 +1342,15 @@ export function ConversationComposer({
     if (useAppStore.getState().pendingSends[conversation.id]) return;
     if (!mediaGate()) return;
     const files = [...input];
-    // Imagens e áudio são suportados como anexos (Bridge v1.2: kind
-    // image/audio); outros tipos continuam fora.
-    const accepted = files.filter((f) => f.type.startsWith("image/") || f.type.startsWith("audio/"));
-    if (accepted.length < files.length) {
-      toast(t("chat.attachments"), { description: t("chat.imagesOnlyDesc") });
-    }
-    if (!accepted.length) return;
+    if (!files.length) return;
+    // Picker (filtrado por `accept` no input), arrastar-e-largar e colar
+    // convergem sem filtro de tipo: `pendingFromFile` classifica cada
+    // ficheiro (image/audio/video/file) e aplica os tetos de tamanho — um
+    // ficheiro acima do teto vira chip com erro, nunca é enviado em
+    // silêncio. Um tipo que o provider rejeitar falha no envio (Retry),
+    // como qualquer outro anexo.
     const added = await Promise.all(
-      accepted.map((f) => pendingFromFile(f, t, { imageLimitBytes, imageMode })),
+      files.map((f) => pendingFromFile(f, t, { imageLimitBytes, imageMode })),
     );
     if (!mountedRef.current) {
       for (const item of added) revokePendingUrls(item);
@@ -1380,30 +1381,28 @@ export function ConversationComposer({
   // à escala da conversa e commit de edição disparado pelo Retry da bolha.
   useImperativeHandle(ref, () => ({ focus: focusComposer, addFiles, commitEdit }));
 
-  // Grelha 2×3 do tray de anexos (ordem row-major), em itens do `Dropdown` da
-  // plataforma: a primeira opção abre o seletor de ficheiros; as restantes
-  // ocupam o slot como "em breve" (disabled). Nota de voz fica de fora: o
-  // composer já tem o botão dedicado de microfone ao lado do clipe; GIF/Stickers
-  // vivem no popover de emojis (tabs).
+  // Grelha 2×2 do tray de anexos (ordem row-major), em itens do `Dropdown` da
+  // plataforma: cada opção abre o seu próprio input escondido (accept/capture
+  // diferentes) e tudo converge em `addFiles` → chips pendentes → Send.
+  // Nota de voz fica de fora: o composer já tem o botão dedicado de
+  // microfone ao lado do clipe; GIF/Stickers vivem no popover de emojis (tabs).
   const trayOptions = [
     {
       id: "files",
       icon: ImageIcon,
       title: t("chat.photosFiles"),
       meta: t("chat.photosMeta"),
-      available: true,
+      inputRef: fileRef,
     },
-    ...([
-      { id: "camera", icon: Camera, title: t("chat.camera") },
-      { id: "document", icon: FileText, title: t("chat.document") },
-      { id: "location", icon: MapPin, title: t("chat.location") },
-      { id: "poll", icon: ChartNoAxesColumn, title: t("chat.poll") },
-      { id: "contact", icon: UserRound, title: t("chat.contactCard") },
-    ] as const).map((option) => ({
-      ...option,
-      meta: t("chat.comingSoon"),
-      available: false,
-    })),
+    { id: "video", icon: Video, title: t("chat.video"), meta: t("chat.videoMeta"), inputRef: videoRef },
+    {
+      id: "document",
+      icon: FileText,
+      title: t("chat.document"),
+      meta: t("chat.documentMeta"),
+      inputRef: documentRef,
+    },
+    { id: "audio", icon: Music, title: t("chat.audio"), meta: t("chat.audioMeta"), inputRef: audioRef },
   ];
 
   const pendingPaused = pending ? isPendingPaused(pending) : false;
@@ -1780,7 +1779,15 @@ export function ConversationComposer({
                             className="flex size-14 shrink-0 items-center justify-center rounded-[10px] bg-panel"
                             aria-hidden
                           >
-                            <ImageIcon className="size-4 text-ink-muted" />
+                            {a.kind === "file" ? (
+                              <FileText className="size-4 text-ink-muted" />
+                            ) : a.kind === "video" ? (
+                              <Video className="size-4 text-ink-muted" />
+                            ) : a.kind === "audio" ? (
+                              <Music className="size-4 text-ink-muted" />
+                            ) : (
+                              <ImageIcon className="size-4 text-ink-muted" />
+                            )}
                           </span>
                         )}
                         <span className="min-w-0 flex-1 py-0.5">
@@ -1861,7 +1868,15 @@ export function ConversationComposer({
                           className="flex size-14 shrink-0 items-center justify-center rounded-[10px] bg-panel"
                           aria-hidden
                         >
-                          <ImageIcon className="size-4 text-ink-muted" />
+                          {a.kind === "file" ? (
+                            <FileText className="size-4 text-ink-muted" />
+                          ) : a.kind === "video" ? (
+                            <Video className="size-4 text-ink-muted" />
+                          ) : a.kind === "audio" ? (
+                            <Music className="size-4 text-ink-muted" />
+                          ) : (
+                            <ImageIcon className="size-4 text-ink-muted" />
+                          )}
                         </span>
                       )}
                       <span className="min-w-0 flex-1 py-0.5">
@@ -1956,9 +1971,7 @@ export function ConversationComposer({
                 onKeyDown={handleKeyDown}
                 readOnly={formatReadOnly}
                 onPaste={(e) => {
-                  const pasted = [...(e.clipboardData.files ?? [])].filter((f) =>
-                    f.type.startsWith("image/"),
-                  );
+                  const pasted = [...(e.clipboardData.files ?? [])];
                   if (pasted.length) {
                     e.preventDefault();
                     void addFiles(pasted);
@@ -2027,7 +2040,47 @@ export function ConversationComposer({
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/*,audio/*"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  onFilesSelected(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              {/* Vídeo: picker de vídeo que entra como kind "video"
+                  (player otimista na bolha; WhatsApp envia como vídeo pelo
+                  mime, Signal como data-URI). Teto de não-imagens (10 MiB)
+                  em `pendingFromFile` — acima disso, chip com erro. */}
+              <input
+                ref={videoRef}
+                type="file"
+                accept="video/*,.mp4,.mov,.webm,.m4v,.mkv"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  onFilesSelected(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              {/* Documentos: pdf/office/texto/zip guiam o seletor; o envio
+                  segue como kind "file" (documento no WhatsApp, anexo
+                  data-URI no Signal). */}
+              <input
+                ref={documentRef}
+                type="file"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.rtf,.zip,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.oasis.opendocument.text,application/vnd.oasis.opendocument.spreadsheet,application/vnd.oasis.opendocument.presentation,text/plain,text/csv,application/rtf,text/rtf,application/zip"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  onFilesSelected(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={audioRef}
+                type="file"
+                accept="audio/*"
                 multiple
                 className="hidden"
                 onChange={(e) => {
@@ -2080,20 +2133,15 @@ export function ConversationComposer({
                       className="attach-tray w-[340px] max-w-[calc(100vw-24px)] rounded-[20px]"
                     >
                       <div className="grid grid-cols-2 gap-1.5">
-                        {trayOptions.map(({ id, icon: Icon, title, meta, available }, index) => (
+                        {trayOptions.map(({ id, icon: Icon, title, meta, inputRef }, index) => (
                           <div key={id} className="attach-option" style={{ "--i": index } as CSSProperties}>
                             <DropdownItem
                               icon={Icon}
                               description={meta}
-                              disabled={!available}
-                              onSelect={
-                                available
-                                  ? () => {
-                                      setTrayOpen(false);
-                                      fileRef.current?.click();
-                                    }
-                                  : undefined
-                              }
+                              onSelect={() => {
+                                setTrayOpen(false);
+                                inputRef.current?.click();
+                              }}
                               className="gap-2 px-2"
                             >
                               {title}

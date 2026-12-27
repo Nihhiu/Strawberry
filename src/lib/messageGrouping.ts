@@ -14,6 +14,8 @@ export function messageTimestamp(message: Message | undefined): number | undefin
 export function messagesGrouped(prev: Message | undefined, message: Message): boolean {
   if (!prev || prev.deleted || message.deleted) return false;
   if (prev.side !== message.side || prev.authorName !== message.authorName) return false;
+  // Grupos: dois membros com o mesmo nome de exibição não são a mesma pessoa.
+  if (prev.authorId && message.authorId && prev.authorId !== message.authorId) return false;
   const prevAt = messageTimestamp(prev);
   const at = messageTimestamp(message);
   // Sem relógio local fiável (mensagens antigas da bridge), mantém o
@@ -45,6 +47,22 @@ export function formatMessageTimestamp(at: number | undefined, language: string)
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
+}
+
+/** Data numérica + hora ("19/12/2026 23:22"), para o cabeçalho estilo Discord. */
+export function formatMessageDateTime(at: number | undefined, language: string): string | null {
+  if (at === undefined) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(localeFor(language), {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+    .format(date)
+    .replace(", ", " ");
 }
 
 /** Só horas:minutos, para separadores de tempo e listas de eventos. */

@@ -408,9 +408,16 @@
     outline-offset: 2px;
   }
 
+  /* Sem `color` forçado: o texto selecionado mantém a cor herdada do sítio
+     onde está — forçar --text-primary escurecia a seleção dentro das bolhas
+     enviadas e da sidebar (superfícies escuras com texto claro). */
   ::selection {
     background: color-mix(in srgb, var(--accent-berry) 22%, transparent);
-    color: var(--text-primary);
+  }
+
+  .message-bubble-out-frame ::selection,
+  .message-bubble-out ::selection {
+    color: #fbf7f4;
   }
 
   /* Writing caret follows the active platform primary color. */
@@ -3583,7 +3590,19 @@ html.thick-caret-active :where(input, textarea):focus {
 }
 
 /* Aurora surfaces: drop the backdrop layer and the blurred veil shapes; the
-   9-stop gradient, rims and sheen still carry the button/header identity. */
+   horizontal 5-stop gradient (theme tokens closest to the requested hues,
+   left to right), rims and sheen still carry the button/header identity. */
+:root[data-perf-backdrop="off"] .aurora-pattern,
+:root[data-perf-backdrop="off"] .aurora:not(.aurora-layered) {
+  background-image: linear-gradient(
+    to right,
+    var(--aurora-3) 0%,
+    var(--aurora-7) 25%,
+    var(--aurora-5) 50%,
+    var(--aurora-8) 75%,
+    var(--aurora-4) 100%
+  );
+}
 :root[data-perf-backdrop="off"] .aurora-glass {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

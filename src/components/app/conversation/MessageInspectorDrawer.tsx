@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { History, Info, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import type { GroupMember } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
 import {
   formatMessageClock,
@@ -18,6 +19,8 @@ interface MessageInspectorDrawerProps {
   mode: MessageInspectorMode | null;
   selfLabel: string;
   conversationTitle: string;
+  /** Grupos: membros para resolver `readBy` (ids → nomes). Ausente em DMs. */
+  groupMembers?: GroupMember[];
   reduceMotion: boolean;
   onClose: () => void;
   onSwitchMode: (mode: MessageInspectorMode) => void;
@@ -45,6 +48,7 @@ export function MessageInspectorDrawer({
   mode,
   selfLabel,
   conversationTitle,
+  groupMembers,
   reduceMotion,
   onClose,
   onSwitchMode,
@@ -68,11 +72,26 @@ export function MessageInspectorDrawer({
   const untrackedReactions = reactions.filter(
     (emoji) => !reactionEvents.some((e) => e.emoji === emoji && !e.removed),
   );
-  const readBy = shown?.readBy?.length
-    ? shown.readBy
-    : shown?.side === "out" && shown.status === "read"
+  // Grupos: `readBy` são ids de membros (ou nomes); em DMs são nomes locais.
+  // Num grupo nunca se inventa o leitor a partir do título da conversa.
+  const isGroupInspector = groupMembers !== undefined;
+  const readBy = (() => {
+    const raw = shown?.readBy ?? [];
+    if (raw.length) {
+      const resolved = raw.map((key) => {
+        if (!groupMembers) return key;
+        const needle = key.trim().toLowerCase();
+        const member = groupMembers.find(
+          (m) => m.id === key || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
+        );
+        return member ? member.name : key;
+      });
+      return Array.from(new Set(resolved.filter(Boolean)));
+    }
+    return !isGroupInspector && shown?.side === "out" && shown.status === "read"
       ? [conversationTitle]
       : [];
+  })();
 
   return (
     <AnimatePresence>

@@ -22,7 +22,16 @@ function useDocumentVisible() {
  * salto nem animação dupla). Depois de ~6 s acalma a amplitude; pausa com o
  * documento oculto; reduced motion fica estático.
  */
-export function TypingBubble({ show, title }: { show: boolean; title: string }) {
+export function TypingBubble({
+  show,
+  title,
+  layout = "bubbles",
+}: {
+  show: boolean;
+  title: string;
+  /** "discord": linha de texto plana em vez da pill de bolha. */
+  layout?: "bubbles" | "discord";
+}) {
   const { t } = useI18n();
   const [shown, setShown] = useState(false);
   const [calm, setCalm] = useState(false);
@@ -48,6 +57,17 @@ export function TypingBubble({ show, title }: { show: boolean; title: string }) 
   }, [show, shown]);
 
   if (!show || !shown) return null;
+
+  if (layout === "discord") {
+    return (
+      <div className="flex items-start pt-5" role="status" aria-label={t("chat.typingAria", { title })}>
+        <span aria-hidden className="w-14 shrink-0" />
+        <span className="text-[13px] text-ink-muted">
+          {t("chat.typingAria", { title })}…
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="flex items-start pt-3.5">

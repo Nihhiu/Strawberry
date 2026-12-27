@@ -67,6 +67,16 @@ export const SEED_CONVERSATIONS: Conversation[] = [
     initials: "DT",
     tone: "plum",
     kind: "group",
+    // Membros do grupo: ids iguais ao `externalId` das DMs correspondentes
+    // (é o que permite clicar num membro e saltar para a conversa direta).
+    members: [
+      { id: "marina", name: "Marina Silva", initials: "MS", tone: "peach", role: "owner", isSelf: true },
+      { id: "sofia", name: "Sofia Ribeiro", initials: "SR", tone: "mint", role: "admin" },
+      { id: "tiago", name: "Tiago Almeida", initials: "TA", tone: "sky" },
+      { id: "marta", name: "Marta Lopes", initials: "ML", tone: "berry" },
+      { id: "ines", name: "Inês Costa", initials: "IC", tone: "sky" },
+    ],
+    description: "Design system, handoff e tokens — o canal onde o Kitchen Sink se decide.",
     unread: 4,
     priority: true,
     groupLabel: "Today",
@@ -265,9 +275,9 @@ export const SEED_MESSAGES: Record<string, Message[]> = {
     msg("simulator:ana", "a4", "in", "Amazing — could you send the final files today?", "10:46", "received"),
   ],
   "simulator:design-team": [
-    msg("simulator:design-team", "d1", "in", "Morning all — Kitchen Sink sidebar is the one we ship. Email keeps its 3rd column.", "09:58", "received", { authorName: "Sofia Ribeiro" }),
-    msg("simulator:design-team", "d2", "out", "Agreed. I'll extract Sidebar, NavItem and ConversationRow as real components this week.", "10:04 · Delivered", "delivered"),
-    msg("simulator:design-team", "d3", "in", "tokens v1.0 are live in the Theme Studio", "10:12", "received", { authorName: "Sofia Ribeiro" }),
+    msg("simulator:design-team", "d1", "in", "Morning all — Kitchen Sink sidebar is the one we ship. Email keeps its 3rd column.", "09:58", "received", { authorName: "Sofia Ribeiro", authorId: "sofia" }),
+    msg("simulator:design-team", "d2", "out", "Agreed. I'll extract Sidebar, NavItem and ConversationRow as real components this week.", "10:04", "read", { readBy: ["sofia", "tiago", "marta"] }),
+    msg("simulator:design-team", "d3", "in", "tokens v1.0 are live in the Theme Studio", "10:12", "received", { authorName: "Sofia Ribeiro", authorId: "sofia" }),
   ],
   "simulator:sofia": [
     msg("simulator:sofia", "s1", "in", "Re: handoff — thank you, this is exactly the calm direction we wanted. One note: keep the sidebar dark in both themes.", "09:31", "received", { authorName: "Sofia Ribeiro" }),
@@ -330,11 +340,21 @@ export class SimulatorAdapter implements ProviderAdapter {
       attachments: input.attachments,
     };
     const externalId = conversationId.split(":")[1] ?? "default";
+    const sent = new Date(message.ts ?? Date.now());
+    const sentClock = `${String(sent.getHours()).padStart(2, "0")}:${String(sent.getMinutes()).padStart(2, "0")}`;
+    const conversation = SEED_CONVERSATIONS.find((c) => c.id === conversationId);
+    const isGroupConversation = conversation?.kind === "group";
+    // Em grupos responde sempre um membro humano (Sofia), com o id de membro;
+    // numa DM responde o contacto da conversa.
+    const groupResponder = isGroupConversation
+      ? (conversation?.members?.find((m) => m.id === "sofia") ??
+        conversation?.members?.find((m) => !m.isSelf))
+      : undefined;
     window.setTimeout(() => {
       this.emit({
         type: "message.updated",
         conversationId,
-        message: { ...message, status: "delivered", atLabel: "Delivered" },
+        message: { ...message, status: "delivered", atLabel: sentClock },
       });
       this.emit({ type: "typing", conversationId, typing: true });
       // Typing window long enough to actually see the indicator: the bubble
@@ -345,7 +365,6 @@ export class SimulatorAdapter implements ProviderAdapter {
         const pool = AUTO_REPLIES[externalId] ?? AUTO_REPLIES.default;
         const idx = this.replyIndex.get(externalId) ?? 0;
         this.replyIndex.set(externalId, idx + 1);
-        const title = SEED_CONVERSATIONS.find((c) => c.id === conversationId)?.title ?? "Mensagem";
         this.emit({
           type: "message.created",
           conversationId,
@@ -353,13 +372,31 @@ export class SimulatorAdapter implements ProviderAdapter {
             id: `sim-in-${Date.now()}`,
             conversationId,
             side: "in",
-            authorName: title,
+            authorName:
+              groupResponder?.name ?? conversation?.title ?? "Mensagem",
+            ...(groupResponder ? { authorId: groupResponder.id } : {}),
             text: pool[idx % pool.length],
             atLabel: "now",
             ts: Date.now(),
             status: "received",
           },
         });
+        if (groupResponder) {
+          // Quem respondeu num grupo já tinha lido a mensagem: recibo de
+          // leitura por membro, com atraso curto para se ver a animação.
+          window.setTimeout(() => {
+            this.emit({
+              type: "message.updated",
+              conversationId,
+              message: {
+                ...message,
+                status: "read",
+                atLabel: sentClock,
+                readBy: [groupResponder.id],
+              },
+            });
+          }, 1200);
+        }
       }, 2800);
     }, 900);
     return message;
