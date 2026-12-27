@@ -1,6 +1,6 @@
 [package]
 name = "strawberry"
-version = "0.1.0"
+version = "1.0.0"
 description = "Strawberry — the calm inbox for every conversation."
 authors = ["Strawberry Labs"]
 edition = "2024"
