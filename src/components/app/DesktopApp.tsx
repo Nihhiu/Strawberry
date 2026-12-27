@@ -14,7 +14,6 @@ import { useBridgePerformance } from "../../lib/bridgePerformance";
  * App real (Kitchen Sink): sidebar escura 288px fixa + conversa.
  * A sidebar não pode ser fechada/recolhida no desktop; em mobile continua a
  * ser um drawer de navegação.
- * O showcase de design continua acessível em `#/design`.
  */
 export function DesktopApp() {
   const setExtensionsOpen = useAppStore((s) => s.setExtensionsOpen);

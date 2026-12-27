@@ -33,8 +33,7 @@ export function supportsBackdropRefraction() {
  *  (`.glass-liquid` / `[data-glass="liquid"]`). Mount once at the app root.
  *  The filter chain mirrors @nkzw/liquid-glass's `GlassFilter` in Standard
  *  mode so transparent surfaces refract exactly like the Standard buttons.
- *  Kept free of `@nkzw/liquid-glass` imports so the main app bundle never
- *  pulls the showcase library. */
+ *  Kept free of `@nkzw/liquid-glass` imports. */
 export function LiquidOpticsDefs() {
   const { aberrationIntensity, displacementScale } = LIQUID_GLASS_STANDARD;
   const disableLiquidRefraction = usePerformanceSettings((s) => s.disableLiquidRefraction);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { DesktopApp } from "./components/app/DesktopApp";
 import { Onboarding } from "./components/onboarding/Onboarding";
 import { Toaster, toast } from "sonner";
@@ -14,12 +14,6 @@ import { useResolvedTheme } from "./lib/theme-provider";
 import { useThickCaret } from "./lib/useThickCaret";
 import { useTypingGlow } from "./lib/useTypingGlow";
 
-const DesignShowcase = lazy(() =>
-  import("./components/showcase/DesignShowcase").then((module) => ({
-    default: module.DesignShowcase,
-  })),
-);
-
 const AUTO_TIER_PRESET_KEYS: Partial<Record<string, TranslationKey>> = {
   modest: "settings.performance.presetLight",
   weak: "settings.performance.presetBalanced",
@@ -27,9 +21,6 @@ const AUTO_TIER_PRESET_KEYS: Partial<Record<string, TranslationKey>> = {
 };
 
 export default function App() {
-  const [designRoute, setDesignRoute] = useState(() =>
-    typeof window !== "undefined" ? window.location.hash.startsWith("#/design") : false,
-  );
   const onboardingCompleted = useProfileStore((s) => s.onboardingCompleted);
   const language = useProfileStore((s) => s.language);
   const autoTuneNoticePending = usePerformanceSettings((s) => s.autoTuneNoticePending);
@@ -41,12 +32,6 @@ export default function App() {
 
   useTypingGlow();
   useThickCaret();
-
-  useEffect(() => {
-    const onHash = () => setDesignRoute(window.location.hash.startsWith("#/design"));
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
 
   useEffect(() => {
     document.documentElement.lang = htmlLang(language);
@@ -78,20 +63,12 @@ export default function App() {
     });
   }, [onboardingCompleted, autoTuneNoticePending, autoTuneTier, dismissAutoTuneNotice, t]);
 
-  // Primeiro arranque → onboarding; depois → app real. O showcase vive em #/design.
+  // Primeiro arranque → onboarding; depois → app real.
   return (
     <TooltipProvider delayDuration={220} skipDelayDuration={140}>
       <LiquidOpticsDefs />
       <ReceiptDefs />
-      {designRoute ? (
-        <Suspense fallback={<div aria-hidden="true" className="min-h-dvh bg-canvas" />}>
-          <DesignShowcase />
-        </Suspense>
-      ) : onboardingCompleted ? (
-        <DesktopApp />
-      ) : (
-        <Onboarding />
-      )}
+      {onboardingCompleted ? <DesktopApp /> : <Onboarding />}
       <Toaster
         theme={resolved}
         position="bottom-right"
