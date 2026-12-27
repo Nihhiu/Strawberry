@@ -1498,12 +1498,15 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
-        // Tem de ser o primeiro plugin: um segundo arranque reabre a janela
-        // da instância que já está na bandeja em vez de duplicar a app.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            background::show_main_window(app);
-        }))
+    let builder = tauri::Builder::default();
+    // Tem de ser o primeiro plugin: um segundo arranque reabre a janela
+    // da instância que já está na bandeja em vez de duplicar a app. Só existe
+    // no desktop (o plugin não expõe `init` em Android/iOS).
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        background::show_main_window(app);
+    }));
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
     // Actualização automática: só desktop (no mobile estes plugins não
