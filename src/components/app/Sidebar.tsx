@@ -215,7 +215,13 @@ function PersonRow({
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
       >
-        <PersonAvatar avatar={row.avatar} platforms={row.platforms} size="row" ringClassName="border-sidebar" />
+        <PersonAvatar
+          avatar={row.avatar}
+          platforms={row.platforms}
+          size="row"
+          maxBadges={1}
+          ringClassName="border-sidebar"
+        />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
             <span

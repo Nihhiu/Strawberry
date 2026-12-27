@@ -1,6 +1,11 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.strawberry" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- Strawberry dark canvas (#171214, dark surface-canvas token in src/index.css). -->
+        <item name="android:windowBackground">@color/strawberry_canvas_dark</item>
+        <item name="android:statusBarColor">@color/strawberry_canvas_dark</item>
+        <item name="android:navigationBarColor">@color/strawberry_canvas_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>

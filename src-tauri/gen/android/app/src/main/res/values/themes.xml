@@ -1,6 +1,12 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.strawberry" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- Strawberry light canvas (#FBF7F4, surface-canvas token in src/index.css):
+             avoids a white splash/window flash before first frame. -->
+        <item name="android:windowBackground">@color/strawberry_canvas</item>
+        <item name="android:statusBarColor">@color/strawberry_canvas</item>
+        <item name="android:navigationBarColor">@color/strawberry_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

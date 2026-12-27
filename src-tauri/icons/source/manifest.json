@@ -1,0 +1,8 @@
+{
+  "default": "strawberry.svg",
+  "bg_color": "#FF2D55",
+  "android_bg": "strawberry-bg.svg",
+  "android_fg": "strawberry-fg.svg",
+  "android_fg_scale": 85,
+  "android_monochrome": "strawberry-mono.svg"
+}

@@ -163,12 +163,13 @@ export function ConversationAvatar({
   );
 }
 
-/** Avatar da pessoa + um badge por plataforma distinta (até 3, em diagonal). */
+/** Avatar da pessoa + um badge por plataforma distinta (até `maxBadges`, por omissão 3, em diagonal). */
 export function PersonAvatar({
   avatar,
   platforms,
   size = "row",
   badgeSize = 14,
+  maxBadges = 3,
   ringClassName = "border-panel",
   className,
 }: {
@@ -176,10 +177,12 @@ export function PersonAvatar({
   platforms: readonly Conversation[];
   size?: AvatarSize;
   badgeSize?: number;
+  /** Limite de badges visíveis; na sidebar mostra só o primeiro no canto inferior direito. */
+  maxBadges?: number;
   ringClassName?: string;
   className?: string;
 }) {
-  const badges = platforms.slice(0, 3);
+  const badges = platforms.slice(0, maxBadges);
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
       <Avatar initials={avatar.initials} size={size} tone={avatar.tone} src={avatar.src} />
