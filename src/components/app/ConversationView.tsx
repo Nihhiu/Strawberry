@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Paperclip } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
 import { fadeTransition, reducedTransition } from "../../lib/messageMotion";
+import type { LightboxImage } from "./chat/BubbleImage";
 import { ConversationPane } from "./conversation/ConversationPane";
+import { ContactDrawer } from "./conversation/ContactDrawer";
+import { ImageLightbox } from "./conversation/ImageLightbox";
 import type { ConversationComposerHandle } from "./conversation/ConversationComposer";
 import { EmptyState } from "./EmptyState";
 
@@ -13,10 +16,10 @@ import { EmptyState } from "./EmptyState";
  * Ponto de entrada da área principal: sem conversa selecionada mostra o
  * EmptyState (sem montar estado/efeitos de conversa); com conversa ativa
  * delega para o ConversationPane. A troca entre os dois (e entre conversas)
- * é animada com fade + blur curtos em `mode="wait"`, sem qualquer deslocamento:
- * só um lado monta de cada vez, e a pane é remontada por conversa via key do
- * wrapper. O blur vive só na saída: a entrada é fade limpo para não deixar um
- * filtro ativo (e camada composta) sobre todo o viewport em repouso.
+ * é animada com fades curtos em `mode="wait"`, sem qualquer deslocamento nem
+ * blur sobre a pane inteira: só um lado monta de cada vez, e a pane é
+ * remontada por conversa via key do wrapper. Saída em 90 ms e entrada em
+ * 120 ms para a troca ser quase imediata (~210 ms no total).
  *
  * O arrastar-e-largar vive aqui, em listeners de janela: qualquer ficheiro
  * largado em qualquer ponto da janela (conversa, sidebar, EmptyState) entra
@@ -35,17 +38,33 @@ export function ConversationView({
 }) {
   const { t } = useI18n();
   const conversation = useAppStore((s) => s.conversations.find((c) => c.id === s.selectedId));
+  // A conversa exibida é adiada (render não urgente): ao selecionar/desselecionar
+  // na sidebar, a atualização urgente — realce da linha — pinta primeiro e a
+  // animação da sidebar corre no compositor; só depois é que o React monta a
+  // pane nova (pesada) em segundo plano, sem bloquear a app. Cliques rápidos
+  // em várias pessoas interrompem a montagem intermédia.
+  const displayedConversation = useDeferredValue(conversation);
   const extensionsOpen = useAppStore((s) => s.extensionsOpen);
   const reduceMotion = useReducedMotion() ?? false;
   const composerRef = useRef<ConversationComposerHandle>(null);
   // Painel de detalhes elevado aqui: trocar de conversa pelo painel (ou pelo
   // seletor de pessoa no header) mantém-no aberto; fechar a conversa fecha-o.
+  // Vive FORA da pane animada (wrapper com key por conversa): ao trocar de
+  // chat só a conversa por trás faz fade — os detalhes ficam parados.
   const [contactOpen, setContactOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const dragCounterRef = useRef(0);
 
+  const handleOpenImage = useCallback((image: LightboxImage) => {
+    setLightbox(image);
+  }, []);
+
   useEffect(() => {
-    if (!conversation) setContactOpen(false);
+    if (!conversation) {
+      setContactOpen(false);
+      setLightbox(null);
+    }
   }, [conversation]);
 
   useEffect(() => {
@@ -92,33 +111,33 @@ export function ConversationView({
   }, [t]);
 
   return (
-    <>
+    <div className="relative flex min-w-0 flex-1">
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
-          key={conversation?.id ?? "empty"}
+          key={displayedConversation?.id ?? "empty"}
           className="relative flex min-w-0 flex-1"
           initial={{ opacity: 0 }}
           animate={
             reduceMotion
               ? { opacity: 1, transition: reducedTransition() }
-              : { opacity: 1, transition: fadeTransition(0.22) }
+              : { opacity: 1, transition: fadeTransition(0.12) }
           }
           exit={
             reduceMotion
               ? { opacity: 0, transition: reducedTransition() }
               : {
                   opacity: 0,
-                  filter: "blur(6px)",
-                  transition: { duration: 0.18, ease: "easeIn" },
+                  transition: { duration: 0.09, ease: "easeIn" },
                 }
           }
         >
-          {conversation ? (
+          {displayedConversation ? (
             <ConversationPane
-              conversation={conversation}
+              conversation={displayedConversation}
               composerRef={composerRef}
               contactOpen={contactOpen}
               onContactOpenChange={setContactOpen}
+              onOpenImage={handleOpenImage}
               onOpenMobile={onOpenMobile}
               onOpenSettings={onOpenSettings}
             />
@@ -127,6 +146,20 @@ export function ConversationView({
           )}
         </motion.div>
       </AnimatePresence>
+
+      {/* Detalhes + lightbox fora da pane animada: trocar de conversa só
+          faz fade à conversa por trás; estes overlays não remontam nem
+          fazem fade com a troca. O wrapper relativo mantém o véu/painel
+          limitados a esta área (nunca sobre a sidebar). */}
+      {displayedConversation && (
+        <ContactDrawer
+          conversation={displayedConversation}
+          open={contactOpen}
+          onClose={() => setContactOpen(false)}
+          onOpenImage={handleOpenImage}
+        />
+      )}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
 
       {/* Arrastar-e-largar: overlay tracejado sobre toda a janela */}
       <AnimatePresence>
@@ -146,6 +179,6 @@ export function ConversationView({
           </motion.div>
         )}
       </AnimatePresence>
-    </>
+    </div>
   );
 }

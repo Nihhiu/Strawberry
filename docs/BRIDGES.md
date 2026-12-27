@@ -56,7 +56,12 @@ chamar `presenceSubscribe(jid)` por cada conversa conhecida (e renovar a
 cada reconexão); sem subscrição nenhum `composing` chega e o indicador
 nunca aparece. Parar de escrever chega muitas vezes como `available` (não
 `paused`) e tem de sair como `typing: false`, senão a bolha fica presa. Em
-grupos o evento é por conversa — não identifica quem escreve.
+grupos o evento identifica quem escreve com `authorId`/`authorName` (aditivo):
+no WhatsApp cada `presence.update` de participante gera o seu evento (id
+canónico do membro + nome; o STOP de um não apaga os outros); no Signal o
+autor vem do `source*` do envelope, canonicalizado por aliases e com nome dos
+contactos. A app mostra avatares + “Ana está a escrever” e ignora o próprio
+utilizador; bridges antigas sem `authorId` continuam a mostrar a pill genérica.
 
 **Envio de media (M1b) + stdio (M2):** Telegram envia media por multipart
 (`sendPhoto`/`sendAudio`/`sendVoice`/`sendVideo`/`sendDocument`) e o Matrix
@@ -185,11 +190,14 @@ Todas são extensões instaláveis/removíveis pelo catálogo oficial: remover n
 painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
 `.strawberry-bridges/sessions/` (pasta de dados da app) e apaga-se à mão.
 
-- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys): QR de dispositivo ligado,
-  chats/grupos, backfill do que o WhatsApp sincroniza no login, enviar texto,
-  editar/apagar/reagir/typing/read-receipts onde o protocolo permite; envio de
-  mídia 501. Teste no repo da extensão: `npm test` (normalização + boot
-  offline; **login real por QR ainda não foi testado** — precisa do telemóvel).
+- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys, v0.3.0):
+  QR de dispositivo ligado, chats/grupos, backfill do que o WhatsApp
+  sincroniza no login, enviar texto, editar/apagar/reagir/typing/read-receipts
+  onde o protocolo permite; envio de mídia 501. Bridge v1.7: paginação
+  `messages` (`limit`/`before`) sobre a janela em memória e media lazy por
+  `getMediaFile` (sem base64 no RPC). Teste no repo da extensão: `npm test`
+  (normalização + boot offline; **login real por QR ainda não foi testado** —
+  precisa do telemóvel).
 - **Signal** (`strawberry-extension-signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
   experimental. A app arranca a bridge ao ligar. Se faltar signal-cli 0.14.11
   ou Temurin JRE 25, `/auth/status` traz um bloco `setup` e o cartão da app
@@ -199,17 +207,21 @@ painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
   aceitar as ferramentas manuais. Sem conta, `/auth/qr` faz `startLink` uma vez
   (o URI fica em cache) e `finishLink` bloqueia até aprovares no telemóvel.
   Estado `logged_in` só após RPC real. **Imagens enviam/recebem** (capability
-  `media`): envio como data URIs ao signal-cli, receção com bytes servidos em
-  `GET /media/:id` (cache em `session/media/`); vídeo/outros ficheiros ainda
-  só metadados. Teste com RPC falso e setup local:
+  `media`, v0.3.0): envio como data URIs ao signal-cli, receção com bytes
+  servidos em `GET /media/:id` (cache em `session/media/`); Bridge v1.7:
+  paginação `messages` sobre a janela local e media lazy por `getMediaFile`;
+  vídeo/outros ficheiros ainda só metadados. Teste com RPC falso e setup local:
   `npm test` no repo da extensão. Instalação e limites:
   `strawberry-extension-signal/README.md`.
 - **Instagram** (`strawberry-extension-instagram`, 8793, cookie de sessão): API web
-  não-oficial; hoje só `sendText` de verdade, resto 501. Cookies de sessão
+  não-oficial; só `sendText` de verdade, resto 501. v0.2.0 (Bridge v1.7):
+  `messages` aceita `limit`/`before` sobre a janela em memória (100/conversa;
+  sem histórico remoto — `hasMore: false` no fim). Sem media. Cookies de sessão
   guardados só na pasta de sessão da app. Teste: `npm test` no repo da extensão.
 - **Messenger** (`strawberry-extension-messenger`, 8794): **spike honesto** — prova o fluxo
   de extensão (cookie `c_user`+`xs`, sessão local, logout) mas o upstream não
-  está validado: `/capabilities` devolve `[]` e enviar responde 501.
+  está validado: `/capabilities` devolve `[]` e enviar responde 501. v0.2.0
+  (Bridge v1.7): harness comum com paginação, mas sem mensagens nem media.
   Teste: `npm test` no repo da extensão.
 
 Para construir uma extensão própria a partir destes moldes:
@@ -228,10 +240,12 @@ Em vez de gerires terminais e portas à mão, há duas vias automáticas:
   `<app_data>/.strawberry-bridges/<id>.log`) e mantém o processo enquanto a
   extensão estiver ligada — incluindo a fase *waiting_qr* do login.
   **Desligar**, desligar o switch, **Remover**, trocar o endpoint, logout e
-  fechar a app param a bridge (árvore de processos, não só o Node). Ao
-  reabrir a app nada arranca sozinho: cada extensão começa desligada e só
-  volta a correr quando ligares. Sem `localBridgeDir`, a bridge é gerida
-  externamente e a app apenas se liga ao `endpoint`.
+  **Sair** da app (menu da bandeja) param a bridge (árvore de processos, não
+  só o Node). Fechar a janela não termina a app por omissão: com
+  **Continuar a correr em segundo plano** ligado (Definições → Notificações),
+  a janela esconde-se para a bandeja do sistema e as bridges continuam a
+  correr para as notificações chegarem. Sem `localBridgeDir`, a bridge é
+  gerida externamente e a app apenas se liga ao `endpoint`.
 - **Browser/dev**: sem o hub de bridges local empacotado, as extensões sidecar
   só correm no desktop; no browser funcionam bridges remotas (`endpoint`) e
   o gestor de controlo local do `store.ts` (`127.0.0.1:8795`, opcional).

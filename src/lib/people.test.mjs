@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import {
   autoUnarchiveIdsOnNewMessage,
   cleanPeople,
+  attachmentCategory,
   collectAttachments,
+  groupAttachmentsByCategory,
   isPersonArchived,
   linkConversations,
   newPersonId,
@@ -302,6 +304,36 @@ const mapOf = (list) => new Map(list.map((c) => [c.id, c]));
   assert.deepEqual(collectAttachments(messages, ["b"]).map((f) => f.attachment.name), ["mid.webp", "old2.txt"]);
   assert.equal(collectAttachments(messages, ["a", "a"]).length, 3);
   assert.deepEqual(collectAttachments(messages, ["zzz"]), []);
+}
+
+// --- Categoria de apresentação (separador «Ficheiros») -------------------------
+{
+  // Caso real do ecrã: vídeo/voz/imagem/sticker todos com kind da bridge.
+  assert.equal(attachmentCategory({ name: "anexo Signal", meta: "MP4", kind: "video", mimeType: "video/mp4" }), "video");
+  assert.equal(attachmentCategory({ name: "voice-note.webm", meta: "WEBM", kind: "voice", mimeType: "audio/webm" }), "audio");
+  assert.equal(attachmentCategory({ name: "image WhatsApp", meta: "JPEG", kind: "image", mimeType: "image/jpeg" }), "image");
+  assert.equal(attachmentCategory({ name: "video WhatsApp", meta: "MP4", kind: "video", mimeType: "video/mp4" }), "video");
+  assert.equal(attachmentCategory({ name: "sticker WhatsApp", meta: "WEBP", kind: "sticker", mimeType: "image/webp" }), "sticker");
+  // Sticker de vídeo continua sticker (não vídeo).
+  assert.equal(attachmentCategory({ name: "s.webm", meta: "", kind: "sticker", mimeType: "video/webm" }), "sticker");
+  // Sem kind: manda o mimeType (como na bolha).
+  assert.equal(attachmentCategory({ name: "a", meta: "", mimeType: "audio/ogg" }), "audio");
+  assert.equal(attachmentCategory({ name: "a", meta: "", mimeType: "video/quicktime" }), "video");
+  assert.equal(attachmentCategory({ name: "a", meta: "", mimeType: "image/png" }), "image");
+  // Sem kind utilizável nem mime reconhecível: ficheiro genérico.
+  assert.equal(attachmentCategory({ name: "doc.pdf", meta: "PDF" }), "file");
+  assert.equal(attachmentCategory({ name: "doc.pdf", meta: "PDF", kind: "file", mimeType: "application/pdf" }), "file");
+
+  const grouped = groupAttachmentsByCategory([
+    { key: "1", conversationId: "a", messageId: "m1", ts: 3, attachment: { name: "v.mp4", meta: "", kind: "video" } },
+    { key: "2", conversationId: "a", messageId: "m2", ts: 2, attachment: { name: "i.jpg", meta: "", kind: "image" } },
+    { key: "3", conversationId: "a", messageId: "m3", ts: 1, attachment: { name: "v2.mp4", meta: "", mimeType: "video/mp4" } },
+  ]);
+  assert.deepEqual(grouped.video.map((f) => f.attachment.name), ["v.mp4", "v2.mp4"]);
+  assert.deepEqual(grouped.image.map((f) => f.attachment.name), ["i.jpg"]);
+  assert.deepEqual(grouped.audio, []);
+  assert.deepEqual(grouped.sticker, []);
+  assert.deepEqual(grouped.file, []);
 }
 
 // --- Id novo ------------------------------------------------------------------

@@ -421,6 +421,44 @@ export function isImageAttachment(attachment: AttachmentRef): boolean {
   return attachment.kind === "image" || !!attachment.mimeType?.startsWith("image/");
 }
 
+/** Categoria de apresentação de um anexo no separador «Ficheiros». */
+export type AttachmentCategory = "image" | "video" | "audio" | "sticker" | "file";
+
+/**
+ * Categoria pelo `kind` da bridge, com fallback pelo `mimeType` (como na
+ * bolha da mensagem). `sticker` manda primeiro: um sticker webp/vídeo é
+ * sticker, não imagem/vídeo. A URL não conta — uma imagem sem URL continua
+ * imagem (só perde a miniatura, nunca cai em «Ficheiros»).
+ */
+export function attachmentCategory(attachment: AttachmentRef): AttachmentCategory {
+  if (attachment.kind === "sticker") return "sticker";
+  if (isImageAttachment(attachment)) return "image";
+  if (attachment.kind === "video" || attachment.mimeType?.startsWith("video/")) return "video";
+  if (
+    attachment.kind === "audio" ||
+    attachment.kind === "voice" ||
+    attachment.mimeType?.startsWith("audio/")
+  ) {
+    return "audio";
+  }
+  return "file";
+}
+
+/** Anexos agrupados por categoria, preservando a ordem dentro de cada grupo. */
+export function groupAttachmentsByCategory(
+  entries: readonly CollectedAttachment[],
+): Record<AttachmentCategory, CollectedAttachment[]> {
+  const groups: Record<AttachmentCategory, CollectedAttachment[]> = {
+    image: [],
+    video: [],
+    audio: [],
+    sticker: [],
+    file: [],
+  };
+  for (const entry of entries) groups[attachmentCategory(entry.attachment)].push(entry);
+  return groups;
+}
+
 function messageTs(message: Message): number {
   if (typeof message.ts === "number" && Number.isFinite(message.ts)) return message.ts;
   if (typeof message.sentAt === "number" && Number.isFinite(message.sentAt)) return message.sentAt;

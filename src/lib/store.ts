@@ -18,7 +18,9 @@ import type {
   AuthStatus,
   Conversation,
   Message,
+  MessagePage,
   SendInput,
+  TypingParticipant,
 } from "./providers/types";
 import { isWindowFocused, notifyNewMessage } from "./notifications";
 import { messageTimestamp } from "./messageGrouping";
@@ -117,9 +119,18 @@ export interface ConversationSearchOutcome {
   fallback?: boolean;
 }
 
+export interface ConversationHistory {
+  hasMore: boolean;
+  nextCursor?: string;
+}
+
 interface AppState {
   conversations: Conversation[];
   messages: Record<string, Message[]>;
+  /** Estado de paginação por conversa carregada (Bridge v1.7+). */
+  historyByConversation: Record<string, ConversationHistory>;
+  /** Fetch inicial de mensagens em curso por conversa (efémero; UI mostra loader). */
+  conversationLoading: Record<string, boolean>;
   selectedId: string;
   platformFilter: string; // "all" | platformId
   view: InboxView;
@@ -128,6 +139,8 @@ interface AppState {
   /** Hora escolhida no composer para o draft, por conversa; só é commitada pelo Send. */
   draftSendAt: Record<string, number>;
   typingByConversation: Record<string, boolean>;
+  /** Quem está a escrever em cada conversa (atribuição em grupos; aditivo). */
+  typingActorsByConversation: Record<string, TypingParticipant[]>;
   /** Agendados persistidos (vários por conversa, ordenados na UI por sendAt). */
   scheduledMessages: ScheduledMessage[];
   /** Agendados em entrega nesta sessão (efémero; nunca persiste). */
@@ -234,6 +247,10 @@ interface AppState {
   /** Pesquisa na conversa: usa a bridge quando declara `search`, com fallback
    *  honesto para pesquisa local sobre as mensagens carregadas. */
   searchConversation: (conversationId: string, query: string) => Promise<ConversationSearchOutcome>;
+  /** Carrega a página mais recente da conversa (lazy; só ao abrir). */
+  loadConversationMessages: (conversationId: string) => Promise<void>;
+  /** Carrega a página anterior usando o cursor da bridge (Bridge v1.7+). */
+  loadOlderMessages: (conversationId: string) => Promise<boolean>;
   scheduleMessage: (conversationId: string, input: ScheduleMessageInput) => ScheduledMessage | null;
   rescheduleMessage: (id: string, sendAt: number) => void;
   cancelScheduled: (id: string) => void;
@@ -333,13 +350,26 @@ function stripAttachmentBytes(message: Message): Message {
   return { ...message, attachments };
 }
 
-/** Cópia para o localStorage: sem bytes/blob/data URL nem a chave transitória de motion. */
+/** URL de media que só existe nesta sessão (preview local, asset protocol
+ *  Tauri, proxy sbmedia:): nunca é persistida no localStorage. */
+function isRuntimeMediaUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith("data:") ||
+    url.startsWith("blob:") ||
+    url.startsWith("sbmedia:") ||
+    /^https?:\/\/asset\.localhost\//i.test(url)
+  );
+}
+
+/** Cópia para o localStorage: sem bytes/blob/data URL/URLs de runtime nem a
+ *  chave transitória de motion. */
 function stripForPersistence(message: Message): Message {
   let clean = stripAttachmentBytes(message);
   if (clean.attachments?.length) {
     let attachmentsChanged = false;
     const attachments = clean.attachments.map((a) => {
-      if (!a.url?.startsWith("data:")) return a;
+      if (!isRuntimeMediaUrl(a.url)) return a;
       attachmentsChanged = true;
       const { url: _url, ...rest } = a;
       return rest;
@@ -429,7 +459,7 @@ function stripScheduledForPersistence(entry: ScheduledMessage): ScheduledMessage
 }
 
 const APP_STORAGE_KEY = "strawberry-app-v1";
-const APP_PERSIST_VERSION = 5;
+const APP_PERSIST_VERSION = 6;
 
 /** Reassocia bytes/preview guardados no IndexedDB aos metadados do agendado. */
 function mergeScheduledAttachmentPayload(
@@ -813,6 +843,92 @@ function activityTsFromMessages(list: Message[], hiddenIds?: string[]): number {
   return max;
 }
 
+/** Limites de memória/paginação (Bridge v1.7). Só ficam carregadas em memória
+ *  as conversas mais recentes (LRU); o resto carrega ao abrir. */
+const MAX_LOADED_CONVERSATIONS = 24;
+const MESSAGE_PAGE_SIZE = 50;
+const PERSISTED_WINDOW_MESSAGES = 60;
+
+/** Ordem LRU das conversas carregadas (mais recente primeiro). */
+let loadedConversationOrder: string[] = [];
+
+/** Marca `id` como a conversa carregada mais recente e devolve a ordem. */
+function touchLoadedConversation(id: string): string[] {
+  loadedConversationOrder = [id, ...loadedConversationOrder.filter((cid) => cid !== id)];
+  return loadedConversationOrder;
+}
+
+/** Higieniza mensagens vindas da bridge: sem bytes/blob, sem escondidas,
+ *  preservando campos locais (sentAt/editHistory/...) e o clientId estável. */
+function sanitizeRemoteMessages(
+  remote: Message[],
+  conversationId: string,
+  hidden: Record<string, string[]> | undefined,
+  previousById?: Map<string, Message>,
+): Message[] {
+  return dedupeById(remote ?? [])
+    .map(stripAttachmentBytes)
+    .filter((m) => !isHiddenMessage(hidden, conversationId, m.id))
+    .map((m) => {
+      const previous = previousById?.get(m.id);
+      const preserved = preserveLocalMessageFields(m, previous);
+      const clientId = preserved.clientId ?? previous?.clientId;
+      return clientId ? { ...preserved, clientId } : preserved;
+    });
+}
+
+/**
+ * Marca `keepId` como recente e descarrega as conversas carregadas menos
+ * recentes além de MAX_LOADED_CONVERSATIONS. Nunca descarrega `keepId` nem a
+ * conversa selecionada; metadados/leitura/pins das conversas ficam intactos.
+ * Devolve undefined quando não há nada para descarregar.
+ */
+function evictionPatch(
+  s: Pick<AppState, "messages" | "historyByConversation" | "selectedId">,
+  keepId: string,
+): Pick<AppState, "messages" | "historyByConversation"> | undefined {
+  const order = touchLoadedConversation(keepId);
+  const keys = Object.keys(s.messages);
+  if (keys.length <= MAX_LOADED_CONVERSATIONS) return undefined;
+  const protectedIds = new Set([keepId, s.selectedId]);
+  const orderIndex = new Map(order.map((cid, i) => [cid, i] as const));
+  const candidates = keys
+    .filter((cid) => !protectedIds.has(cid))
+    .sort((a, b) => {
+      const ai = orderIndex.get(a);
+      const bi = orderIndex.get(b);
+      // Desconhecidas na ordem contam como as mais antigas.
+      if (ai === undefined && bi === undefined) return 0;
+      if (ai === undefined) return -1;
+      if (bi === undefined) return 1;
+      return bi - ai;
+    });
+  const evictCount = keys.length - MAX_LOADED_CONVERSATIONS;
+  const evicted = candidates.slice(0, evictCount);
+  if (evicted.length === 0) return undefined;
+  const evictedSet = new Set(evicted);
+  const nextMessages = { ...s.messages };
+  const nextHistory = { ...(s.historyByConversation ?? {}) };
+  for (const cid of evicted) {
+    delete nextMessages[cid];
+    delete nextHistory[cid];
+  }
+  loadedConversationOrder = loadedConversationOrder.filter(
+    (cid) => !evictedSet.has(cid) && (cid === keepId || Object.prototype.hasOwnProperty.call(nextMessages, cid)),
+  );
+  return { messages: nextMessages, historyByConversation: nextHistory };
+}
+
+function sameConversationHistory(
+  a: ConversationHistory | undefined,
+  b: ConversationHistory,
+): boolean {
+  return Boolean(a && a.hasMore === b.hasMore && a.nextCursor === b.nextCursor);
+}
+
+const conversationLoadsInFlight = new Set<string>();
+const olderLoadsInFlight = new Set<string>();
+
 const bridgeAdapters = new Map<string, BridgeAdapter>();
 const bridgeUnsubs = new Map<string, () => void>();
 /**
@@ -871,27 +987,118 @@ const outboundTypingState = new Map<
   { lastSentAt: number; idleTimer: ReturnType<typeof setTimeout> | null }
 >();
 
+function typingActorKey(actor: Pick<TypingParticipant, "id" | "name">): string {
+  return actor.id?.trim() || actor.name?.trim() || "";
+}
+
+function typingTimerKey(conversationId: string, actorKey: string): string {
+  return `${conversationId}\u0000${actorKey}`;
+}
+
+function clearConversationTypingTimers(conversationId: string): void {
+  const prefix = `${conversationId}\u0000`;
+  for (const [key, timer] of inboundTypingTimers) {
+    if (!key.startsWith(prefix)) continue;
+    clearTimeout(timer);
+    inboundTypingTimers.delete(key);
+  }
+}
+
+function typingActorFromEvent(event: {
+  authorId?: string;
+  authorName?: string;
+  avatarUrl?: string;
+}): TypingParticipant | null {
+  const id = event.authorId?.trim() || "";
+  const name = event.authorName?.trim() || "";
+  if (!id && !name) return null;
+  return {
+    id: id || name,
+    ...(name ? { name } : {}),
+    ...(event.avatarUrl ? { avatarUrl: event.avatarUrl } : {}),
+  };
+}
+
+/**
+ * `actor` presente = escrita atribuída (grupos): cada autor tem o seu timer e
+ * sai sozinho no STOP ou na expiração. Sem `actor` (bridges antigas/DM simples)
+ * mantém o comportamento booleano; um START antigo expira sem apagar atores
+ * conhecidos e um STOP sem autor limpa todos.
+ */
 function applyInboundTyping(
-  state: AppState,
   set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
   conversationId: string,
   typing: boolean,
+  actor: TypingParticipant | null = null,
 ) {
-  const existing = inboundTypingTimers.get(conversationId);
-  if (existing) clearTimeout(existing);
-  inboundTypingTimers.delete(conversationId);
-  set({ typingByConversation: { ...state.typingByConversation, [conversationId]: typing } });
-  if (typing) {
-    const timer = setTimeout(() => {
-      inboundTypingTimers.delete(conversationId);
-      set((s) =>
-        s.typingByConversation[conversationId]
-          ? { typingByConversation: { ...s.typingByConversation, [conversationId]: false } }
-          : {},
-      );
-    }, TYPING_INDICATOR_EXPIRY_MS);
-    inboundTypingTimers.set(conversationId, timer);
+  const actorKey = actor ? typingActorKey(actor) : "";
+  if (!typing) {
+    if (!actor) {
+      clearConversationTypingTimers(conversationId);
+      set((s) => ({
+        typingByConversation: { ...s.typingByConversation, [conversationId]: false },
+        typingActorsByConversation: { ...s.typingActorsByConversation, [conversationId]: [] },
+      }));
+      return;
+    }
+    const timerKey = typingTimerKey(conversationId, actorKey);
+    const existing = inboundTypingTimers.get(timerKey);
+    if (existing) clearTimeout(existing);
+    inboundTypingTimers.delete(timerKey);
+    set((s) => {
+      const current = s.typingActorsByConversation[conversationId] ?? [];
+      const next = current.filter((a) => typingActorKey(a) !== actorKey);
+      return {
+        typingActorsByConversation: { ...s.typingActorsByConversation, [conversationId]: next },
+        typingByConversation: { ...s.typingByConversation, [conversationId]: next.length > 0 },
+      };
+    });
+    return;
   }
+
+  if (!actor) {
+    const legacyKey = typingTimerKey(conversationId, "");
+    const existing = inboundTypingTimers.get(legacyKey);
+    if (existing) clearTimeout(existing);
+    set((s) => ({
+      typingByConversation: { ...s.typingByConversation, [conversationId]: true },
+    }));
+    const timer = setTimeout(() => {
+      inboundTypingTimers.delete(legacyKey);
+      set((s) => {
+        if ((s.typingActorsByConversation[conversationId] ?? []).length > 0) return {};
+        return s.typingByConversation[conversationId]
+          ? { typingByConversation: { ...s.typingByConversation, [conversationId]: false } }
+          : {};
+      });
+    }, TYPING_INDICATOR_EXPIRY_MS);
+    inboundTypingTimers.set(legacyKey, timer);
+    return;
+  }
+
+  const timerKey = typingTimerKey(conversationId, actorKey);
+  const existing = inboundTypingTimers.get(timerKey);
+  if (existing) clearTimeout(existing);
+  set((s) => {
+    const current = s.typingActorsByConversation[conversationId] ?? [];
+    const next = [...current.filter((a) => typingActorKey(a) !== actorKey), actor];
+    return {
+      typingActorsByConversation: { ...s.typingActorsByConversation, [conversationId]: next },
+      typingByConversation: { ...s.typingByConversation, [conversationId]: true },
+    };
+  });
+  const timer = setTimeout(() => {
+    inboundTypingTimers.delete(timerKey);
+    set((s) => {
+      const current = s.typingActorsByConversation[conversationId] ?? [];
+      const next = current.filter((a) => typingActorKey(a) !== actorKey);
+      return {
+        typingActorsByConversation: { ...s.typingActorsByConversation, [conversationId]: next },
+        typingByConversation: { ...s.typingByConversation, [conversationId]: next.length > 0 },
+      };
+    });
+  }, TYPING_INDICATOR_EXPIRY_MS);
+  inboundTypingTimers.set(timerKey, timer);
 }
 
 function sendOutboundTyping(get: () => AppState, conversationId: string, typing: boolean) {
@@ -1003,9 +1210,18 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
   for (const entry of state.scheduledMessages) {
     if (removedConvIds.has(entry.conversationId)) deleteScheduledAttachments(entry.id);
   }
+  if (removedConvIds.size > 0) {
+    loadedConversationOrder = loadedConversationOrder.filter((cid) => !removedConvIds.has(cid));
+    for (const cid of removedConvIds) {
+      conversationLoadsInFlight.delete(cid);
+      olderLoadsInFlight.delete(cid);
+    }
+  }
   return {
     conversations: remaining,
     messages: drop(state.messages),
+    historyByConversation: drop(state.historyByConversation ?? {}),
+    conversationLoading: drop(state.conversationLoading ?? {}),
     drafts: drop(state.drafts),
     draftSendAt: drop(state.draftSendAt),
     pendingSends: drop(state.pendingSends),
@@ -1026,6 +1242,7 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     ),
     scheduledMessages: state.scheduledMessages.filter((m) => !removedConvIds.has(m.conversationId)),
     typingByConversation: drop(state.typingByConversation),
+    typingActorsByConversation: drop(state.typingActorsByConversation),
     selectedId: removedConvIds.has(state.selectedId) ? "" : state.selectedId,
     authByAccount,
     connectingByAccount,
@@ -1257,7 +1474,7 @@ function wireSimulator(
     } else if (event.type === "message.created") {
       receiveMessage(state, set, event.conversationId, event.message);
     } else if (event.type === "typing") {
-      applyInboundTyping(state, set, event.conversationId, event.typing);
+      applyInboundTyping(set, event.conversationId, event.typing, typingActorFromEvent(event));
     }
   });
 }
@@ -1374,11 +1591,16 @@ function applyDeletedMessage(
     ...markLive(state, conversationId, messageMotionKey(previous), "remote-delete"),
     messages: { ...state.messages, [conversationId]: next },
     pinnedMessageIds: withoutPinnedMessageId(state.pinnedMessageIds, conversationId, messageId) ?? {},
-    conversations: state.conversations.map((c) =>
-      c.id === conversationId
-        ? { ...c, lastPreview: previewFromMessages(next, state.hiddenMessageIds?.[conversationId], c) ?? "" }
-        : c,
-    ),
+    conversations: state.conversations.map((c) => {
+      if (c.id !== conversationId) return c;
+      const preview = previewFromMessages(next, state.hiddenMessageIds?.[conversationId], c);
+      // Sem mensagem visível na janela carregada mas com histórico mais antigo
+      // por carregar: não apagar o preview anterior da conversa.
+      const keepPrevious =
+        (preview === undefined || preview === "") &&
+        Boolean(state.historyByConversation?.[conversationId]?.hasMore);
+      return { ...c, lastPreview: keepPrevious ? c.lastPreview : (preview ?? "") };
+    }),
   });
 }
 
@@ -1387,13 +1609,16 @@ function receiveMessage(
   set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
   conversationId: string,
   message: Message,
-  options?: { suppressNotification?: boolean },
+  options?: { suppressNotification?: boolean; titleHint?: string; previewHint?: string },
 ) {
   if (state.hiddenConversationIds?.includes(conversationId)) return;
   if (isHiddenMessage(state.hiddenMessageIds, conversationId, message.id)) return;
   message = stripAttachmentBytes(message);
-  const list = state.messages[conversationId] ?? [];
-  if (list.some((m) => m.id === message.id)) return;
+  // Conversa ainda não carregada (lazy load): a mensagem não cria entrada em
+  // `messages` — atualiza só preview/não-lidas/leitura e aguarda o load.
+  const loaded = Object.prototype.hasOwnProperty.call(state.messages, conversationId);
+  const list = loaded ? (state.messages[conversationId] ?? []) : [];
+  if (loaded && list.some((m) => m.id === message.id)) return;
   // Mensagem nova numa conversa arquivada localmente: desarquiva de imediato
   // (remove o override) para não a deixar num "buraco negro" na vista Archive.
   // Se a conversa pertence a uma pessoa toda arquivada, desarquiva a pessoa
@@ -1437,9 +1662,25 @@ function receiveMessage(
         }
       : {}),
   };
+  let messagesPatch: Pick<AppState, "messages" | "historyByConversation"> | undefined;
+  if (loaded) {
+    const withMessage = { ...state.messages, [conversationId]: [...list, storedMessage] };
+    const evicted = evictionPatch(
+      {
+        messages: withMessage,
+        historyByConversation: state.historyByConversation ?? {},
+        selectedId: state.selectedId,
+      },
+      conversationId,
+    );
+    messagesPatch = evicted ?? { messages: withMessage, historyByConversation: state.historyByConversation };
+  }
   set({
     ...markLive(state, conversationId, messageMotionKey(message), "receive", { burst }),
-    messages: { ...state.messages, [conversationId]: [...list, storedMessage] },
+    ...(messagesPatch ? { messages: messagesPatch.messages } : {}),
+    ...(loaded && messagesPatch && messagesPatch.historyByConversation !== state.historyByConversation
+      ? { historyByConversation: messagesPatch.historyByConversation }
+      : {}),
     ...(conversationArchiveOverrides ? { conversationArchiveOverrides } : {}),
     ...(registerReadId
       ? {
@@ -1485,8 +1726,8 @@ function receiveMessage(
       conversationId,
       messageId: message.id,
       messageTs: sentAt,
-      title: conv?.title ?? conversationId,
-      preview: conv ? (conversationPreview([message], conv) ?? "") : "",
+      title: conv?.title ?? options?.titleHint ?? conversationId,
+      preview: conv ? (conversationPreview([message], conv) ?? "") : (options?.previewHint ?? ""),
       muted: state.mutedConversationIds?.includes(conversationId) ?? false,
       isActive,
       onOpen: () => useAppStore.getState().selectConversation(conversationId),
@@ -1527,7 +1768,11 @@ function wireBridge(
         set,
         cid,
         { ...event.message, conversationId: cid },
-        { suppressNotification: initialSyncPending.has(accountId) },
+        {
+          suppressNotification: initialSyncPending.has(accountId),
+          titleHint: event.conversationTitle,
+          previewHint: event.message.text,
+        },
       );
       // Conversa desconhecida (primeira mensagem de um DM/grupo novo, ou
       // evento chegado antes do sync inicial): sem sync, a mensagem ficava
@@ -1541,7 +1786,7 @@ function wireBridge(
     }
     if (event.type === "message.updated") applyUpdatedMessage(state, set, cid, { ...event.message, conversationId: cid });
     if (event.type === "message.deleted") applyDeletedMessage(state, set, cid, event.messageId);
-    if (event.type === "typing") applyInboundTyping(state, set, cid, event.typing);
+    if (event.type === "typing") applyInboundTyping(set, cid, event.typing, typingActorFromEvent(event));
     if (event.type === "login.updated") {
       set({
         authByAccount: {
@@ -1594,32 +1839,61 @@ async function runSyncAccountConversations(
         ...(providerId ? { providerId } : {}),
       }))
       .filter((c) => !hiddenConversations.includes(c.id));
-    const messages: Record<string, Message[]> = { ...get().messages };
     const hidden = get().hiddenMessageIds ?? {};
+    // Lazy load: só se atualizam mensagens de conversas que já têm entrada em
+    // `messages` (carregadas ao abrir). As restantes usam os metadados da bridge.
+    type PageUpdate = { list: Message[]; history: ConversationHistory; baseline: Message[] };
+    const pageUpdates = new Map<string, PageUpdate>();
     for (const c of conversations) {
+      const fetched = get();
+      if (!Object.prototype.hasOwnProperty.call(fetched.messages, c.id)) continue;
       try {
         // Removidas localmente pelo utilizador ficam escondidas para sempre:
         // o sync não pode ressuscitar mensagens já dispensadas. Mantém também
         // o clientId de motion das mensagens já conhecidas (identidade estável
         // entre syncs, sem remount/entrance) e preserva bolhas locais ainda
         // em envio/falhadas, que a bridge ainda não conhece.
-        const knownMedia = knownMediaFromMessages(get().messages[c.id] ?? []);
-        const remote = await adapter.listMessages(c.id, knownMedia);
-        const current = get().messages[c.id] ?? [];
-        const previousById = new Map(current.map((m) => [m.id, m] as const));
-        const synced = remote
-          .map(stripAttachmentBytes)
-          .filter((m) => !isHiddenMessage(hidden, c.id, m.id))
-          .map((m) => {
-            const previous = previousById.get(m.id);
-            const preserved = preserveLocalMessageFields(m, previous);
-            const clientId = preserved.clientId ?? previous?.clientId;
-            return clientId ? { ...preserved, clientId } : preserved;
-          });
-        const candidate = mergeLocalOptimisticMessages(synced, current, hidden[c.id]);
-        messages[c.id] = reconcileMessages(current, candidate);
+        const current = fetched.messages[c.id] ?? [];
+        const knownMedia = knownMediaFromMessages(current);
+        const page: MessagePage = adapter.listMessagesPage
+          ? await adapter.listMessagesPage(c.id, { limit: MESSAGE_PAGE_SIZE }, knownMedia)
+          : { messages: await adapter.listMessages(c.id, knownMedia), hasMore: false };
+        const latestCurrent = get().messages[c.id] ?? [];
+        const previousById = new Map(latestCurrent.map((m) => [m.id, m] as const));
+        const remote = sanitizeRemoteMessages(page.messages, c.id, hidden, previousById);
+        const remoteIds = new Set(remote.map((m) => m.id));
+        // Mantém mensagens já carregadas que ficaram ANTES da janela remota
+        // (ex.: páginas antigas carregadas e a página mais recente avançou);
+        // o resto da janela é substituído pelo que a bridge devolveu.
+        let prefix: Message[] = [];
+        if (remote.length > 0) {
+          const oldestRemoteId = remote[0].id;
+          const anchorIndex = latestCurrent.findIndex((m) => m.id === oldestRemoteId);
+          if (anchorIndex > 0) {
+            prefix = latestCurrent.filter(
+              (m, idx) =>
+                idx < anchorIndex &&
+                !remoteIds.has(m.id) &&
+                !isHiddenMessage(hidden, c.id, m.id),
+            );
+          }
+        }
+        const candidate =
+          remote.length === 0
+            ? latestCurrent
+            : mergeLocalOptimisticMessages(
+                [...prefix, ...remote],
+                latestCurrent,
+                hidden[c.id],
+              );
+        const list = reconcileMessages(latestCurrent, candidate);
+        const history: ConversationHistory = {
+          hasMore: page.hasMore === true,
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        };
+        pageUpdates.set(c.id, { list, history, baseline: latestCurrent });
       } catch {
-        messages[c.id] = get().messages[c.id] ?? [];
+        // Falha ao carregar mensagens: mantém lista/histórico existentes.
       }
     }
     // Leituras: a app é a autoridade para o badge — reconstrói-se o contador
@@ -1630,6 +1904,10 @@ async function runSyncAccountConversations(
     // readMessageIds anteriores a este sync; a semente de primeira-vista
     // fica excluída, não é o utilizador a ler.)
     const before = get();
+    const isLoadedConversation = (cid: string) =>
+      Object.prototype.hasOwnProperty.call(before.messages, cid);
+    const listForConversation = (cid: string): Message[] =>
+      pageUpdates.get(cid)?.list ?? before.messages[cid] ?? [];
     const syncedIds = new Set(conversations.map((c) => c.id));
     const nextReadMessageIds: Record<string, string[]> = { ...(before.readMessageIds ?? {}) };
     const nextReadCutoffs: Record<string, number> = { ...(before.readCutoffs ?? {}) };
@@ -1642,11 +1920,14 @@ async function runSyncAccountConversations(
     // Override de arquivo + mensagem nova: desarquiva já (a pessoa inteira se
     // estava toda arquivada; ver autoUnarchiveIdsOnNewMessage). Calculado antes
     // do mapa para as irmãs da mesma pessoa saírem do Arquivo no mesmo sync.
+    // Só se aplica a conversas carregadas (é da lista carregada que vem a
+    // mensagem nova; conversas não carregadas não têm diff de ids).
     const autoUnarchivedIds = new Set<string>();
     for (const c of conversations) {
       if (overrides[c.id] !== true) continue;
+      if (!isLoadedConversation(c.id)) continue;
       const previousIds = new Set((before.messages[c.id] ?? []).map((m) => m.id));
-      const gotNewMessage = (messages[c.id] ?? []).some((m) => !previousIds.has(m.id));
+      const gotNewMessage = listForConversation(c.id).some((m) => !previousIds.has(m.id));
       if (!gotNewMessage) continue;
       for (const id of autoUnarchiveIdsOnNewMessage(people, c.id, overrides)) {
         autoUnarchivedIds.add(id);
@@ -1662,31 +1943,45 @@ async function runSyncAccountConversations(
         delete nextPinnedMessageIds[old.id];
       }
     }
-    // Pins só sobrevivem a mensagens ainda presentes e visíveis na conversa.
+    // Pins só são removidos quando a mensagem está conhecidamente apagada na
+    // janela carregada. Pins de mensagens fora da janela (histórico antigo)
+    // mantêm-se; conversas não carregadas ficam intactas.
     for (const c of conversations) {
       const ids = nextPinnedMessageIds[c.id];
       if (!ids) continue;
-      const byId = new Map((messages[c.id] ?? []).map((m) => [m.id, m] as const));
+      if (!isLoadedConversation(c.id)) continue;
+      const byId = new Map(listForConversation(c.id).map((m) => [m.id, m] as const));
       const kept = Array.from(new Set(ids)).filter((mid) => {
         const message = byId.get(mid);
-        return Boolean(message && !isPinnedMessageDeleted(message));
+        return !message || !isPinnedMessageDeleted(message);
       });
+      if (sameStringArray(ids, kept)) continue;
       if (kept.length === 0) delete nextPinnedMessageIds[c.id];
-      else if (sameStringArray(ids, kept)) nextPinnedMessageIds[c.id] = ids;
       else nextPinnedMessageIds[c.id] = kept;
     }
     // O preview vem da última mensagem VÍVEL da bridge — o preview que a
     // bridge declara pode referir uma mensagem apagada/escondida depois.
     const readReceiptDispatches: Array<[string, string[]]> = [];
     const syncedConversations = conversations.map((c) => {
-      const list = messages[c.id] ?? [];
+      const archived = autoUnarchivedIds.has(c.id) ? false : (overrides[c.id] ?? c.archived);
+      if (!isLoadedConversation(c.id)) {
+        // Conversa não carregada: mantém preview/sortKey/atividade da bridge
+        // e aplica só a marcação manual de não-lida e o override de arquivo.
+        const remoteUnread = Math.max(0, c.unread ?? 0);
+        const markedUnread = remoteUnread === 0 && unreadIds.includes(c.id) ? 1 : remoteUnread;
+        const seenSelected = c.id === before.selectedId && isWindowFocused();
+        const unread = seenSelected ? 0 : markedUnread;
+        return unread === c.unread && archived === c.archived
+          ? c
+          : { ...c, unread, archived };
+      }
+      const list = listForConversation(c.id);
       const derived = previewFromMessages(list, hidden[c.id], c);
       // A ordenação/janela do Inbox usa a atividade real das mensagens
       // visíveis; o `sortKey` da bridge só é fallback quando não há nenhuma.
       const activity = activityTsFromMessages(list, hidden[c.id]);
       const incoming = incomingVisibleIds(list, hidden[c.id]);
       const byId = new Map(list.map((m) => [m.id, m] as const));
-      const present = new Set(list.map((m) => m.id));
       // Resposta nossa (aqui ou noutro cliente) = prova local de leitura das
       // mensagens anteriores; nunca é enviada ao servidor como recibo.
       const replyCutoff = maxMessageTs(list, (m) => m.side === "out");
@@ -1724,10 +2019,9 @@ async function runSyncAccountConversations(
         readIds = unionIds(readIds, incoming);
       }
       const previousReadIds = nextReadMessageIds[c.id];
-      readIds = capIdList(
-        readIds.filter((rid) => present.has(rid)),
-        MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
-      );
+      // Os ids lidos não são podados aos presentes na janela: mensagens fora
+      // da página continuam lidas quando voltarem a ser carregadas.
+      readIds = capIdList(readIds, MAX_READ_MESSAGE_IDS_PER_CONVERSATION);
       nextReadMessageIds[c.id] =
         previousReadIds !== undefined && sameStringArray(previousReadIds, readIds)
           ? previousReadIds
@@ -1740,7 +2034,6 @@ async function runSyncAccountConversations(
       // Marcação explícita de não-lida sobrevive a syncs em que o diff de ids
       // lidos dá 0 (ex.: conversa sem mensagens carregadas ou já lidas).
       const unread = computedUnread === 0 && unreadIds.includes(c.id) ? 1 : computedUnread;
-      const archived = autoUnarchivedIds.has(c.id) ? false : (overrides[c.id] ?? c.archived);
       const withPreview = derived !== undefined ? { ...c, lastPreview: derived } : c;
       return {
         ...withPreview,
@@ -1773,12 +2066,36 @@ async function runSyncAccountConversations(
         nextConversations.every((c, i) => c === s.conversations[i]);
 
       let nextMessages = s.messages;
-      const messageKeys = Object.keys(messages);
-      if (
-        messageKeys.length !== Object.keys(s.messages).length ||
-        messageKeys.some((key) => s.messages[key] !== messages[key])
-      ) {
-        nextMessages = messages;
+      const currentHistory = s.historyByConversation ?? {};
+      let nextHistoryByConversation = currentHistory;
+      for (const [cid, update] of pageUpdates) {
+        // Só atualiza conversas que continuam carregadas (não recria uma
+        // conversa que tenha sido descarregada/removida durante o await).
+        if (!Object.prototype.hasOwnProperty.call(s.messages, cid)) continue;
+        const currentList = s.messages[cid];
+        let list = update.list;
+        if (currentList !== update.baseline) {
+          // Chegaram mensagens novas enquanto o sync decorria: não as perder.
+          const baselineIds = new Set(update.baseline.map((m) => m.id));
+          const updateIds = new Set(update.list.map((m) => m.id));
+          const concurrent = currentList.filter(
+            (m) => !baselineIds.has(m.id) && !updateIds.has(m.id),
+          );
+          list = reconcileMessages(
+            currentList,
+            concurrent.length ? mergeMessagesInOrder(update.list, concurrent) : update.list,
+          );
+        }
+        if (list !== currentList) {
+          if (nextMessages === s.messages) nextMessages = { ...s.messages };
+          nextMessages[cid] = list;
+        }
+        if (!sameConversationHistory(currentHistory[cid], update.history)) {
+          if (nextHistoryByConversation === currentHistory) {
+            nextHistoryByConversation = { ...currentHistory };
+          }
+          nextHistoryByConversation[cid] = update.history;
+        }
       }
       // Ids recém-lidos na conversa aberta: carimba a leitura local observada.
       if (readReceiptDispatches.length) {
@@ -1817,6 +2134,9 @@ async function runSyncAccountConversations(
       const partial: Partial<AppState> = {};
       if (!conversationsSame) partial.conversations = nextConversations;
       if (nextMessages !== s.messages) partial.messages = nextMessages;
+      if (nextHistoryByConversation !== currentHistory) {
+        partial.historyByConversation = nextHistoryByConversation;
+      }
       if (nextRead !== s.readMessageIds) partial.readMessageIds = nextRead;
       if (nextCutoffs !== s.readCutoffs) partial.readCutoffs = nextCutoffs;
       if (nextPins !== s.pinnedMessageIds) partial.pinnedMessageIds = nextPins;
@@ -1987,6 +2307,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       return {
         conversations: [],
         messages: {},
+        historyByConversation: {},
+        conversationLoading: {},
         selectedId: "",
         platformFilter: "all",
         view: "inbox",
@@ -1994,6 +2316,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         drafts: {},
         draftSendAt: {},
         typingByConversation: {},
+        typingActorsByConversation: {},
         scheduledMessages: [],
         scheduledInFlight: {},
         pendingSends: {},
@@ -2059,6 +2382,9 @@ export const useAppStore = create<AppState>()((set, get) => {
             ) ?? {}),
           }));
           sendReadReceipt(get, id, freshReadIds);
+          const evicted = evictionPatch(get(), id);
+          if (evicted) set(evicted);
+          void get().loadConversationMessages(id);
         },
         closeConversation: () => {
           const prev = get().selectedId;
@@ -2176,16 +2502,24 @@ export const useAppStore = create<AppState>()((set, get) => {
           }),
         hideConversation: (id) => {
           if (get().selectedId === id) stopOutboundTyping(get, id);
-          set((s) => ({
-            hiddenConversationIds: withConversationId(s.hiddenConversationIds, id),
-            mutedConversationIds: withoutConversationId(s.mutedConversationIds, id),
-            unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
-            readMessageIds: withoutConversationKey(s.readMessageIds, id),
-            readCutoffs: withoutConversationKey(s.readCutoffs, id),
-            pinnedMessageIds: withoutConversationKey(s.pinnedMessageIds, id),
-            conversationArchiveOverrides: withoutConversationKey(s.conversationArchiveOverrides, id),
-            ...(s.selectedId === id ? { selectedId: "" } : {}),
-          }));
+          loadedConversationOrder = loadedConversationOrder.filter((cid) => cid !== id);
+          olderLoadsInFlight.delete(id);
+          set((s) => {
+            const messages = { ...s.messages };
+            delete messages[id];
+            return {
+              hiddenConversationIds: withConversationId(s.hiddenConversationIds, id),
+              mutedConversationIds: withoutConversationId(s.mutedConversationIds, id),
+              unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
+              readMessageIds: withoutConversationKey(s.readMessageIds, id),
+              readCutoffs: withoutConversationKey(s.readCutoffs, id),
+              pinnedMessageIds: withoutConversationKey(s.pinnedMessageIds, id),
+              conversationArchiveOverrides: withoutConversationKey(s.conversationArchiveOverrides, id),
+              messages,
+              historyByConversation: withoutConversationKey(s.historyByConversation, id),
+              ...(s.selectedId === id ? { selectedId: "" } : {}),
+            };
+          });
         },
         unhideConversation: (id) =>
           set((s) => ({
@@ -2741,6 +3075,214 @@ export const useAppStore = create<AppState>()((set, get) => {
             // 501 / 404 / bridge offline: pesquisa local sobre o que já temos,
             // sem fingir que o histórico remoto foi pesquisado.
             return { source: "local", fallback: true };
+          }
+        },
+
+        loadConversationMessages: async (conversationId) => {
+          if (conversationLoadsInFlight.has(conversationId)) return;
+          const state = get();
+          const conversation = state.conversations.find((c) => c.id === conversationId);
+          if (!conversation) return;
+          // Já carregada (memória ou localStorage hidratado): abertura
+          // instantânea, sem fetch. O sync periódico/SSE mantém a janela fresca.
+          if (Object.prototype.hasOwnProperty.call(state.messages, conversationId)) {
+            const evicted = evictionPatch(get(), conversationId);
+            if (evicted) set(evicted);
+            return;
+          }
+          const accountId = conversation.accountId ?? conversationId.split(":")[0];
+          const adapter = bridgeAdapters.get(accountId);
+          if (!adapter || (!adapter.listMessagesPage && !adapter.listMessages)) return;
+          conversationLoadsInFlight.add(conversationId);
+          set((s) =>
+            s.conversationLoading[conversationId]
+              ? s
+              : { conversationLoading: { ...s.conversationLoading, [conversationId]: true } },
+          );
+          try {
+            const current = get().messages[conversationId] ?? [];
+            const knownMedia = knownMediaFromMessages(current);
+            let page: MessagePage;
+            try {
+              page = adapter.listMessagesPage
+                ? await adapter.listMessagesPage(
+                    conversationId,
+                    { limit: MESSAGE_PAGE_SIZE },
+                    knownMedia,
+                  )
+                : { messages: await adapter.listMessages(conversationId, knownMedia), hasMore: false };
+            } catch (err) {
+              console.warn("[store] falha a carregar mensagens da conversa", conversationId, err);
+              return;
+            }
+            const history: ConversationHistory = {
+              hasMore: page.hasMore === true,
+              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            };
+            const hiddenAtStart = state.hiddenMessageIds ?? {};
+            const synced = sanitizeRemoteMessages(
+              page.messages,
+              conversationId,
+              hiddenAtStart,
+              undefined,
+            );
+            set((s) => {
+              const conv = s.conversations.find((c) => c.id === conversationId);
+              if (!conv) return s;
+              const existing = s.messages[conversationId] ?? [];
+              const hiddenNow = s.hiddenMessageIds ?? {};
+              const existingById = new Map(existing.map((m) => [m.id, m] as const));
+              // Preserva campos locais/clientId de mensagens que já estejam em
+              // memória (ex.: bolha otimista reconciliada durante o await).
+              const remoteNow = synced
+                .filter((m) => !isHiddenMessage(hiddenNow, conversationId, m.id))
+                .map((m) => {
+                  const previous = existingById.get(m.id);
+                  if (!previous) return m;
+                  const preserved = preserveLocalMessageFields(m, previous);
+                  const clientId = preserved.clientId ?? previous.clientId;
+                  return clientId ? { ...preserved, clientId } : preserved;
+                });
+              const candidate = mergeLocalOptimisticMessages(
+                remoteNow,
+                existing,
+                hiddenNow[conversationId],
+              );
+              const nextList = reconcileMessages(existing, candidate);
+              const withMessages = { ...s.messages, [conversationId]: nextList };
+              const withHistory = {
+                ...(s.historyByConversation ?? {}),
+                [conversationId]: history,
+              };
+              const evicted = evictionPatch(
+                {
+                  messages: withMessages,
+                  historyByConversation: withHistory,
+                  selectedId: s.selectedId,
+                },
+                conversationId,
+              );
+              const convUpdates: Partial<Conversation> = {};
+              if (nextList.length > 0) {
+                const derived = previewFromMessages(nextList, hiddenNow[conversationId], conv);
+                if (derived !== undefined && derived !== conv.lastPreview) {
+                  convUpdates.lastPreview = derived;
+                }
+                const activity = activityTsFromMessages(nextList, hiddenNow[conversationId]);
+                if (activity > 0 && activity !== conv.sortKey) convUpdates.sortKey = activity;
+              }
+              if (conversationId === s.selectedId && conv.unread !== 0) convUpdates.unread = 0;
+              const partial: Partial<AppState> = {
+                messages: evicted?.messages ?? withMessages,
+                historyByConversation: evicted?.historyByConversation ?? withHistory,
+              };
+              if (Object.keys(convUpdates).length > 0) {
+                partial.conversations = s.conversations.map((c) =>
+                  c.id === conversationId ? { ...c, ...convUpdates } : c,
+                );
+              }
+              return partial;
+            });
+          } finally {
+            conversationLoadsInFlight.delete(conversationId);
+            set((s) => {
+              if (!s.conversationLoading[conversationId]) return s;
+              const conversationLoading = { ...s.conversationLoading };
+              delete conversationLoading[conversationId];
+              return { conversationLoading };
+            });
+          }
+        },
+
+        loadOlderMessages: async (conversationId) => {
+          if (olderLoadsInFlight.has(conversationId)) return false;
+          const state = get();
+          const conversation = state.conversations.find((c) => c.id === conversationId);
+          if (!conversation) return false;
+          const accountId = conversation.accountId ?? conversationId.split(":")[0];
+          const adapter = bridgeAdapters.get(accountId);
+          if (!adapter?.listMessagesPage) return false;
+          if (!Object.prototype.hasOwnProperty.call(state.messages, conversationId)) return false;
+          const current = state.messages[conversationId] ?? [];
+          const history = state.historyByConversation?.[conversationId];
+          if (!history?.hasMore || !history.nextCursor) return false;
+          olderLoadsInFlight.add(conversationId);
+          try {
+            let page: MessagePage;
+            try {
+              page = await adapter.listMessagesPage(
+                conversationId,
+                { limit: MESSAGE_PAGE_SIZE, before: history.nextCursor },
+                knownMediaFromMessages(current),
+              );
+            } catch (err) {
+              const detail = err instanceof Error ? err.message : String(err ?? "");
+              // Cursor expirado/inválido (ex.: 410): não há mais páginas antigas.
+              if (/cursor|410/i.test(detail)) {
+                set((s) => {
+                  const loadedHistory = s.historyByConversation?.[conversationId];
+                  if (
+                    !loadedHistory ||
+                    !Object.prototype.hasOwnProperty.call(s.messages, conversationId)
+                  ) {
+                    return s;
+                  }
+                  return {
+                    historyByConversation: {
+                      ...s.historyByConversation,
+                      [conversationId]: { hasMore: false },
+                    },
+                  };
+                });
+              }
+              return false;
+            }
+            const nextHistory: ConversationHistory = {
+              hasMore: page.hasMore === true,
+              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            };
+            let applied = false;
+            set((s) => {
+              if (!Object.prototype.hasOwnProperty.call(s.messages, conversationId)) return s;
+              if (!s.conversations.some((c) => c.id === conversationId)) return s;
+              applied = true;
+              const existing = s.messages[conversationId] ?? [];
+              const hiddenNow = s.hiddenMessageIds ?? {};
+              const existingById = new Map(existing.map((m) => [m.id, m] as const));
+              const older = sanitizeRemoteMessages(
+                page.messages,
+                conversationId,
+                hiddenNow,
+                existingById,
+              ).filter((m) => !existingById.has(m.id));
+              const olderIds = new Set(older.map((m) => m.id));
+              const nextList = reconcileMessages(existing, [
+                ...older,
+                ...existing.filter((m) => !olderIds.has(m.id)),
+              ]);
+              const withMessages = { ...s.messages, [conversationId]: nextList };
+              const withHistory = {
+                ...(s.historyByConversation ?? {}),
+                [conversationId]: nextHistory,
+              };
+              const evicted = evictionPatch(
+                {
+                  messages: withMessages,
+                  historyByConversation: withHistory,
+                  selectedId: s.selectedId,
+                },
+                conversationId,
+              );
+              const partial: Partial<AppState> = {};
+              if ((evicted?.messages ?? withMessages) !== s.messages) {
+                partial.messages = evicted?.messages ?? withMessages;
+              }
+              partial.historyByConversation = evicted?.historyByConversation ?? withHistory;
+              return partial;
+            });
+            return applied;
+          } finally {
+            olderLoadsInFlight.delete(conversationId);
           }
         },
 
@@ -3376,19 +3918,46 @@ export const useAppStore = create<AppState>()((set, get) => {
 
 });
 
+/** Avatar de conversa/membro sem URLs de runtime (data:/blob:/sbmedia:/asset). */
+function stripPersistedConversation(c: Conversation): Conversation {
+  const stripAvatar = isRuntimeMediaUrl(c.avatarUrl);
+  const stripMemberAvatars = Boolean(c.members?.some((m) => isRuntimeMediaUrl(m.avatarUrl)));
+  if (!stripAvatar && !stripMemberAvatars) return c;
+  return {
+    ...c,
+    ...(stripAvatar ? { avatarUrl: undefined } : {}),
+    ...(stripMemberAvatars && c.members
+      ? {
+          members: c.members.map((m) =>
+            isRuntimeMediaUrl(m.avatarUrl) ? { ...m, avatarUrl: undefined } : m,
+          ),
+        }
+      : {}),
+  };
+}
+
 /**
- * Snapshot persistido no localStorage. Mantém exatamente o formato antigo
- * (`{ state: {...}, version: 5 }` em "strawberry-app-v1") para compatibilidade
+ * Snapshot persistido no localStorage. Mantém o formato antigo
+ * (`{ state: {...}, version: 6 }` em "strawberry-app-v1") para compatibilidade
  * total com o estado já guardado e com migrações.
  */
 function buildPersistedState(s: AppState) {
   return {
-    conversations: s.conversations,
+    // Avatares resolvidos em data URL (stdio: /media → data URL via getMedia)
+    // pesam dezenas de KB por conversa e estouram a quota do localStorage com
+    // muitas conversas; ficam só em memória — o sync de cada conta volta a
+    // resolvê-los via bridge depois de hidratar.
+    conversations: s.conversations.map(stripPersistedConversation),
     // Bytes transitórios (dataBase64/blob:) e o clientId de motion nunca
-    // persistem no localStorage.
+    // persistem no localStorage. Só a janela mais recente de cada conversa
+    // carregada é persistida (o histórico antigo vem da bridge ao rolar).
     messages: Object.fromEntries(
-      Object.entries(s.messages).map(([id, list]) => [id, list.map(stripForPersistence)]),
+      Object.entries(s.messages).map(([id, list]) => [
+        id,
+        list.slice(-PERSISTED_WINDOW_MESSAGES).map(stripForPersistence),
+      ]),
     ),
+    historyByConversation: s.historyByConversation ?? {},
     // `selectedId` não persiste: a app abre sempre sem conversa aberta.
     hiddenMessageIds: s.hiddenMessageIds,
     readMessageIds: s.readMessageIds,
@@ -3463,20 +4032,21 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
         );
         const onlyForConversations = <T,>(rec: Record<string, T> | undefined) =>
           Object.fromEntries(Object.entries(rec ?? {}).filter(([cid]) => conversationIds.has(cid)));
-        // Leituras persistidas: só para conversas existentes, e podadas aos
-        // ids ainda presentes (estado antigo não traz o campo → {}).
+        // Leituras persistidas: só para conversas existentes. Mantém-se a lista
+        // guardada (limitada ao teto) mesmo para ids fora da janela persistida:
+        // mensagens mais antigas continuam lidas quando voltarem a carregar.
+        // Estado antigo não traz o campo → {}.
         const readMessageIds = Object.fromEntries(
           Object.entries(onlyForConversations(saved.readMessageIds ?? current.readMessageIds ?? {})).map(
-            ([cid, ids]) => {
-              const present = new Set((messages[cid] ?? []).map((m) => m.id));
-              return [
-                cid,
-                capIdList(
-                  (Array.isArray(ids) ? ids : []).filter((mid) => present.has(mid)),
-                  MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+            ([cid, ids]) => [
+              cid,
+              capIdList(
+                (Array.isArray(ids) ? ids : []).filter(
+                  (mid): mid is string => typeof mid === "string" && mid.length > 0,
                 ),
-              ];
-            },
+                MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+              ),
+            ],
           ),
         );
         // Cutoffs persistem independentemente dos ids de mensagens (que são
@@ -3486,8 +4056,9 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
             ([, at]) => typeof at === "number" && Number.isFinite(at),
           ),
         );
-        // Pins persistidos: só conversas existentes, ids ainda presentes e
-        // visíveis (nada de apagadas), sem duplicados; listas vazias somem.
+        // Pins persistidos: só conversas existentes, sem duplicados e sem
+        // mensagens conhecidamente apagadas na janela. Pins de mensagens fora
+        // da janela persistida mantêm-se; listas vazias somem.
         const pinnedMessageIds: Record<string, string[]> = {};
         for (const [cid, ids] of Object.entries(
           onlyForConversations(saved.pinnedMessageIds ?? current.pinnedMessageIds ?? {}),
@@ -3496,8 +4067,10 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           const byId = new Map((messages[cid] ?? []).map((m) => [m.id, m] as const));
           const clean: string[] = [];
           for (const mid of ids) {
-            const message = typeof mid === "string" ? byId.get(mid) : undefined;
-            if (message && !isPinnedMessageDeleted(message) && !clean.includes(mid)) clean.push(mid);
+            if (typeof mid !== "string" || mid.length === 0 || clean.includes(mid)) continue;
+            const message = byId.get(mid);
+            if (message && isPinnedMessageDeleted(message)) continue;
+            clean.push(mid);
           }
           if (clean.length > 0) pinnedMessageIds[cid] = clean;
         }
@@ -3574,6 +4147,24 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
         for (const cid of [...conversationIds]) {
           if (!accountConversationIds.has(cid)) conversationIds.delete(cid);
         }
+        // Paginação persistida (v6): entradas válidas só para conversas
+        // existentes; estado antigo (v5 ou anterior) não traz o campo → {}.
+        const historyByConversation: Record<string, ConversationHistory> = {};
+        const rawHistory = saved.historyByConversation;
+        if (rawHistory && typeof rawHistory === "object" && !Array.isArray(rawHistory)) {
+          for (const [cid, entry] of Object.entries(rawHistory as Record<string, unknown>)) {
+            if (!conversationIds.has(cid) || !entry || typeof entry !== "object") continue;
+            const record = entry as { hasMore?: unknown; nextCursor?: unknown };
+            if (typeof record.hasMore !== "boolean") continue;
+            const nextCursor =
+              typeof record.nextCursor === "string" && record.nextCursor
+                ? record.nextCursor
+                : undefined;
+            historyByConversation[cid] = nextCursor
+              ? { hasMore: record.hasMore, nextCursor }
+              : { hasMore: record.hasMore };
+          }
+        }
         // Overrides locais de arquivo e marcações de não-lida: só para
         // conversas existentes; defaults seguros para estado antigo (v5).
         const rawOverrides = saved.conversationArchiveOverrides ?? current.conversationArchiveOverrides ?? {};
@@ -3595,10 +4186,17 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
         // As conversas também guardam um snapshot de capabilities da altura
         // da sincronização: refresca a partir dos manifestos já refrescados.
         const capsByProvider = new Map(savedExtensions.map((e) => [e.manifest.id, e.manifest.capabilities]));
-        const refreshedConversations = accountConversations.map((c) => {
+        const refreshedConversations = accountConversations.map((rawConv) => {
+          const c = stripPersistedConversation(rawConv);
           const caps = capsByProvider.get(c.providerId);
           // O preview guardado pode referir uma mensagem depois apagada/escondida.
-          const derived = previewFromMessages(messages[c.id] ?? [], hiddenMessageIds[c.id], c);
+          // Sem mensagens persistidas (conversa não carregada) mantém o preview
+          // guardado da conversa.
+          const persistedList = messages[c.id] ?? [];
+          const derived =
+            persistedList.length > 0
+              ? previewFromMessages(persistedList, hiddenMessageIds[c.id], c)
+              : undefined;
           const archived = conversationArchiveOverrides[c.id];
           return caps || derived !== undefined || archived !== undefined
             ? {
@@ -3656,6 +4254,7 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           ...saved,
           conversations: refreshedConversations,
           messages,
+          historyByConversation,
           hiddenMessageIds,
           readMessageIds,
           readCutoffs,
@@ -3776,6 +4375,7 @@ function persistedSlicesChanged(a: AppState, b: AppState): boolean {
   return (
     a.conversations !== b.conversations ||
     a.messages !== b.messages ||
+    a.historyByConversation !== b.historyByConversation ||
     a.drafts !== b.drafts ||
     a.draftSendAt !== b.draftSendAt ||
     a.scheduledMessages !== b.scheduledMessages ||

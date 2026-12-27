@@ -13,6 +13,7 @@ import { htmlLang, useProfileStore } from "./lib/profile";
 import { useResolvedTheme } from "./lib/theme-provider";
 import { useThickCaret } from "./lib/useThickCaret";
 import { useTypingGlow } from "./lib/useTypingGlow";
+import { isUpdaterSupported, runAutoUpdate } from "./lib/autoUpdate";
 
 const AUTO_TIER_PRESET_KEYS: Partial<Record<string, TranslationKey>> = {
   modest: "settings.performance.presetLight",
@@ -29,6 +30,7 @@ export default function App() {
   const resolved = useResolvedTheme();
   const { t } = useI18n();
   const noticeShownRef = useRef(false);
+  const autoUpdateStartedRef = useRef(false);
 
   useTypingGlow();
   useThickCaret();
@@ -36,6 +38,39 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = htmlLang(language);
   }, [language]);
+
+  // Actualização automática no arranque (desktop empacotado): verifica,
+  // instala e reabre sozinha. Uma vez por sessão; falhas são silenciosas
+  // (a aba Sobre permite verificar de novo à mão).
+  useEffect(() => {
+    if (autoUpdateStartedRef.current || !isUpdaterSupported()) return;
+    autoUpdateStartedRef.current = true;
+    let toastId: string | number | undefined;
+    void runAutoUpdate({
+      onPhase: (phase, version, progress) => {
+        if (phase === "downloading") {
+          const percent = progress?.total
+            ? Math.floor((progress.downloaded / progress.total) * 100)
+            : null;
+          const message =
+            percent !== null
+              ? t("update.downloadingPercent", { version, percent })
+              : t("update.downloading", { version });
+          toastId =
+            toastId === undefined
+              ? toast.loading(message)
+              : toast.loading(message, { id: toastId });
+        } else {
+          const message = t("update.installing", { version });
+          toastId =
+            toastId === undefined
+              ? toast.loading(message, { duration: Infinity })
+              : toast.loading(message, { id: toastId, duration: Infinity });
+        }
+      },
+    }).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Aviso único, depois do onboarding, quando a deteção automática aplicou um preset.
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useReducedMotion } from "motion/react";
 import { Image as ImageIcon } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
@@ -30,7 +31,40 @@ export function PendingAttachmentThumbnail({
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const reduceMotion = useReducedMotion() === true;
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+
+  // Sticker pendente: miniatura transparente `object-contain`, não clicável
+  // (a remoção é o X do chip) — sem fundo que esconda o alpha.
+  if (kind === "sticker") {
+    const isVideo = !!mimeType?.startsWith("video/");
+    return (
+      <span className="relative block size-14 shrink-0 overflow-hidden rounded-[10px]" aria-hidden>
+        {!previewUrl ? (
+          <span className="flex size-full items-center justify-center">
+            <ImageIcon className="size-4 text-ink-muted" />
+          </span>
+        ) : isVideo ? (
+          <video
+            src={previewUrl}
+            muted
+            loop
+            playsInline
+            autoPlay={!reduceMotion}
+            preload={reduceMotion ? "metadata" : "auto"}
+            className="absolute inset-0 size-full object-contain p-1"
+          />
+        ) : (
+          <img
+            src={previewUrl}
+            alt=""
+            draggable={false}
+            className="absolute inset-0 size-full object-contain p-1"
+          />
+        )}
+      </span>
+    );
+  }
 
   if (kind === "voice") {
     return (

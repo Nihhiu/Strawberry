@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Archive,
   ArchiveRestore,
@@ -7,7 +7,6 @@ import {
   BellOff,
   Check,
   ChevronRight,
-  Copy,
   Link2,
   Pencil,
   Search,
@@ -24,8 +23,11 @@ import {
   findDirectConversation,
   groupMembers,
   orderedMembers,
+  resolveTypingActors,
+  typingLabelFor,
   type GroupMember,
 } from "../../../lib/groupChat";
+import type { TypingParticipant } from "../../../lib/providers/types";
 import { useI18n } from "../../../lib/i18n";
 import { compressImage } from "../../../lib/media/compressImage";
 import {
@@ -41,7 +43,7 @@ import {
 import type { Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import type { LightboxImage } from "../chat/BubbleImage";
-import { ConversationAvatar, PersonAvatar, PlatformBadge } from "../ChatAvatars";
+import { ConversationAvatar, PersonAvatar } from "../ChatAvatars";
 import { Avatar } from "../../ui/Avatar";
 import { Badge } from "../../ui/Badge";
 import { Button, IconButton } from "../../ui/Button";
@@ -54,6 +56,7 @@ import {
   DropdownSeparator,
   DropdownTrigger,
 } from "../../ui/Dropdown";
+import { FocusVapor } from "../../ui/FocusVapor";
 import { Input } from "../../ui/Input";
 import { Switch } from "../../ui/Switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/Tabs";
@@ -63,6 +66,10 @@ import { ContactLinkPicker } from "./ContactLinkPicker";
 
 /** Acima deste número de membros a lista ganha pesquisa. */
 const MEMBER_SEARCH_THRESHOLD = 8;
+const EMPTY_TYPING_ACTORS: TypingParticipant[] = [];
+
+/** Easing da entrada dos painéis Info/Ficheiros — igual ao do Schedule. */
+const TAB_PANEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 interface ContactDrawerProps {
   /** Conversa ativa (a que está aberta na pane). */
@@ -87,38 +94,6 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function CopyField({
-  label,
-  value,
-  copyAria,
-  onCopy,
-}: {
-  label: string;
-  value: string;
-  copyAria: string;
-  onCopy: (value: string) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 rounded-[10px] bg-inset/60 py-1.5 pl-2.5 pr-1">
-      <span className="min-w-0 flex-1">
-        <span className="block text-[10.5px] font-medium leading-none text-ink-muted">{label}</span>
-        <span className="mt-1 block truncate text-[12.5px] font-medium leading-tight text-ink">
-          {value}
-        </span>
-      </span>
-      <IconButton
-        variant="ghost"
-        size="sm"
-        aria-label={copyAria}
-        tooltip={copyAria}
-        onClick={() => onCopy(value)}
-      >
-        <Copy className="size-3.5" />
-      </IconButton>
-    </div>
-  );
-}
-
 /**
  * Painel lateral de detalhes (Info | Ficheiros) da conversa ativa.
  *
@@ -132,6 +107,7 @@ function CopyField({
  */
 export function ContactDrawer({ conversation, open, onClose, onOpenImage }: ContactDrawerProps) {
   const { t } = useI18n();
+  const reduceMotion = useReducedMotion() ?? false;
 
   const allConversations = useAppStore((s) => s.conversations);
   const people = useAppStore((s) => s.people);
@@ -142,6 +118,9 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
   const unreadConversationIds = useAppStore((s) => s.unreadConversationIds);
   const accounts = useAppStore((s) => s.accounts);
   const typing = useAppStore((s) => !!s.typingByConversation[conversation.id]);
+  const typingParticipants = useAppStore(
+    (s) => s.typingActorsByConversation[conversation.id] ?? EMPTY_TYPING_ACTORS,
+  );
 
   const selectConversation = useAppStore((s) => s.selectConversation);
   const setConversationMuted = useAppStore((s) => s.setConversationMuted);
@@ -235,6 +214,14 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
     () => (isGroupDrawer ? orderedMembers(groupMembers(conversation)) : []),
     [isGroupDrawer, conversation],
   );
+  const typingActors = useMemo(
+    () => (isGroupDrawer ? resolveTypingActors(typingParticipants, members) : []),
+    [isGroupDrawer, typingParticipants, members],
+  );
+  const typingText =
+    typingActors.length > 0
+      ? typingLabelFor(typingActors, (key, vars) => t(key, vars))
+      : t("chat.typing");
   const membersSearchable = members.length > MEMBER_SEARCH_THRESHOLD;
   const visibleMembers = useMemo(
     () =>
@@ -256,9 +243,16 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
     return map;
   }, [isGroupDrawer, members, conversation, visibleConversations]);
 
-  // Trocar de conversa limpa a pesquisa de membros.
+  // Trocar de conversa limpa a pesquisa de membros e o estado transitório
+  // (o painel já não remonta com a troca: vive fora da pane animada).
   useEffect(() => {
     setMemberQuery("");
+    setTab("info");
+    setPickerOpen(false);
+    setEditingName(false);
+    setAvatarMenuOpen(false);
+    disarmUnlink();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation.id]);
   // Com poucos membros a pesquisa desaparece — limpa o filtro para não esconder linhas.
   useEffect(() => {
@@ -454,15 +448,6 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
     }
   }
 
-  async function copyValue(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast(t("people.copied"));
-    } catch {
-      toast(t("people.copyFailed"));
-    }
-  }
-
   return (
     <AnimatePresence>
       {open && (
@@ -484,7 +469,8 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
             className="absolute right-0 top-0 z-30 flex h-full w-[320px] max-w-[88vw] flex-col overflow-y-auto border-l border-line bg-panel p-5 shadow-float"
             aria-label={t("chat.contactInfo")}
           >
-            {/* Avatar (pessoa: editável com menu; conversa: avatar + plataforma) */}
+            {/* Avatar principal (pessoa: editável com menu; conversa: avatar simples).
+                Sem identificadores/badges de plataforma — esses ficam na sidebar. */}
             <div className="flex items-start justify-between gap-2">
               {person && avatarView ? (
                 <Dropdown open={avatarMenuOpen} onOpenChange={setAvatarMenuOpen}>
@@ -494,10 +480,15 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                       aria-label={t("people.avatarEditAria")}
                       className="focus-aura group relative shrink-0 rounded-full"
                     >
-                      <PersonAvatar avatar={avatarView} platforms={platforms} size="xl" badgeSize={16} />
+                      <PersonAvatar
+                        avatar={avatarView}
+                        platforms={platforms}
+                        size="xl"
+                        showBadges={false}
+                      />
                       <span
                         aria-hidden
-                        className="absolute -bottom-1 -left-1 inline-flex size-6 items-center justify-center rounded-full border border-line bg-panel text-ink-secondary shadow-card transition-colors group-hover:text-ink"
+                        className="absolute -bottom-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border border-line bg-panel text-ink-secondary shadow-card transition-colors group-hover:text-ink"
                       >
                         <Pencil className="size-3" />
                       </span>
@@ -524,7 +515,7 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                   </DropdownContent>
                 </Dropdown>
               ) : (
-                <ConversationAvatar conversation={conversation} size="xl" badgeSize={16} />
+                <ConversationAvatar conversation={conversation} size="xl" showPlatformBadge={false} />
               )}
               <IconButton variant="ghost" size="sm" aria-label={t("chat.close")} onClick={onClose}>
                 <X />
@@ -608,7 +599,7 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                   className={cn("size-1.5 shrink-0 rounded-full", typing ? "bg-berry" : "bg-success")}
                 />
                 <span className={cn("font-semibold", typing ? "text-berry" : "text-ink")}>
-                  {typing ? t("chat.typing") : t("chat.onlineCap")}
+                  {typing ? typingText : t("chat.onlineCap")}
                 </span>
               </p>
             )}
@@ -624,17 +615,36 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
               onValueChange={(value) => setTab(value === "files" ? "files" : "info")}
               className="mt-3.5 gap-3.5"
             >
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="info" className="justify-center">
+              {/* Switch igual ao Suggestions/Calendar do Schedule: contentor
+                  rounded-[11px] p-0.5 e gatilhos h-7 text-[11.5px] com a
+                  sombra de vidro no estado ativo. */}
+              <TabsList className="grid w-full grid-cols-2 gap-0.5 rounded-[11px] p-0.5">
+                <TabsTrigger
+                  value="info"
+                  className="h-7 min-w-0 truncate justify-center rounded-[8px] px-2 py-0 text-[11.5px] transition-colors data-[state=active]:shadow-[0_1px_0_var(--glass-highlight)]"
+                >
                   {t("people.infoTab")}
                 </TabsTrigger>
-                <TabsTrigger value="files" className="justify-center">
+                <TabsTrigger
+                  value="files"
+                  className="h-7 min-w-0 truncate justify-center rounded-[8px] px-2 py-0 text-[11.5px] transition-colors data-[state=active]:shadow-[0_1px_0_var(--glass-highlight)]"
+                >
                   {t("people.filesTab")}
                 </TabsTrigger>
               </TabsList>
 
               <TabsContent value="info">
-                <div className="space-y-4">
+                <motion.div
+                  initial={
+                    reduceMotion ? false : { opacity: 0, filter: "blur(4px)", y: 6, scale: 0.97 }
+                  }
+                  animate={{ opacity: 1, filter: "blur(0px)", y: 0, scale: 1 }}
+                  transition={
+                    reduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: TAB_PANEL_EASE }
+                  }
+                  style={{ transformOrigin: "top center" }}
+                  className="space-y-4"
+                >
                   {/* Membros (grupos): primeira secção do Info. Clicar num
                       membro abre a DM dele nesta conta/plataforma; sem DM a
                       linha é estática e explica porquê no tooltip. */}
@@ -712,29 +722,19 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                     </section>
                   )}
 
-                  {/* Ações: arquivar (pessoa, ou conversa). Numa pessoa, o
-                      silenciar vive em cada card de conversa (por chat); numa
-                      conversa solta/grupo o switch é o da própria conversa. */}
-                  <div className="space-y-2">
-                    {!person && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[13px] text-ink">{t("chat.muteNotifications")}</span>
-                        <Switch
-                          checked={activeMuted}
-                          onCheckedChange={(next) => setConversationMuted(conversation.id, next)}
-                          aria-label={t("chat.muteNotifications")}
-                        />
-                      </div>
-                    )}
-                    <Button variant="secondary" className="w-full" onClick={handleArchiveToggle}>
-                      {archived ? (
-                        <ArchiveRestore className="size-4" aria-hidden />
-                      ) : (
-                        <Archive className="size-4" aria-hidden />
-                      )}
-                      {archiveLabel}
-                    </Button>
-                  </div>
+                  {/* Silenciar: numa pessoa vive em cada card de conversa
+                      (por chat); numa conversa solta/grupo o switch é o da
+                      própria conversa. Arquivar fica no fim do separador. */}
+                  {!person && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[13px] text-ink">{t("chat.muteNotifications")}</span>
+                      <Switch
+                        checked={activeMuted}
+                        onCheckedChange={(next) => setConversationMuted(conversation.id, next)}
+                        aria-label={t("chat.muteNotifications")}
+                      />
+                    </div>
+                  )}
 
                   {/* Pessoa (só DMs): ligar/desligar conversas, trocar entre elas */}
                   {conversation.kind === "dm" && (
@@ -879,53 +879,51 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                         </h3>
                         <span className="text-[10.5px] text-ink-muted">{t("people.noteHint")}</span>
                       </div>
-                      <textarea
-                        value={person.note ?? ""}
-                        onChange={(e) => setPersonNote(person.id, e.target.value)}
-                        placeholder={t("people.notePlaceholder")}
-                        aria-label={t("people.noteAria", { name: personName })}
-                        rows={3}
-                        className="mt-2 w-full resize-none rounded-[12px] border border-line-soft bg-inset/50 px-3 py-2 text-[12.5px] leading-snug text-ink placeholder:text-ink-muted focus:border-berry/50 focus:bg-panel"
-                      />
+                      <label className="focus-gradient focus-gradient-bordered mt-2 block rounded-[12px] border border-line-soft bg-panel text-ink">
+                        <FocusVapor />
+                        <textarea
+                          value={person.note ?? ""}
+                          onChange={(e) => setPersonNote(person.id, e.target.value)}
+                          placeholder={t("people.notePlaceholder")}
+                          aria-label={t("people.noteAria", { name: personName })}
+                          rows={3}
+                          className="w-full resize-none bg-transparent px-3 py-2 text-[12.5px] leading-snug text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none"
+                        />
+                      </label>
                     </section>
                   )}
 
-                  {/* Informação de contacto: só campos que existem */}
-                  <section>
-                    <h3 className="text-[12px] font-semibold text-ink-secondary">
-                      {t("people.contactInfoTitle")}
-                    </h3>
-                    <div className="mt-2 space-y-1.5">
-                      <div className="flex items-center gap-2.5 rounded-[10px] bg-inset/60 px-2.5 py-2">
-                        <PlatformBadge conversation={conversation} size={16} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[10.5px] font-medium leading-none text-ink-muted">
-                            {t("chat.linkedPlatform")}
-                          </span>
-                          <span className="mt-1 block truncate text-[12.5px] font-medium leading-tight text-ink">
-                            {conversation.platformName}
-                          </span>
-                        </span>
-                      </div>
-                      {detail && (
-                        <CopyField
-                          label={t("people.detail")}
-                          value={detail}
-                          copyAria={t("people.copyAria", { label: t("people.detail") })}
-                          onCopy={copyValue}
-                        />
-                      )}
-                    </div>
-                  </section>
-                </div>
+                  {/* Arquivar (pessoa inteira, ou conversa): última ação do
+                      separador Info. */}
+                  <Button variant="secondary" className="w-full" onClick={handleArchiveToggle}>
+                    {archived ? (
+                      <ArchiveRestore className="size-4" aria-hidden />
+                    ) : (
+                      <Archive className="size-4" aria-hidden />
+                    )}
+                    {archiveLabel}
+                  </Button>
+                </motion.div>
               </TabsContent>
 
               <TabsContent value="files">
-                <ContactFilesTab
-                  messagesByConversation={allMessages}
-                  conversationIds={linkedIds}
-                  onOpenImage={onOpenImage}
-                />
+                <motion.div
+                  initial={
+                    reduceMotion ? false : { opacity: 0, filter: "blur(4px)", y: 6, scale: 0.97 }
+                  }
+                  animate={{ opacity: 1, filter: "blur(0px)", y: 0, scale: 1 }}
+                  transition={
+                    reduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: TAB_PANEL_EASE }
+                  }
+                  style={{ transformOrigin: "top center" }}
+                  className="min-w-0"
+                >
+                  <ContactFilesTab
+                    messagesByConversation={allMessages}
+                    conversationIds={linkedIds}
+                    onOpenImage={onOpenImage}
+                  />
+                </motion.div>
               </TabsContent>
             </Tabs>
           </motion.aside>

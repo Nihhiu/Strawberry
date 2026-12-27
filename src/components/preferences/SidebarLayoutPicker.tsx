@@ -2,7 +2,7 @@ import { Check } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { useProfileStore } from "../../lib/profile";
-import { AuroraFrame, AURORA_DIVIDER, MINI } from "./AppearanceThumbnail";
+import { AuroraFrame, AURORA_DIVIDER } from "./AppearanceThumbnail";
 
 /**
  * Miniatura pequena e esquemática da app. O rail ameixa escuro mantém a
@@ -17,12 +17,9 @@ export function SidebarWireframe({
 }) {
   return (
     <AuroraFrame active={active} className={cn("h-[86px] w-[152px]", className)}>
-      <div className="flex h-full w-full" style={{ backgroundColor: MINI.canvasLight }}>
+      <div className="flex h-full w-full bg-canvas">
         {/* Rail esquerdo: sempre ameixa escura, em ambos os temas */}
-        <div
-          className="flex w-[26%] shrink-0 flex-col gap-[2.5px] px-[5px] py-[5px]"
-          style={{ backgroundColor: MINI.sidebarLight }}
-        >
+        <div className="flex w-[26%] shrink-0 flex-col gap-[2.5px] bg-sidebar px-[5px] py-[5px]">
           {/* Botão primário & search */}
           <span className="h-[4px] w-[70%] rounded-pill bg-[#fbf7f4]/85" />
           <span className="aurora-wash h-[8px] w-full rounded-[3px]" />
@@ -91,15 +88,15 @@ export function SidebarWireframe({
 
         {/* Área principal: cabeçalho, mensagens e composer */}
         <div className="flex min-w-0 flex-1 flex-col gap-[5px] p-[7px]">
-          <div className="flex items-center gap-[4px] border-b border-[#efe5df] pb-[5px]">
+          <div className="flex items-center gap-[4px] border-b border-line pb-[5px]">
             <span className="size-[7px] shrink-0 rounded-full bg-[var(--accent-peach)]" />
-            <span className="h-[3.5px] w-[48%] rounded-pill bg-[#1c1518]/50" />
+            <span className="h-[3.5px] w-[48%] rounded-pill bg-ink/50" />
           </div>
           <div className="mt-auto space-y-[4px]">
-            <span className="block h-[3px] w-[72%] rounded-pill bg-[#756b70]/30" />
-            <span className="block h-[3px] w-[54%] rounded-pill bg-[#756b70]/25" />
+            <span className="block h-[3px] w-[72%] rounded-pill bg-ink/30" />
+            <span className="block h-[3px] w-[54%] rounded-pill bg-ink/25" />
           </div>
-          <div className="h-[7px] w-full rounded-[4px] border border-[#efe5df] bg-white" />
+          <div className="h-[7px] w-full rounded-[4px] border border-line bg-panel" />
         </div>
       </div>
     </AuroraFrame>

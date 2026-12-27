@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from "motion/react";
-import { Copy, Info, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from "lucide-react";
+import { Copy, Info, MoveRight, Pencil, Pin, PinOff, Reply, SmilePlus, Sticker, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import type { TextFormatting } from "../../../lib/formatting";
@@ -25,7 +25,9 @@ import {
 import { Avatar } from "../../ui/Avatar";
 import { MessageToolbar, type ToolbarAction } from "../../ui/MessageToolbar";
 import type { LightboxImage } from "./BubbleImage";
-import { MessageBubble } from "./MessageBubble";
+import { MAX_LAZY_MEDIA_BYTES } from "../../../lib/media/attachmentMedia";
+import { saveAttachmentAsSticker } from "../../../lib/stickers/saveAsStickerToast";
+import { MessageBubble, isImageAttachment, isStickerAttachment, isVideoAttachment } from "./MessageBubble";
 import { MessageMeta, messageMetaLabel } from "./MessageMeta";
 
 function isDeletedMessage(message: Message) {
@@ -157,6 +159,9 @@ export interface MessageRowProps {
   readers?: GroupMember[];
   /** Grupos: estado do recibo sem nunca acender `read` sem leitores confirmados. */
   receiptStatus?: MessageStatus;
+  /** Diretório de menções: membros do grupo + DMs visíveis. */
+  mentionMembers?: readonly GroupMember[];
+  onMentionClick?: (handle: string, member: GroupMember | undefined, anchor: DOMRect) => void;
   onReact: (message: Message) => void;
   onReply: (message: Message) => void;
   onTogglePin: (message: Message) => void;
@@ -195,6 +200,8 @@ export const MessageRow = memo(function MessageRow({
   author,
   readers,
   receiptStatus,
+  mentionMembers,
+  onMentionClick,
   onReact,
   onReply,
   onTogglePin,
@@ -306,17 +313,15 @@ export const MessageRow = memo(function MessageRow({
 
   const actions = useMemo<ToolbarAction[]>(() => {
     if (isDeleted) return [];
+    const stickerSource = (message.attachments ?? []).find(
+      (a) =>
+        !!a.url &&
+        (a.sizeBytes == null || a.sizeBytes <= MAX_LAZY_MEDIA_BYTES) &&
+        (isStickerAttachment(a) || isImageAttachment(a) || isVideoAttachment(a)),
+    );
+    // Ordem: responder/reagir → copiar/editar → fixar/encaminhar/detalhes →
+    // eliminar (destrutivo, sempre por último e afastado do Editar).
     return [
-      ...(caps.includes("reactions")
-        ? [
-            {
-              id: "react",
-              label: t("chat.addReaction"),
-              icon: SmilePlus,
-              onSelect: () => onReact(message),
-            } satisfies ToolbarAction,
-          ]
-        : []),
       ...(caps.includes("reply")
         ? [
             {
@@ -328,14 +333,16 @@ export const MessageRow = memo(function MessageRow({
             } satisfies ToolbarAction,
           ]
         : []),
-      {
-        id: "pin",
-        label: pinned ? t("chat.unpinMessage") : t("chat.pinMessage"),
-        icon: pinned ? PinOff : Pin,
-        active: pinned,
-        keepOpen: true,
-        onSelect: () => onTogglePin(message),
-      },
+      ...(caps.includes("reactions")
+        ? [
+            {
+              id: "react",
+              label: t("chat.addReaction"),
+              icon: SmilePlus,
+              onSelect: () => onReact(message),
+            } satisfies ToolbarAction,
+          ]
+        : []),
       {
         id: "copy",
         label: t("chat.copyText"),
@@ -345,18 +352,6 @@ export const MessageRow = memo(function MessageRow({
             .then(() => toast(t("chat.copied")))
             .catch(() => toast(t("chat.clipboardUnavailable")));
         },
-      },
-      {
-        id: "forward",
-        label: t("chat.forward"),
-        icon: MoveRight,
-        onSelect: () => toast(t("chat.forward"), { description: t("chat.forwardDesc") }),
-      },
-      {
-        id: "details",
-        label: t("chat.messageDetails"),
-        icon: Info,
-        onSelect: () => onOpenDetails(message),
       },
       ...(message.side === "out" && caps.includes("edit")
         ? [
@@ -369,6 +364,36 @@ export const MessageRow = memo(function MessageRow({
             } satisfies ToolbarAction,
           ]
         : []),
+      {
+        id: "pin",
+        label: pinned ? t("chat.unpinMessage") : t("chat.pinMessage"),
+        icon: pinned ? PinOff : Pin,
+        active: pinned,
+        keepOpen: true,
+        onSelect: () => onTogglePin(message),
+      },
+      {
+        id: "forward",
+        label: t("chat.forward"),
+        icon: MoveRight,
+        onSelect: () => toast(t("chat.forward"), { description: t("chat.forwardDesc") }),
+      },
+      ...(stickerSource
+        ? [
+            {
+              id: "save-sticker",
+              label: t("chat.saveAsSticker"),
+              icon: Sticker,
+              onSelect: () => void saveAttachmentAsSticker(stickerSource, t),
+            } satisfies ToolbarAction,
+          ]
+        : []),
+      {
+        id: "details",
+        label: t("chat.messageDetails"),
+        icon: Info,
+        onSelect: () => onOpenDetails(message),
+      },
       ...(message.status === "failed"
         ? [
             {
@@ -569,6 +594,8 @@ export const MessageRow = memo(function MessageRow({
                     reduceMotion={reduceMotion}
                     onOpenImage={onOpenImage}
                     exitMotion={aliveTombstoneFrameExit}
+                    mentionMembers={mentionMembers}
+                    onMentionClick={onMentionClick}
                     layout="discord"
                   />
                 </MessageToolbar>
@@ -646,6 +673,8 @@ export const MessageRow = memo(function MessageRow({
                     reduceMotion={reduceMotion}
                     onOpenImage={onOpenImage}
                     exitMotion={aliveTombstoneFrameExit}
+                    mentionMembers={mentionMembers}
+                    onMentionClick={onMentionClick}
                   />
                 </MessageToolbar>
                 <MessageMeta

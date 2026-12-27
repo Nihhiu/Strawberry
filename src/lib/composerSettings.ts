@@ -7,7 +7,7 @@ export const COMPOSER_SETTINGS_STORAGE_KEY = "strawberry-composer-v1";
 export const UNDO_SEND_OPTIONS = [0, 5, 10, 20] as const;
 export type UndoSendSeconds = (typeof UNDO_SEND_OPTIONS)[number];
 
-export const DEFAULT_UNDO_SEND_SECONDS: UndoSendSeconds = 5;
+export const DEFAULT_UNDO_SEND_SECONDS: UndoSendSeconds = 0;
 
 export function isUndoSendSeconds(value: unknown): value is UndoSendSeconds {
   return (UNDO_SEND_OPTIONS as readonly unknown[]).includes(value);
@@ -31,7 +31,19 @@ export const useComposerSettings = create<ComposerSettingsState>()(
     }),
     {
       name: COMPOSER_SETTINGS_STORAGE_KEY,
-      version: 1,
+      version: 2,
+      // v1 defaulted to a 5s delay. Immediate is the default now, so upgrade
+      // stored v1 settings once on first boot (join choice is preserved).
+      migrate: (persistedState) => {
+        const saved = (persistedState ?? {}) as Record<string, unknown>;
+        return {
+          undoSendSeconds: DEFAULT_UNDO_SEND_SECONDS,
+          joinShortMessages:
+            typeof saved.joinShortMessages === "boolean"
+              ? saved.joinShortMessages
+              : false,
+        };
+      },
       partialize: ({ undoSendSeconds, joinShortMessages }) => ({
         undoSendSeconds,
         joinShortMessages,

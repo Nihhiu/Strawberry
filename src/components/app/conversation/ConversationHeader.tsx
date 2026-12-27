@@ -18,6 +18,8 @@ interface ConversationHeaderProps {
   conversation: Conversation;
   caps: Capability[];
   typing: boolean;
+  /** Em grupos: quem está a escrever ("Ana está a escrever"). */
+  typingLabel?: string;
   columnClass: string;
   searchOpen: boolean;
   onToggleSearch: () => void;
@@ -34,6 +36,7 @@ export function ConversationHeader({
   conversation,
   caps,
   typing,
+  typingLabel,
   columnClass,
   searchOpen,
   onToggleSearch,
@@ -54,7 +57,11 @@ export function ConversationHeader({
   const detail = conversationSubtitle(conversation, t("chat.groupCap"), (count) =>
     count === 1 ? t("chat.groupMembersOne") : t("chat.groupMembers", { count }),
   );
-  const statusLabel = typing ? t("chat.typing") : conversation.online ? t("chat.online") : undefined;
+  const statusLabel = typing
+    ? typingLabel || t("chat.typing")
+    : conversation.online
+      ? t("chat.online")
+      : undefined;
 
   // Pessoa da conversa ativa (só DMs ligadas): com 2+ conversas ligadas, o
   // header ganha o seletor compacto para trocar de chat da mesma pessoa. O

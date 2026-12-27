@@ -67,6 +67,7 @@ export function DesktopApp() {
       void import("@tauri-apps/api/window")
         .then(async (m) => {
           const w = m.getCurrentWindow();
+          await w.unminimize().catch(() => undefined);
           await w.show().catch(() => undefined);
           await w.setFocus().catch(() => undefined);
         })

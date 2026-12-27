@@ -82,7 +82,7 @@ export interface ExtensionManifest {
    * Ausente = default da app (10 MiB); a bridge continua a validar o
    * tamanho final (pode rejeitar; o erro aparece na bolha falhada).
    */
-  limits?: { imageBytes?: number };
+  limits?: { imageBytes?: number; mediaBytes?: number; inlineMediaBytes?: number };
   /**
    * Sintaxe de formatação suportada pela plataforma (ex.: WhatsApp usa
    * `*negrito*`, Signal usa `**negrito**`). Opcional: extensões sem este
@@ -180,23 +180,24 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
     }
   }
 
-  let limits: { imageBytes?: number } | undefined;
+  let limits: { imageBytes?: number; mediaBytes?: number; inlineMediaBytes?: number } | undefined;
   if (m.limits !== undefined) {
     if (typeof m.limits !== "object" || m.limits === null || Array.isArray(m.limits)) {
       errors.push('limits tem de ser um objeto (ex.: { "imageBytes": 10485760 }).');
     } else {
       const limitsRaw = m.limits as Record<string, unknown>;
-      const imageBytes = limitsRaw.imageBytes;
       limits = {};
-      if (imageBytes !== undefined) {
+      for (const key of ["imageBytes", "mediaBytes", "inlineMediaBytes"] as const) {
+        const value = limitsRaw[key];
+        if (value === undefined) continue;
         if (
-          typeof imageBytes !== "number" ||
-          !Number.isInteger(imageBytes) ||
-          imageBytes <= 0
+          typeof value !== "number" ||
+          !Number.isInteger(value) ||
+          value <= 0
         ) {
-          errors.push("limits.imageBytes tem de ser um inteiro positivo (bytes).");
+          errors.push(`limits.${key} tem de ser um inteiro positivo (bytes).`);
         } else {
-          limits.imageBytes = imageBytes;
+          limits[key] = value;
         }
       }
     }

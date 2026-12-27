@@ -2,9 +2,11 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useId,
   type CSSProperties,
   type KeyboardEvent,
   type Ref,
@@ -12,10 +14,17 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { Popover } from "radix-ui";
 import {
+  Maximize2,
+  Minimize2,
+  Apple,
+  Cat,
   Clock,
   Combine,
+  Compass,
   FileText,
+  Flag,
   Image as ImageIcon,
+  Lightbulb,
   LoaderCircle,
   Lock,
   Mic,
@@ -23,13 +32,18 @@ import {
   Pause,
   Paperclip,
   Pencil,
+  PersonStanding,
   Play,
+  Plus,
   Reply,
+  Search,
   Send,
+  Shapes,
   Smile,
   Square,
   Timer,
   Trash2,
+  Trophy,
   Video,
   X,
 } from "lucide-react";
@@ -72,7 +86,21 @@ import {
   pendingProgress,
   pendingRemainingSeconds,
 } from "../../../lib/pendingSend";
+import {
+  addRecentEmoji,
+  buildEmojiSearchIndex,
+  containsSkinToneModifier,
+  EMOJI_GROUP_IDS,
+  EMOJI_GROUP_LABEL_KEYS,
+  loadRecentEmojis,
+  matchesSearchQuery,
+  searchEmojiIndex,
+  type EmojiEntry,
+  type EmojiGroupId,
+  type EmojiSearchItem,
+} from "../../../lib/emojis";
 import { Button, IconButton } from "../../ui/Button";
+import { Input } from "../../ui/Input";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from "../../ui/Dropdown";
 import { FocusVapor } from "../../ui/FocusVapor";
@@ -80,14 +108,17 @@ import { FormattingSuggestionPopover } from "../../ui/FormattingSuggestionPopove
 import { Keycap } from "../../ui/Keycap";
 import { ReplyHeader } from "../../ui/ReplyHeader";
 import { SelectionFormatToolbar } from "../../ui/SelectionFormatToolbar";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/Tabs";
 import { Tooltip } from "../../ui/Tooltip";
 import { SpellcheckedTextarea } from "../../spellcheck/SpellcheckedTextarea";
 import type { LightboxImage } from "../chat/BubbleImage";
+import { stickerErrorDescription } from "../../../lib/stickers/saveAsStickerToast";
+import { useStickerLibrary } from "../../../lib/stickers/stickerLibrary";
+import type { StoredStickerMeta } from "../../../lib/stickers/stickerPolicy";
 import {
   compressPendingAttachment,
   pendingFromAttachmentRef,
   pendingFromFile,
+  pendingFromSticker,
   pendingFromVoice,
   restorePendingOriginal,
   toAttachmentRef,
@@ -95,14 +126,30 @@ import {
 } from "./attachments";
 import { ImageLightbox } from "./ImageLightbox";
 import { PendingAttachmentThumbnail } from "./PendingAttachmentThumbnail";
+import { StickerTile } from "./StickerTile";
 import { SchedulePopover } from "./SchedulePopover";
 import { VoiceWave } from "./VoiceWave";
 
-const EMOJIS = [
-  "😀", "😂", "🥰", "😍", "😊", "🙌", "👍",
-  "👏", "🙏", "❤️", "🔥", "✨", "🎉", "💯",
-  "👀", "😅", "🤝", "✅", "📎", "🍓", "☕",
-];
+/** Ícone de cada categoria na rail do picker (ordem = EMOJI_GROUP_IDS). */
+const EMOJI_CATEGORY_ICONS: Record<EmojiGroupId, typeof Smile> = {
+  smileys: Smile,
+  people: PersonStanding,
+  animals: Cat,
+  food: Apple,
+  travel: Compass,
+  activities: Trophy,
+  objects: Lightbulb,
+  symbols: Shapes,
+  flags: Flag,
+};
+
+/** Transição Emoji<->Stickers igual à do Schedule (sugestões<->calendário):
+ * mesma curva expo-out de 280ms também na altura do painel. */
+const EMOJI_PANEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+/** Folga invisível para o anel de foco não ser cortado pelo overflow-hidden. */
+const EMOJI_PANEL_CLIP_PAD = 3;
+
+type EmojiTab = "emoji" | "stickers";
 
 /** Voice-note limits (locked): auto-stop at 5 min, discard under 1 s. */
 const VOICE_MAX_MS = 300_000;
@@ -216,11 +263,115 @@ export function ConversationComposer({
   const videoRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLInputElement>(null);
+  const stickerFileRef = useRef<HTMLInputElement>(null);
   const [sendPulsing, setSendPulsing] = useState(false);
   const sendPulseTimerRef = useRef<number | undefined>(undefined);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiTab, setEmojiTab] = useState<EmojiTab>("emoji");
+  const emojiPickerBaseId = useId();
+  const emojiTabId = `${emojiPickerBaseId}-tab-emoji`;
+  const stickersTabId = `${emojiPickerBaseId}-tab-stickers`;
+  const emojiPanelId = `${emojiPickerBaseId}-panel`;
+  const emojiTabRefs = useRef<Record<EmojiTab, HTMLButtonElement | null>>({
+    emoji: null,
+    stickers: null,
+  });
+  /** Altura natural do painel ativo, para o popover esticar/encolher entre abas. */
+  const [emojiPanelHeight, setEmojiPanelHeight] = useState<number | null>(null);
+  const [emojiQuery, setEmojiQuery] = useState("");
+  const [stickerQuery, setStickerQuery] = useState("");
+  const [emojiCategory, setEmojiCategory] = useState<EmojiGroupId>("smileys");
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
+  // Catálogo completo (~4k emojis) só entra no bundle ao abrir o picker.
+  const [emojiEntries, setEmojiEntries] = useState<EmojiEntry[] | null>(null);
+  const emojiDataRequestedRef = useRef(false);
+  const stickers = useStickerLibrary((s) => s.stickers);
+  const [stickerSaving, setStickerSaving] = useState(false);
+
+  // Biblioteca local carregada sob demanda: só faz falta com o seletor aberto.
+  useEffect(() => {
+    if (!emojiOpen) return;
+    void useStickerLibrary.getState().load();
+    setEmojiQuery("");
+    setStickerQuery("");
+    setEmojiPanelHeight(null);
+  }, [emojiOpen]);
+
+  useEffect(() => {
+    if (!emojiOpen || emojiDataRequestedRef.current) return;
+    emojiDataRequestedRef.current = true;
+    void import("../../../lib/emojiData.generated")
+      .then((mod) => setEmojiEntries(mod.EMOJI_ENTRIES))
+      .catch(() => {
+        emojiDataRequestedRef.current = false;
+      });
+  }, [emojiOpen]);
+
+  // Índice de pesquisa só é construído na primeira pesquisa (não ao abrir).
+  const emojiSearchIndexRef = useRef<EmojiSearchItem[] | null>(null);
+  const emojiSearchResults = useMemo(() => {
+    if (!emojiQuery.trim() || !emojiEntries) return [];
+    emojiSearchIndexRef.current ??= buildEmojiSearchIndex(emojiEntries);
+    return searchEmojiIndex(emojiSearchIndexRef.current, emojiQuery);
+  }, [emojiEntries, emojiQuery]);
+  const categoryEmojis = useMemo(
+    () =>
+      emojiEntries
+        ? emojiEntries.filter(
+            (entry) =>
+              entry.group === emojiCategory &&
+              !containsSkinToneModifier(entry.emoji),
+          )
+        : [],
+    [emojiEntries, emojiCategory],
+  );
+  // Stickers recentes derivam do touch() já existente (lastUsedAt/useCount).
+  const recentStickers = useMemo(
+    () => stickers.filter((sticker) => sticker.useCount > 0).slice(0, 16),
+    [stickers],
+  );
+  const filteredStickers = useMemo(
+    () =>
+      stickerQuery.trim()
+        ? stickers.filter((sticker) => matchesSearchQuery(sticker.name, stickerQuery))
+        : stickers,
+    [stickers, stickerQuery],
+  );
+  // Painel ativo medido sem transforms (offsetHeight), como no Schedule: só o
+  // painel da aba atualizada atualiza a altura alvo do contentor animado.
+  const activeEmojiTabRef = useRef(emojiTab);
+  activeEmojiTabRef.current = emojiTab;
+  const observeEmojiPanel = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const measure = () => {
+      if (activeEmojiTabRef.current === node.dataset.tab) {
+        setEmojiPanelHeight(node.offsetHeight);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  function handleEmojiTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const next: EmojiTab =
+      event.key === "ArrowLeft" || event.key === "Home" ? "emoji" : "stickers";
+    setEmojiTab(next);
+    emojiTabRefs.current[next]?.focus();
+  }
+
   const [trayOpen, setTrayOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [rescheduleId, setRescheduleId] = useState<string | null>(null);
@@ -281,6 +432,65 @@ export function ConversationComposer({
   const voiceConversationRef = useRef(conversation.id);
   const voiceSupported = caps.includes("voiceNotes");
   const showVoiceUI = voiceStarting || voiceState !== "idle";
+  const editorHostRef = useRef<HTMLDivElement>(null);
+  const [editorExpanded, setEditorExpanded] = useState(false);
+  const [editorOverflowing, setEditorOverflowing] = useState(false);
+  const editorVoiceRef = useRef(showVoiceUI);
+  editorVoiceRef.current = showVoiceUI;
+
+  // A mesma textarea permanece montada: preserva seleção, corretor e scroll.
+  // Durante a gravação, a altura atual é congelada, incluindo modo expandido.
+  useLayoutEffect(() => {
+    const node = textareaRef.current;
+    const host = editorHostRef.current;
+    if (!node || !host) return;
+    let frame = 0;
+    const resize = () => {
+      if (editorVoiceRef.current) return;
+      const css = getComputedStyle(node);
+      const line = parseFloat(css.lineHeight) || 21;
+      const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+      const minimum = Math.ceil(line * 2 + padding);
+      const viewport = window.visualViewport?.height ?? window.innerHeight;
+      const maximum = Math.max(minimum, Math.min(editorExpanded ? 440 : 192, viewport * (editorExpanded ? 0.55 : 0.30)));
+      const previousScroll = node.scrollTop;
+      node.style.height = '0px';
+      const natural = node.scrollHeight;
+      const height = Math.max(minimum, Math.min(natural, maximum));
+      node.style.boxSizing = 'border-box';
+      node.style.height = `${height}px`;
+      node.style.overflowY = natural > height + 1 ? 'auto' : 'hidden';
+      node.scrollTop = previousScroll;
+      host.style.height = `${height}px`;
+      setEditorOverflowing(natural > Math.min(192, viewport * 0.30) + 1);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(resize);
+    };
+    resize();
+    let lastWidth = host.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const width = host.getBoundingClientRect().width;
+      if (Math.abs(width - lastWidth) > 0.5) {
+        lastWidth = width;
+        schedule();
+      }
+    });
+    observer.observe(host);
+    window.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('resize', schedule);
+    };
+  }, [draft, editorExpanded, showVoiceUI, conversation.id]);
+
+  useEffect(() => {
+    setEditorExpanded(false);
+  }, [conversation.id]);
 
   function toastVoiceRecorderError(error: unknown) {
     if (error instanceof VoiceRecorderError) {
@@ -1317,6 +1527,7 @@ export function ConversationComposer({
     const end = focused ? (el!.selectionEnd ?? value.length) : value.length;
     const next = value.slice(0, start) + emoji + value.slice(end);
     setDraft(conversation.id, next);
+    setRecentEmojis((prev) => addRecentEmoji(prev, emoji));
     setEmojiOpen(false);
     window.requestAnimationFrame(() => {
       const node = textareaRef.current;
@@ -1368,6 +1579,56 @@ export function ConversationComposer({
     if (files) void addFiles(files);
   }
 
+  /**
+   * Toque num sticker da biblioteca: vira chip pendente (como qualquer
+   * anexo) — nada é enviado até premir Send, para respeitar undo-send/
+   * agendamento. O popover fica aberto para poder juntar mais stickers.
+   */
+  async function insertSticker(sticker: StoredStickerMeta) {
+    if (useAppStore.getState().pendingSends[conversation.id]) return;
+    if (!mediaGate()) return;
+    const blob = await useStickerLibrary.getState().getBlob(sticker.id);
+    if (!blob || !mountedRef.current) return;
+    useStickerLibrary.getState().touch(sticker.id);
+    const pending = pendingFromSticker({
+      blob,
+      name: sticker.name,
+      mimeType: sticker.mimeType,
+      width: sticker.width,
+      height: sticker.height,
+    });
+    const extension = (sticker.mimeType.split("/").pop() || "webp").toUpperCase();
+    setAttachments((prev) => [
+      ...prev,
+      { ...pending, meta: `${t("chat.stickerKindLabel")} · ${extension}` },
+    ]);
+  }
+
+  /** Tile '+': normaliza cada ficheiro uma vez para a biblioteca local. Guardar
+   *  é local, por isso não pede a capability `media` (só o envio a pede). */
+  async function onStickerFilesSelected(files: FileList | null) {
+    if (!files?.length) return;
+    if (useAppStore.getState().pendingSends[conversation.id]) return;
+    setStickerSaving(true);
+    try {
+      for (const file of [...files]) {
+        try {
+          const { created } = await useStickerLibrary.getState().saveFromBlob(file, {
+            name: file.name,
+            mimeType: file.type || undefined,
+          });
+          if (!created) toast(t("chat.stickerAlreadySaved"));
+        } catch (error) {
+          toast(t("chat.stickerSaveError"), {
+            description: stickerErrorDescription(error, t),
+          });
+        }
+      }
+    } finally {
+      setStickerSaving(false);
+    }
+  }
+
   function removePending(id: string) {
     cancelCompression(id);
     compressionTokensRef.current.delete(id);
@@ -1385,7 +1646,7 @@ export function ConversationComposer({
   // plataforma: cada opção abre o seu próprio input escondido (accept/capture
   // diferentes) e tudo converge em `addFiles` → chips pendentes → Send.
   // Nota de voz fica de fora: o composer já tem o botão dedicado de
-  // microfone ao lado do clipe; GIF/Stickers vivem no popover de emojis (tabs).
+  // microfone ao lado do clipe; Stickers vivem no popover de emojis (tab).
   const trayOptions = [
     {
       id: "files",
@@ -1648,6 +1909,16 @@ export function ConversationComposer({
         </span>
 
         <div ref={voiceHostRef} className="focus-gradient relative z-10 rounded-[22px]">
+          <style>{`
+            [data-composer-editor] textarea { scrollbar-width: thin; scrollbar-gutter: stable; overscroll-behavior: contain; }
+            .composer-attachments { max-height: 180px; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
+            .composer-attachments > span { transition: border-color 160ms ease, background-color 160ms ease; }
+            .composer-sheet { transition: border-color 160ms ease, box-shadow 160ms ease; }
+            .composer-sheet:focus-within { border-color: var(--color-berry, #a65379); }
+            @media (prefers-reduced-motion: reduce) {
+              .composer-sheet, .composer-attachments > span { transition: none; }
+            }
+          `}</style>
           <FocusVapor />
           <div className="composer-sheet overflow-hidden rounded-[22px] border border-line-soft bg-panel shadow-card">
             <AnimatePresence initial={false}>
@@ -1686,10 +1957,21 @@ export function ConversationComposer({
             </AnimatePresence>
 
             <div className="relative z-10 bg-panel">
+              <AnimatePresence initial={false}>
               {attachments.length > 0 && (
-                <div className="flex flex-wrap gap-2 px-4 pt-3">
+                <motion.div
+                  key="attachment-tray"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
+                >
+                <div className="composer-attachments flex flex-wrap gap-2 px-4 pt-3" aria-label={t("chat.attachments")}>
+                  <AnimatePresence initial={false} mode="popLayout">
                   {attachments.map((a) => {
                     const isImage = a.kind === "image";
+                    const isSticker = a.kind === "sticker";
                     const isVoice = a.kind === "voice";
                     const compressible =
                       isImage && a.compression !== undefined && a.compression !== "skipped";
@@ -1755,15 +2037,20 @@ export function ConversationComposer({
                           ? (a.compressionError ?? t("chat.compressFailed"))
                           : null;
                     return (
-                      <span
+                      <motion.span
                         key={a.id}
+                        layout={reduceMotion ? false : 'position'}
+                        initial={reduceMotion ? false : { opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.97 }}
+                        transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
                         className={cn(
                           "inline-flex max-w-[260px] items-start gap-2 rounded-[14px] border border-line-soft bg-inset py-1 pl-1 pr-2 text-[11px] text-ink-secondary",
-                          isImage && "w-[260px] max-w-full",
+                          (isImage || isSticker) && "w-[260px] max-w-full",
                           isVoice && "w-[300px] max-w-full",
                         )}
                       >
-                        {isImage || isVoice ? (
+                        {isImage || isSticker || isVoice ? (
                           <PendingAttachmentThumbnail
                             previewUrl={a.previewUrl}
                             originalPreviewUrl={a.originalPreviewUrl}
@@ -1845,11 +2132,14 @@ export function ConversationComposer({
                         >
                           <X className="size-3.5" />
                         </button>
-                      </span>
+                      </motion.span>
                     );
                   })}
+                  </AnimatePresence>
                 </div>
+                </motion.div>
               )}
+              </AnimatePresence>
               {pendingAttachments.length > 0 && (
                 <div className="flex flex-wrap gap-2 px-4 pt-3" aria-label={t("chat.attachments")}>
                   {pendingAttachments.map((a, index) => (
@@ -1863,6 +2153,25 @@ export function ConversationComposer({
                           alt=""
                           className="size-14 shrink-0 rounded-[10px] object-cover"
                         />
+                      ) : a.kind === "sticker" && a.url ? (
+                        a.mimeType?.startsWith("video/") ? (
+                          <video
+                            src={a.url}
+                            aria-hidden
+                            muted
+                            loop
+                            playsInline
+                            autoPlay={!reduceMotion}
+                            preload={reduceMotion ? "metadata" : "auto"}
+                            className="size-14 shrink-0 rounded-[10px] object-contain p-1"
+                          />
+                        ) : (
+                          <img
+                            src={a.url}
+                            alt=""
+                            className="size-14 shrink-0 rounded-[10px] object-contain p-1"
+                          />
+                        )
                       ) : (
                         <span
                           className="flex size-14 shrink-0 items-center justify-center rounded-[10px] bg-panel"
@@ -1887,15 +2196,16 @@ export function ConversationComposer({
                   ))}
                 </div>
               )}
-              {showVoiceUI ? (
-                // Recording bar replaces the textarea in the same sheet
+              <div ref={editorHostRef} data-composer-editor className="relative">
+              {showVoiceUI && (
+                // Recording bar overlays the mounted editor without changing its size
                 // (height matched to the two-row textarea, so no layout
                 // jump); the draft behind it stays untouched throughout.
                 <div
                   role="group"
                   aria-label={t("chat.voiceRecording")}
                   data-paused={voicePaused ? "true" : undefined}
-                  className="voice-recording-bar relative flex min-h-[64px] items-center gap-3 overflow-hidden px-4 pb-1.5 pt-4 sm:min-h-[66px] sm:px-[18px] sm:pt-[18px]"
+                  className="voice-recording-bar absolute inset-0 z-20 flex items-center gap-3 overflow-hidden bg-panel px-4 sm:px-[18px]"
                 >
                   <VoiceWave levelRef={voiceLevelRef} paused={voicePaused} active={showVoiceUI} />
                   <div className="relative z-10 flex w-full items-center gap-3">
@@ -1954,7 +2264,12 @@ export function ConversationComposer({
                     </Button>
                   </div>
                 </div>
-              ) : (
+              )}
+              <div
+                className={showVoiceUI ? "invisible pointer-events-none" : ""}
+                inert={showVoiceUI ? true : undefined}
+                aria-hidden={showVoiceUI ? true : undefined}
+              >
               <SpellcheckedTextarea
                 textareaRef={textareaRef}
                 value={draft}
@@ -1988,6 +2303,28 @@ export function ConversationComposer({
                 aria-label={t("chat.messageAria", { title: conversation.title })}
                 className="block w-full resize-none bg-transparent px-4 pb-1.5 pt-4 text-[14px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none sm:px-[18px] sm:pt-[18px] sm:text-[14.5px]"
               />
+              </div>
+              </div>
+              {(editorOverflowing || editorExpanded) && !showVoiceUI && (
+                <div className="flex justify-end px-4 pb-1">
+                  <button
+                    type="button"
+                    aria-expanded={editorExpanded}
+                    className="focus-aura inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-secondary transition-colors hover:bg-inset hover:text-ink"
+                    onClick={() => {
+                      const node = textareaRef.current;
+                      const selection = node ? [node.selectionStart, node.selectionEnd] : null;
+                      setEditorExpanded(value => !value);
+                      requestAnimationFrame(() => {
+                        node?.focus({ preventScroll: true });
+                        if (node && selection) node.setSelectionRange(selection[0], selection[1]);
+                      });
+                    }}
+                  >
+                    {editorExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                    {editorExpanded ? "Recolher escrita" : "Expandir escrita"}
+                  </button>
+                </div>
               )}
               {formattingAvailable && (
                 <SelectionFormatToolbar
@@ -2088,9 +2425,22 @@ export function ConversationComposer({
                   e.target.value = "";
                 }}
               />
+              {/* Stickers: normaliza para a biblioteca local (sem capability
+                  media); só ao tocar num tile é que entra como anexo pendente. */}
+              <input
+                ref={stickerFileRef}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void onStickerFilesSelected(e.target.files);
+                  e.target.value = "";
+                }}
+              />
               <div
                 className={cn(
-                  "flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5",
+                  "flex min-h-[46px] flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5",
                   // Recording takes over the sheet: the normal actions
                   // (attach/emoji/mic/schedule/send) are inert until the
                   // recording bar's discard/terminate resolves it. The
@@ -2171,50 +2521,404 @@ export function ConversationComposer({
                         sideOffset={10}
                         collisionPadding={12}
                         aria-label={t("chat.emojiPickerAria")}
-                        className="overlay-popover z-[85] rounded-[16px] border border-line bg-panel p-2 shadow-float outline-none"
+                        className="emoji-popover z-[85] rounded-[16px] border border-line bg-panel p-2 outline-none"
                       >
-                        {/* Tipos de conteúdo em `Tabs` da plataforma: Emoji é o separador
-                            ativo e mostra a grelha; GIF e Stickers ficam como triggers
-                            disabled ("em breve" via aria-label, sem title nativo). */}
-                        <Tabs defaultValue="emoji" className="gap-1.5">
-                          <TabsList aria-label={t("chat.emojiTabsAria")} className="w-[252px] p-0.5">
-                            <TabsTrigger
-                              value="emoji"
-                              className="h-[26px] flex-1 justify-center px-2 py-0 text-[11px] leading-none"
+                        {/* Picker com tablist manual e transição de painel igual
+                            à do Schedule (sugestões<->calendário): altura medida
+                            e animada + crossfade com scale/blur entre abas.
+                            Emoji = catálogo Unicode completo (pesquisa bilingue
+                            PT/EN, categorias e recentes); Stickers = biblioteca
+                            local (pesquisa + recentes via lastUsedAt; toque =
+                            chip pendente, popover aberto). Largura fixa 324px. */}
+                        <div className="flex flex-col">
+                          <div
+                            role="tablist"
+                            aria-label={t("chat.emojiTabsAria")}
+                            className="grid w-[324px] max-w-[calc(100vw-24px)] grid-cols-2 gap-0.5 rounded-[11px] border border-line-soft bg-inset p-0.5"
+                          >
+                            <button
+                              ref={(node) => {
+                                emojiTabRefs.current.emoji = node;
+                              }}
+                              type="button"
+                              role="tab"
+                              id={emojiTabId}
+                              aria-selected={emojiTab === "emoji"}
+                              aria-controls={emojiPanelId}
+                              tabIndex={emojiTab === "emoji" ? 0 : -1}
+                              onClick={() => setEmojiTab("emoji")}
+                              onKeyDown={handleEmojiTabKeyDown}
+                              className={cn(
+                                "focus-aura h-7 min-w-0 truncate rounded-[8px] px-2 text-[11.5px] font-medium transition-colors",
+                                emojiTab === "emoji"
+                                  ? "bg-panel text-ink shadow-[0_1px_0_var(--glass-highlight)]"
+                                  : "text-ink-secondary hover:text-ink",
+                              )}
                             >
                               {t("chat.emojiTabEmoji")}
-                            </TabsTrigger>
-                            {[
-                              { value: "gif", label: t("chat.emojiTabGif") },
-                              { value: "stickers", label: t("chat.emojiTabStickers") },
-                            ].map(({ value, label }) => (
-                              <TabsTrigger
-                                key={value}
-                                value={value}
-                                disabled
-                                aria-label={`${label} (${t("chat.comingSoon")})`}
-                                className="h-[26px] flex-1 justify-center px-2 py-0 text-[11px] leading-none"
+                            </button>
+                            <button
+                              ref={(node) => {
+                                emojiTabRefs.current.stickers = node;
+                              }}
+                              type="button"
+                              role="tab"
+                              id={stickersTabId}
+                              aria-selected={emojiTab === "stickers"}
+                              aria-controls={emojiPanelId}
+                              tabIndex={emojiTab === "stickers" ? 0 : -1}
+                              onClick={() => setEmojiTab("stickers")}
+                              onKeyDown={handleEmojiTabKeyDown}
+                              className={cn(
+                                "focus-aura h-7 min-w-0 truncate rounded-[8px] px-2 text-[11.5px] font-medium transition-colors",
+                                emojiTab === "stickers"
+                                  ? "bg-panel text-ink shadow-[0_1px_0_var(--glass-highlight)]"
+                                  : "text-ink-secondary hover:text-ink",
+                              )}
+                            >
+                              {t("chat.emojiTabStickers")}
+                            </button>
+                          </div>
+                          <motion.div
+                            initial={false}
+                            animate={{
+                              height:
+                                emojiPanelHeight != null
+                                  ? emojiPanelHeight + EMOJI_PANEL_CLIP_PAD * 2
+                                  : "auto",
+                            }}
+                            transition={
+                              reduceMotion
+                                ? { duration: 0 }
+                                : { duration: 0.28, ease: EMOJI_PANEL_EASE }
+                            }
+                            className="relative -mx-[3px] -mb-[3px] mt-[5px] min-w-0 overflow-hidden px-[3px] pb-[3px] pt-[3px]"
+                          >
+                            <AnimatePresence initial={false} mode="popLayout">
+                              <motion.div
+                                key={emojiTab}
+                                ref={observeEmojiPanel}
+                                data-tab={emojiTab}
+                                id={emojiPanelId}
+                                role="tabpanel"
+                                aria-labelledby={
+                                  emojiTab === "emoji" ? emojiTabId : stickersTabId
+                                }
+                                initial={
+                                  reduceMotion
+                                    ? false
+                                    : { opacity: 0, filter: "blur(4px)", y: 6, scale: 0.97 }
+                                }
+                                animate={{ opacity: 1, filter: "blur(0px)", y: 0, scale: 1 }}
+                                exit={
+                                  reduceMotion
+                                    ? { opacity: 0, transition: { duration: 0.01 } }
+                                    : {
+                                        opacity: 0,
+                                        filter: "blur(3px)",
+                                        transition: { duration: 0.1, ease: [0.4, 0, 1, 1] },
+                                      }
+                                }
+                                transition={
+                                  reduceMotion
+                                    ? { duration: 0.01 }
+                                    : { duration: 0.28, ease: EMOJI_PANEL_EASE }
+                                }
+                                style={{ transformOrigin: "top center" }}
+                                className="min-w-0"
                               >
-                                {label}
-                              </TabsTrigger>
-                            ))}
-                          </TabsList>
-                          <TabsContent value="emoji">
-                            <div className="grid w-[252px] grid-cols-7 gap-0.5">
-                              {EMOJIS.map((emoji) => (
-                                <button
-                                  key={emoji}
-                                  type="button"
-                                  aria-label={t("chat.insertEmoji", { emoji })}
-                                  onClick={() => insertEmoji(emoji)}
-                                  className="focus-aura inline-flex size-8 items-center justify-center rounded-[9px] text-[17px] leading-none transition-colors hover:bg-inset active:scale-95"
-                                >
-                                  {emoji}
-                                </button>
-                              ))}
+                                {emojiTab === "emoji" ? (
+                            <div className="flex w-[324px] max-w-[calc(100vw-24px)] flex-col gap-1.5">
+                              <Input
+                                leading={<Search aria-hidden />}
+                                inputSize="sm"
+                                value={emojiQuery}
+                                onChange={(event) => setEmojiQuery(event.target.value)}
+                                placeholder={t("chat.emojiSearch")}
+                                aria-label={t("chat.emojiSearch")}
+                              />
+                              <div
+                                className="flex gap-0.5 overflow-x-auto"
+                                role="group"
+                                aria-label={t("chat.emojiCategoriesAria")}
+                              >
+                                {EMOJI_GROUP_IDS.map((groupId) => {
+                                  const Icon = EMOJI_CATEGORY_ICONS[groupId];
+                                  const active =
+                                    emojiCategory === groupId && !emojiQuery;
+                                  return (
+                                    <button
+                                      key={groupId}
+                                      type="button"
+                                      aria-label={t(EMOJI_GROUP_LABEL_KEYS[groupId])}
+                                      aria-pressed={active}
+                                      onClick={() => {
+                                        setEmojiCategory(groupId);
+                                        setEmojiQuery("");
+                                      }}
+                                      className={cn(
+                                        "focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors active:scale-95 [&_svg]:size-4",
+                                        active
+                                          ? "bg-inset text-ink"
+                                          : "text-ink-secondary hover:bg-inset hover:text-ink",
+                                      )}
+                                    >
+                                      <Icon aria-hidden />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="max-h-[248px] overflow-x-hidden overflow-y-auto overscroll-contain">
+                                {emojiQuery.trim() ? (
+                                  emojiSearchResults.length ? (
+                                    <>
+                                      <div className="grid grid-cols-8 gap-0.5">
+                                        {emojiSearchResults.map((entry, index) => (
+                                          <div
+                                            key={entry.emoji}
+                                            className="snap-option"
+                                            style={{ "--i": index } as CSSProperties}
+                                          >
+                                            <button
+                                              type="button"
+                                              aria-label={t("chat.insertEmoji", {
+                                                emoji: entry.emoji,
+                                              })}
+                                              onClick={() => insertEmoji(entry.emoji)}
+                                              className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
+                                            >
+                                              {entry.emoji}
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                      {emojiSearchResults.length >= 240 && (
+                                        <p className="px-1 pb-1 pt-1.5 text-[11px] text-ink-secondary">
+                                          {t("chat.emojiSearchHint")}
+                                        </p>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <p className="px-2 py-3 text-center text-[12px] text-ink-secondary">
+                                      {t("chat.emojiNoResults")}
+                                    </p>
+                                  )
+                                ) : (
+                                  <>
+                                    {recentEmojis.length > 0 && (
+                                      <>
+                                        <p className="px-1 pb-1 pt-0.5 text-[11px] font-medium text-ink-secondary">
+                                          {t("chat.recent")}
+                                        </p>
+                                        <div className="grid grid-cols-8 gap-0.5">
+                                          {recentEmojis.slice(0, 16).map((emoji, index) => (
+                                            <div
+                                              key={emoji}
+                                              className="snap-option"
+                                              style={{ "--i": index } as CSSProperties}
+                                            >
+                                              <button
+                                                type="button"
+                                                aria-label={t("chat.insertEmoji", { emoji })}
+                                                onClick={() => insertEmoji(emoji)}
+                                                className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
+                                              >
+                                                {emoji}
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </>
+                                    )}
+                                    <p
+                                      className={cn(
+                                        "px-1 pb-1 text-[11px] font-medium text-ink-secondary",
+                                        recentEmojis.length > 0 ? "pt-2" : "pt-0.5",
+                                      )}
+                                    >
+                                      {t(EMOJI_GROUP_LABEL_KEYS[emojiCategory])}
+                                    </p>
+                                    <div className="grid grid-cols-8 gap-0.5">
+                                      {categoryEmojis.map((entry, index) => (
+                                        <div
+                                          key={entry.emoji}
+                                          className="snap-option"
+                                          style={{ "--i": index } as CSSProperties}
+                                        >
+                                          <button
+                                            type="button"
+                                            aria-label={t("chat.insertEmoji", {
+                                              emoji: entry.emoji,
+                                            })}
+                                            onClick={() => insertEmoji(entry.emoji)}
+                                            className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
+                                          >
+                                            {entry.emoji}
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
                             </div>
-                          </TabsContent>
-                        </Tabs>
+                                ) : (
+                            <div className="flex w-[324px] max-w-[calc(100vw-24px)] flex-col gap-1.5">
+                              <Input
+                                leading={<Search aria-hidden />}
+                                inputSize="sm"
+                                value={stickerQuery}
+                                onChange={(event) => setStickerQuery(event.target.value)}
+                                placeholder={t("chat.stickerSearch")}
+                                aria-label={t("chat.stickerSearch")}
+                              />
+                              <div className="max-h-[min(240px,var(--radix-popover-content-available-height))] overflow-x-hidden overflow-y-auto overscroll-contain">
+                                {stickers.length === 0 ? (
+                                  <>
+                                    <div className="grid grid-cols-4 gap-1.5">
+                                      <div
+                                        className="snap-option"
+                                        style={{ "--i": 0 } as CSSProperties}
+                                      >
+                                        <button
+                                          type="button"
+                                          aria-label={t("chat.addStickerAria")}
+                                          disabled={stickerSaving}
+                                          onClick={() => stickerFileRef.current?.click()}
+                                          className="focus-aura inline-flex size-[76px] flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-line-soft text-ink-secondary outline-none transition-colors hover:bg-inset hover:text-ink active:scale-95 disabled:pointer-events-none disabled:opacity-60"
+                                        >
+                                          {stickerSaving ? (
+                                            <LoaderCircle
+                                              className="size-4 animate-spin motion-reduce:animate-none"
+                                              aria-hidden
+                                            />
+                                          ) : (
+                                            <Plus className="size-4" aria-hidden />
+                                          )}
+                                          <span className="text-[11px] leading-none">
+                                            {t("chat.addSticker")}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <div
+                                      className="snap-option px-2 pb-1 pt-3 text-center"
+                                      style={{ "--i": 1 } as CSSProperties}
+                                    >
+                                      <p className="text-[13px] font-medium text-ink">
+                                        {t("chat.stickersEmptyTitle")}
+                                      </p>
+                                      <p className="mt-0.5 text-[11px] text-ink-secondary">
+                                        {t("chat.stickersEmptyHint")}
+                                      </p>
+                                    </div>
+                                  </>
+                                ) : stickerQuery.trim() ? (
+                                  filteredStickers.length ? (
+                                    <div className="grid grid-cols-4 gap-1.5">
+                                      {filteredStickers.map((sticker, index) => (
+                                        <div
+                                          key={sticker.id}
+                                          className="snap-option"
+                                          style={{ "--i": index } as CSSProperties}
+                                        >
+                                          <StickerTile
+                                            sticker={sticker}
+                                            reduceMotion={reduceMotion}
+                                            onSelect={(s) => void insertSticker(s)}
+                                          />
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <p className="px-2 py-3 text-center text-[12px] text-ink-secondary">
+                                      {t("chat.stickersNoResults")}
+                                    </p>
+                                  )
+                                ) : (
+                                  <>
+                                    {recentStickers.length > 0 && (
+                                      <>
+                                        <p className="px-1 pb-1 pt-0.5 text-[11px] font-medium text-ink-secondary">
+                                          {t("chat.recent")}
+                                        </p>
+                                        <div className="grid grid-cols-4 gap-1.5">
+                                          {recentStickers.map((sticker, index) => (
+                                            <div
+                                              key={sticker.id}
+                                              className="snap-option"
+                                              style={{ "--i": index } as CSSProperties}
+                                            >
+                                              <StickerTile
+                                                sticker={sticker}
+                                                reduceMotion={reduceMotion}
+                                                onSelect={(s) => void insertSticker(s)}
+                                              />
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </>
+                                    )}
+                                    <div
+                                      className={cn(
+                                        "grid grid-cols-4 gap-1.5",
+                                        recentStickers.length > 0 && "pt-1.5",
+                                      )}
+                                    >
+                                      <div
+                                        className="snap-option"
+                                        style={{ "--i": 0 } as CSSProperties}
+                                      >
+                                        <button
+                                          type="button"
+                                          aria-label={t("chat.addStickerAria")}
+                                          disabled={stickerSaving}
+                                          onClick={() => stickerFileRef.current?.click()}
+                                          className="focus-aura inline-flex size-[76px] flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-line-soft text-ink-secondary outline-none transition-colors hover:bg-inset hover:text-ink active:scale-95 disabled:pointer-events-none disabled:opacity-60"
+                                        >
+                                          {stickerSaving ? (
+                                            <LoaderCircle
+                                              className="size-4 animate-spin motion-reduce:animate-none"
+                                              aria-hidden
+                                            />
+                                          ) : (
+                                            <Plus className="size-4" aria-hidden />
+                                          )}
+                                          <span className="text-[11px] leading-none">
+                                            {t("chat.addSticker")}
+                                          </span>
+                                        </button>
+                                      </div>
+                                      {stickers
+                                        .filter(
+                                          (sticker) =>
+                                                !recentStickers.some(
+                                                  (recent) => recent.id === sticker.id,
+                                                ),
+                                        )
+                                        .map((sticker, index) => (
+                                          <div
+                                            key={sticker.id}
+                                            className="snap-option"
+                                            style={{ "--i": index + 1 } as CSSProperties}
+                                          >
+                                            <StickerTile
+                                              sticker={sticker}
+                                              reduceMotion={reduceMotion}
+                                              onSelect={(s) => void insertSticker(s)}
+                                            />
+                                          </div>
+                                        ))}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                                )}
+                              </motion.div>
+                            </AnimatePresence>
+                          </motion.div>
+                        </div>
                       </Popover.Content>
                     </Popover.Portal>
                   </Popover.Root>

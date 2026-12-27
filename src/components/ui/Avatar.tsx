@@ -1,5 +1,7 @@
 import { useState, type HTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
+import { useInView } from "../../lib/media/useInView";
+import { useResolvedMediaUrl } from "../../lib/media/useResolvedMediaUrl";
 
 const SIZES = {
   xs: "size-6 text-[8px]",
@@ -44,11 +46,17 @@ export function Avatar({
   ...props
 }: AvatarProps) {
   const palette = TONES[tone];
+  const { ref: viewRef, inView } = useInView<HTMLSpanElement>();
+  const media = useResolvedMediaUrl(src, { enabled: inView });
+  const resolvedSrc = media.status === "ready" ? media.src : undefined;
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
-  const showImg = Boolean(src) && failedSrc !== src;
+  // Enquanto a URL lazy (`sbmedia://`) resolve — ou se falhar — ficam as
+  // iniciais, sem flash de imagem partida.
+  const showImg = Boolean(resolvedSrc) && failedSrc !== resolvedSrc;
   return (
     <span className={cn("relative inline-flex shrink-0", className)} {...props}>
       <span
+        ref={viewRef}
         aria-hidden
         className={cn(
           "relative inline-flex items-center justify-center overflow-hidden rounded-full font-mono font-bold tracking-[0.06em] ring-1 ring-black/5",
@@ -62,10 +70,10 @@ export function Avatar({
       >
         {showImg ? (
           <img
-            src={src}
+            src={resolvedSrc}
             alt=""
             className="absolute inset-0 size-full object-cover"
-            onError={() => setFailedSrc(src)}
+            onError={() => setFailedSrc(resolvedSrc)}
           />
         ) : (
           initials

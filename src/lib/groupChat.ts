@@ -5,6 +5,7 @@ import type {
   ConversationMember,
   Message,
   MessageStatus,
+  TypingParticipant,
 } from "./providers/types";
 
 /**
@@ -307,6 +308,84 @@ export function findDirectConversation(
     }
   }
   return best;
+}
+
+function idVariants(id: string): string[] {
+  const raw = id.trim();
+  if (!raw) return [];
+  const user = (raw.split("@")[0] ?? "").split(":")[0] ?? "";
+  const out = new Set<string>([nameKey(raw), nameKey(user)]);
+  for (const variant of [raw, user]) {
+    const digits = variant.replace(/\D/g, "");
+    if (digits.length >= 3) out.add(digits);
+  }
+  return [...out].filter(Boolean);
+}
+
+/**
+ * Atribuição de typing num grupo: cruza os participantes recebidos da bridge
+ * (id/nome do provider) com os membros do grupo, ignorando o próprio
+ * utilizador (o eco da nossa escrita não deve aparecer) e duplicados.
+ */
+export function resolveTypingActors(
+  actors: readonly TypingParticipant[],
+  members: readonly GroupMember[],
+): GroupMember[] {
+  const out: GroupMember[] = [];
+  const seen = new Set<string>();
+  for (const actor of actors) {
+    const actorId = actor.id?.trim() ?? "";
+    let member: GroupMember | undefined;
+    if (actorId) {
+      const wanted = idVariants(actorId);
+      member = members.find((m) =>
+        idVariants(m.id).some((candidate) => wanted.includes(candidate)),
+      );
+    }
+    if (!member && actor.name?.trim()) {
+      const wantedName = nameKey(actor.name);
+      member = members.find(
+        (m) => nameKey(m.name) === wantedName || nameKey(firstName(m.name)) === wantedName,
+      );
+    }
+    const name = actor.name?.trim() || member?.name || actorId;
+    if (!name) continue;
+    const resolved: GroupMember = member
+      ? {
+          ...member,
+          ...(actor.name?.trim() ? { name: actor.name.trim() } : {}),
+          ...(actor.avatarUrl ? { avatarUrl: actor.avatarUrl } : {}),
+        }
+      : {
+          id: actorId || name,
+          name,
+          initials: memberInitials(name),
+          tone: memberTone(actorId || name),
+          ...(actor.avatarUrl ? { avatarUrl: actor.avatarUrl } : {}),
+          isSelf: false,
+        };
+    if (resolved.isSelf) continue;
+    const dedupeKey = nameKey(resolved.id || resolved.name);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(resolved);
+  }
+  return out;
+}
+
+/** Frase do indicador de typing atribuído ("Ana está a escrever", "Ana e …"). */
+export function typingLabelFor(
+  actors: readonly GroupMember[],
+  t: (
+    key: "chat.typingOne" | "chat.typingTwo" | "chat.typingMany",
+    vars?: Record<string, string | number>,
+  ) => string,
+): string {
+  const names = actors.map((actor) => firstName(actor.name) || actor.name).filter(Boolean);
+  if (names.length === 0) return "";
+  if (names.length === 1) return t("chat.typingOne", { name: names[0] });
+  if (names.length === 2) return t("chat.typingTwo", { first: names[0], second: names[1] });
+  return t("chat.typingMany", { first: names[0], count: names.length - 1 });
 }
 
 /**

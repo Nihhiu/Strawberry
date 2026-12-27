@@ -138,6 +138,7 @@ export function ConversationAvatar({
   ringClassName = "border-panel",
   badgeClassName,
   className,
+  showPlatformBadge = true,
 }: {
   conversation: ConversationAvatarSource;
   size?: AvatarSize;
@@ -145,6 +146,8 @@ export function ConversationAvatar({
   ringClassName?: string;
   badgeClassName?: string;
   className?: string;
+  /** Nas informações (drawer) o avatar principal não leva identificador de plataforma. */
+  showPlatformBadge?: boolean;
 }) {
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
@@ -154,11 +157,13 @@ export function ConversationAvatar({
         tone={conversation.tone}
         src={conversation.avatarUrl}
       />
-      <PlatformBadge
-        conversation={conversation}
-        size={badgeSize}
-        className={cn("absolute -bottom-px -right-px border-[1.6px]", ringClassName, badgeClassName)}
-      />
+      {showPlatformBadge && (
+        <PlatformBadge
+          conversation={conversation}
+          size={badgeSize}
+          className={cn("absolute -bottom-px -right-px border-[1.6px]", ringClassName, badgeClassName)}
+        />
+      )}
     </span>
   );
 }
@@ -172,6 +177,7 @@ export function PersonAvatar({
   maxBadges = 3,
   ringClassName = "border-panel",
   className,
+  showBadges = true,
 }: {
   avatar: PersonAvatarView;
   platforms: readonly Conversation[];
@@ -181,8 +187,10 @@ export function PersonAvatar({
   maxBadges?: number;
   ringClassName?: string;
   className?: string;
+  /** Nas informações (drawer) o avatar principal não leva identificadores de plataforma. */
+  showBadges?: boolean;
 }) {
-  const badges = platforms.slice(0, maxBadges);
+  const badges = showBadges ? platforms.slice(0, maxBadges) : [];
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
       <Avatar initials={avatar.initials} size={size} tone={avatar.tone} src={avatar.src} />

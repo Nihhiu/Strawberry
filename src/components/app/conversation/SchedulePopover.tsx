@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -56,8 +57,8 @@ function saveLastScheduleMode(mode: Mode): void {
   }
 }
 
-/** Curva de saída longa, para a altura assentar sem bounce. */
-const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+/** Mesma curva expo-out da cascata do tray de anexos (280 ms), também na altura. */
+const PANEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 /** Folga invisível para o anel de foco não ser cortado pelo overflow-hidden. */
 const PANEL_CLIP_PAD = 3;
 
@@ -410,7 +411,7 @@ export function SchedulePopover({
             // (ex.: clicar Send fecharia o popover e enviaria já).
             if (hasUnsavedChanges) event.preventDefault();
           }}
-          className="overlay-popover z-[85] max-h-[calc(100dvh-24px)] w-[328px] max-w-[calc(100vw-24px)] overflow-x-hidden overflow-y-auto rounded-[16px] border border-line bg-panel p-3 shadow-float outline-none"
+          className="schedule-popover z-[85] max-h-[calc(100dvh-24px)] w-[328px] max-w-[calc(100vw-24px)] overflow-x-hidden overflow-y-auto rounded-[16px] border border-line bg-panel p-3 outline-none"
         >
           <Input
             inputRef={inputRef}
@@ -504,22 +505,20 @@ export function SchedulePopover({
                 initial={
                   reduceMotion
                     ? false
-                    : { opacity: 0, filter: "blur(6px)", scaleY: 0.9, y: 4 }
+                    : { opacity: 0, filter: "blur(4px)", y: 6, scale: 0.97 }
                 }
-                animate={{ opacity: 1, filter: "blur(0px)", scaleY: 1, y: 0 }}
+                animate={{ opacity: 1, filter: "blur(0px)", y: 0, scale: 1 }}
                 exit={
                   reduceMotion
                     ? { opacity: 0, transition: { duration: 0.01 } }
                     : {
                         opacity: 0,
-                        filter: "blur(6px)",
-                        scaleY: 0.92,
-                        y: -3,
-                        transition: { duration: 0.14, ease: "easeIn" },
+                        filter: "blur(3px)",
+                        transition: { duration: 0.1, ease: [0.4, 0, 1, 1] },
                       }
                 }
                 transition={
-                  reduceMotion ? { duration: 0.01 } : { duration: 0.24, ease: PANEL_EASE }
+                  reduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: PANEL_EASE }
                 }
                 style={{ transformOrigin: "top center" }}
                 className="min-w-0"
@@ -530,7 +529,8 @@ export function SchedulePopover({
                       <p
                         id={queryErrorId}
                         role="alert"
-                        className="rounded-[11px] bg-inset px-2.5 py-2 text-[11px] font-medium leading-snug text-error"
+                        className="cascade-option rounded-[11px] bg-inset px-2.5 py-2 text-[11px] font-medium leading-snug text-error"
+                        style={{ "--i": 0 } as CSSProperties}
                       >
                         {t(
                           queryError === "past"
@@ -540,7 +540,12 @@ export function SchedulePopover({
                       </p>
                     ) : trimmedQuery ? (
                       suggestionAt != null ? (
-                        <div role="radiogroup" aria-label={t("schedule.quickLabel")}>
+                        <div
+                          role="radiogroup"
+                          aria-label={t("schedule.quickLabel")}
+                          className="cascade-option"
+                          style={{ "--i": 0 } as CSSProperties}
+                        >
                           <ScheduleOptionButton
                             label={formatScheduleLabel(suggestionAt, now, language)}
                             hint={formatScheduleRelative(suggestionAt, now, language)}
@@ -554,7 +559,8 @@ export function SchedulePopover({
                         {hasCustomSelection && selectedAt != null && (
                           <div
                             aria-current="true"
-                            className="flex h-9 w-full min-w-0 select-none items-center justify-between gap-2 rounded-[11px] border border-berry/45 bg-berry/[0.06] px-2.5 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
+                            className="cascade-option flex h-9 w-full min-w-0 select-none items-center justify-between gap-2 rounded-[11px] border border-berry/45 bg-berry/[0.06] px-2.5 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
+                            style={{ "--i": 0 } as CSSProperties}
                           >
                             <span className="min-w-0 truncate text-[12px] font-medium leading-none text-berry">
                               {formatScheduleLabel(selectedAt, now, language)}
@@ -569,31 +575,45 @@ export function SchedulePopover({
                           aria-label={t("schedule.quickLabel")}
                           className="grid grid-cols-2 gap-1.5"
                         >
-                          {presets.map((preset) => {
+                          {presets.map((preset, index) => {
                             const active = selectedAt === preset.at;
                             return (
-                              <button
+                              <div
                                 key={preset.id}
-                                type="button"
-                                role="radio"
-                                aria-checked={active}
-                                onClick={() => handleOptionSelect(preset.at)}
-                                className={cn(
-                                  "focus-aura inline-flex h-8 min-w-0 select-none items-center justify-center rounded-[10px] border px-2 text-[11.5px] font-medium transition-colors active:scale-[0.985]",
-                                  active
-                                    ? "border-berry/45 bg-berry/[0.06] text-berry shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
-                                    : "border-line-soft bg-panel text-ink-secondary hover:bg-inset hover:text-ink",
-                                )}
+                                className="cascade-option"
+                                style={
+                                  {
+                                    "--i": index + (hasCustomSelection ? 1 : 0),
+                                  } as CSSProperties
+                                }
                               >
-                                <span className="truncate">{t(PRESET_KEYS[preset.id])}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => handleOptionSelect(preset.at)}
+                                  className={cn(
+                                    "focus-aura inline-flex h-8 w-full min-w-0 select-none items-center justify-center rounded-[10px] border px-2 text-[11.5px] font-medium transition-colors active:scale-[0.985]",
+                                    active
+                                      ? "border-berry/45 bg-berry/[0.06] text-berry shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent-berry)_24%,transparent)]"
+                                      : "border-line-soft bg-panel text-ink-secondary hover:bg-inset hover:text-ink",
+                                  )}
+                                >
+                                  <span className="truncate">{t(PRESET_KEYS[preset.id])}</span>
+                                </button>
+                              </div>
                             );
                           })}
                         </div>
                         {selectionPast && (
                           <p
                             role="alert"
-                            className="px-0.5 text-[11px] font-medium leading-snug text-error"
+                            className="cascade-option px-0.5 text-[11px] font-medium leading-snug text-error"
+                            style={
+                              {
+                                "--i": presets.length + (hasCustomSelection ? 1 : 0),
+                              } as CSSProperties
+                            }
                           >
                             {t("schedule.errorPast")}
                           </p>
@@ -603,13 +623,18 @@ export function SchedulePopover({
                   </div>
                 ) : (
                   <div className="min-w-0">
-                    <Calendar
-                      selected={selectedDate}
-                      onSelect={handleCalendarSelect}
-                      minDate={minDate}
-                      language={language}
-                    />
-                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-line-soft pt-2">
+                    <div className="cascade-option" style={{ "--i": 0 } as CSSProperties}>
+                      <Calendar
+                        selected={selectedDate}
+                        onSelect={handleCalendarSelect}
+                        minDate={minDate}
+                        language={language}
+                      />
+                    </div>
+                    <div
+                      className="cascade-option mt-2 flex items-center justify-between gap-2 border-t border-line-soft pt-2"
+                      style={{ "--i": 1 } as CSSProperties}
+                    >
                       <label
                         htmlFor={timeId}
                         className="shrink-0 text-[11px] font-medium text-ink-secondary"
@@ -649,7 +674,8 @@ export function SchedulePopover({
                       <p
                         id={timeErrorId}
                         role="alert"
-                        className="mt-1.5 px-0.5 text-[11px] font-medium leading-snug text-error"
+                        className="cascade-option mt-1.5 px-0.5 text-[11px] font-medium leading-snug text-error"
+                        style={{ "--i": 2 } as CSSProperties}
                       >
                         {timeError ? t("schedule.errorTime") : t("schedule.errorPast")}
                       </p>

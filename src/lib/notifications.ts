@@ -40,11 +40,14 @@ function isWindowsRuntime(): boolean {
 interface NotificationsState {
   enabled: boolean;
   osEnabled: boolean;
+  /** Fechar a janela esconde para a bandeja e mantém a app a correr (desktop). */
+  keepRunningInBackground: boolean;
   showPreview: boolean;
   badgeEnabled: boolean;
   sound: NotificationSound;
   setEnabled: (v: boolean) => void;
   setOsEnabled: (v: boolean) => void;
+  setKeepRunningInBackground: (v: boolean) => void;
   setShowPreview: (v: boolean) => void;
   setBadgeEnabled: (v: boolean) => void;
   setSound: (v: NotificationSound) => void;
@@ -75,27 +78,37 @@ export const useNotificationsStore = create<NotificationsState>()(
     (set) => ({
       enabled: true,
       osEnabled: false,
+      keepRunningInBackground: true,
       showPreview: true,
       badgeEnabled: true,
       sound: "strawberry-1",
       setEnabled: (enabled) => set({ enabled }),
       setOsEnabled: (osEnabled) => set({ osEnabled }),
+      setKeepRunningInBackground: (keepRunningInBackground) => set({ keepRunningInBackground }),
       setShowPreview: (showPreview) => set({ showPreview }),
       setBadgeEnabled: (badgeEnabled) => set({ badgeEnabled }),
       setSound: (sound) => set({ sound }),
     }),
     {
       name: "strawberry-notifications-v1",
-      version: 2,
+      version: 3,
       // No Windows "system" é silencioso (o plugin silencia o toast sem `sound`),
       // por isso instalações que nunca mudaram o som passam a ouvir Strawberry.
       migrate: (persisted, version) => {
         const s = (persisted ?? {}) as Record<string, unknown>;
         return version < 2 && s.sound === "system" ? { ...s, sound: "strawberry-1" } : s;
       },
-      partialize: ({ enabled, osEnabled, showPreview, badgeEnabled, sound }) => ({
+      partialize: ({
         enabled,
         osEnabled,
+        keepRunningInBackground,
+        showPreview,
+        badgeEnabled,
+        sound,
+      }) => ({
+        enabled,
+        osEnabled,
+        keepRunningInBackground,
         showPreview,
         badgeEnabled,
         sound,
@@ -106,6 +119,10 @@ export const useNotificationsStore = create<NotificationsState>()(
           ...current,
           enabled: typeof s.enabled === "boolean" ? s.enabled : current.enabled,
           osEnabled: typeof s.osEnabled === "boolean" ? s.osEnabled : current.osEnabled,
+          keepRunningInBackground:
+            typeof s.keepRunningInBackground === "boolean"
+              ? s.keepRunningInBackground
+              : current.keepRunningInBackground,
           showPreview: typeof s.showPreview === "boolean" ? s.showPreview : current.showPreview,
           badgeEnabled: typeof s.badgeEnabled === "boolean" ? s.badgeEnabled : current.badgeEnabled,
           sound: migrateSound(s),
@@ -348,10 +365,11 @@ function showToast(
   toast(title, {
     ...(toastId ? { id: toastId } : {}),
     description: body,
+    ...(onOpen ? { duration: 9000 } : {}),
     // preventDefault: sem isto o Sonner fecha o popup ao clicar na ação.
     action: onOpen
       ? {
-          label: lang === "en" ? "Open" : "Abrir",
+          label: lang === "en" ? "Open chat" : "Abrir chat",
           onClick: (e) => {
             e.preventDefault();
             onOpen();

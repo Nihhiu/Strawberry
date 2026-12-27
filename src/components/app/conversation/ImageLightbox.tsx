@@ -8,14 +8,17 @@ import {
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Dialog } from "radix-ui";
-import { Download, Minus, Plus, X } from "lucide-react";
+import { Download, Image as ImageIcon, Minus, Plus, Sticker, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import { useResolvedMediaUrl } from "../../../lib/media/useResolvedMediaUrl";
 import {
   upscaleImage,
   type UpscaleResult,
 } from "../../../lib/media/upscaleImage";
+import { saveAttachmentFromUrl } from "../../../lib/saveAttachment";
+import { saveAttachmentAsSticker } from "../../../lib/stickers/saveAsStickerToast";
 import { IconButton } from "../../ui/Button";
 import type { LightboxImage } from "../chat/BubbleImage";
 
@@ -106,11 +109,16 @@ function LightboxBody({
   reduceMotion: boolean;
 }) {
   const { t } = useI18n();
+  const media = useResolvedMediaUrl(image.url, { sizeBytes: image.sizeBytes });
+  const resolvedUrl = media.status === "ready" ? media.src : undefined;
   const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 });
   const [natural, setNatural] = useState<Size | null>(null);
   const [stage, setStage] = useState<Size | null>(null);
   const [upscaled, setUpscaled] = useState<UpscaleResult | null>(null);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const imageFailed = resolvedUrl != null && failedUrl === resolvedUrl;
+  const usableUrl = resolvedUrl && !imageFailed ? resolvedUrl : undefined;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
@@ -212,7 +220,7 @@ function LightboxBody({
 
   // Upscale em canvas (resample "high" + unsharp) depois do zoom assentar.
   useEffect(() => {
-    if (!natural || effectiveZoom <= 1.01) {
+    if (!usableUrl || !natural || effectiveZoom <= 1.01) {
       upscaledRef.current?.revoke();
       upscaledRef.current = null;
       setUpscaled(null);
@@ -220,7 +228,7 @@ function LightboxBody({
     }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void upscaleImage(image.url, effectiveZoom, controller.signal)
+      void upscaleImage(usableUrl, effectiveZoom, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) {
             result?.revoke();
@@ -239,7 +247,7 @@ function LightboxBody({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [image.url, effectiveZoom, natural]);
+  }, [usableUrl, effectiveZoom, natural]);
 
   useEffect(
     () => () => {
@@ -323,21 +331,23 @@ function LightboxBody({
   }, [stepZoom, resetZoom, view.zoom, clampPan]);
 
   const download = async () => {
-    // `download` cross-origin é ignorado pelo browser:
-    // descarrega para blob e dispara o download local.
+    if (!resolvedUrl) {
+      toast(t("chat.download"), { description: t("chat.downloadErrorDesc") });
+      return;
+    }
     try {
-      const res = await fetch(image.url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = objectUrl;
-      link.download = image.name;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      const savedPath = await saveAttachmentFromUrl(resolvedUrl, image.name);
+      if (savedPath) {
+        toast(t("chat.download"), { description: t("chat.downloadSavedDesc", { path: savedPath }) });
+      }
     } catch {
       toast(t("chat.download"), { description: t("chat.downloadErrorDesc") });
     }
+  };
+
+  const retryImage = () => {
+    setFailedUrl(null);
+    media.retry();
   };
 
   return (
@@ -392,9 +402,24 @@ function LightboxBody({
             className="border border-white/15 bg-black/25"
             aria-label={t("chat.downloadAria", { name: image.name })}
             tooltip={t("chat.download")}
+            disabled={!resolvedUrl}
             onClick={download}
           >
             <Download className="size-4" />
+          </IconButton>
+          <IconButton
+            variant="inverse"
+            size="sm"
+            className="border border-white/15 bg-black/25"
+            aria-label={t("chat.saveAsStickerAria", { name: image.name })}
+            tooltip={t("chat.saveAsSticker")}
+            disabled={!resolvedUrl}
+            onClick={() => {
+              if (!resolvedUrl) return;
+              void saveAttachmentAsSticker({ url: resolvedUrl, name: image.name }, t);
+            }}
+          >
+            <Sticker className="size-4" />
           </IconButton>
           <Dialog.Close asChild>
             <IconButton
@@ -427,25 +452,57 @@ function LightboxBody({
         )}
       >
         <div className="absolute inset-0 flex items-center justify-center">
-          <img
-            src={upscaled?.url ?? image.url}
-            alt={image.name}
-            draggable={false}
-            onLoad={(event) => {
-              if (upscaled) return;
-              const el = event.currentTarget;
-              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                setNatural({ width: el.naturalWidth, height: el.naturalHeight });
-              }
-            }}
-            className="max-w-none shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
-            style={{
-              width: baseWidth || undefined,
-              height: baseHeight || undefined,
-              transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
-              transition: reduceMotion || dragging ? "none" : "transform 110ms ease-out",
-            }}
-          />
+          {usableUrl ? (
+            <img
+              src={upscaled?.url ?? usableUrl}
+              alt={image.name}
+              draggable={false}
+              onLoad={(event) => {
+                if (upscaled) return;
+                const el = event.currentTarget;
+                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  setNatural({ width: el.naturalWidth, height: el.naturalHeight });
+                }
+              }}
+              onError={() => setFailedUrl(usableUrl)}
+              className="max-w-none shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
+              style={{
+                width: baseWidth || undefined,
+                height: baseHeight || undefined,
+                transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
+                transition: reduceMotion || dragging ? "none" : "transform 110ms ease-out",
+              }}
+            />
+          ) : (
+            <span className="flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-white/75">
+              <ImageIcon
+                className={cn(
+                  "size-6 text-white/60",
+                  !imageFailed &&
+                    media.status !== "failed" &&
+                    media.status !== "too-large" &&
+                    "animate-pulse",
+                )}
+                aria-hidden
+              />
+              {imageFailed || media.status === "failed" ? (
+                <>
+                  <span>{t("people.filesPreviewUnavailable")}</span>
+                  <button
+                    type="button"
+                    className="focus-aura text-[11.5px] font-semibold text-white/85 underline"
+                    onClick={retryImage}
+                  >
+                    {t("chat.tryAgain")}
+                  </button>
+                </>
+              ) : media.status === "too-large" ? (
+                <span>{t("people.filesPreviewUnavailable")}</span>
+              ) : (
+                <span className="animate-pulse">{image.name}</span>
+              )}
+            </span>
+          )}
         </div>
         {upscaled && (
           <span className="pointer-events-none absolute right-2.5 top-2.5 rounded-[7px] bg-black/50 px-2 py-1 font-mono text-[9.5px] font-medium text-white/75">

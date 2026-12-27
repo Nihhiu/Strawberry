@@ -25,7 +25,7 @@ export interface PendingAttachment {
   id: string;
   name: string;
   meta: string;
-  kind?: "image" | "audio" | "voice" | "video" | "file";
+  kind?: "image" | "audio" | "voice" | "video" | "file" | "sticker";
   mimeType?: string;
   durationMs?: number;
   /** Picos normalizados (0..1) da nota de voz já gravada (só `kind: "voice"`). */
@@ -234,6 +234,36 @@ export function pendingFromVoice(recording: PendingFromVoiceInput): PendingAttac
     sizeBytes: blob.size,
     previewUrl: URL.createObjectURL(blob),
     effectiveBlob: blob,
+  };
+}
+
+export interface PendingFromStickerInput {
+  blob: Blob;
+  name: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * Anexo pendente a partir de um sticker já normalizado da biblioteca local.
+ * Tal como a nota de voz: `effectiveBlob` direto, sem File e sem compressão
+ * (já nasceu ≤512 px) — o `previewUrl` (blob:) é revogado com os restantes
+ * pendentes na remoção/envio.
+ */
+export function pendingFromSticker(sticker: PendingFromStickerInput): PendingAttachment {
+  const mimeType = sticker.mimeType.split(";")[0]?.trim().toLowerCase();
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: sticker.name,
+    meta: formatFileMeta(mimeType || sticker.blob.type, sticker.blob.size),
+    kind: "sticker",
+    mimeType: mimeType || sticker.blob.type || undefined,
+    sizeBytes: sticker.blob.size,
+    width: sticker.width,
+    height: sticker.height,
+    previewUrl: URL.createObjectURL(sticker.blob),
+    effectiveBlob: sticker.blob,
   };
 }
 

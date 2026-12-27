@@ -1,16 +1,19 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 mod app_badge;
+mod background;
 mod native_email;
 mod native_matrix;
 mod native_telegram;
@@ -423,6 +426,7 @@ fn spawn_bridge_stdio(
     if let Some(stdout) = child.stdout.take() {
         let pending_thread = Arc::clone(&pending);
         let event_name = bridge_event_name(id);
+        let account_id = id.to_string();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -448,7 +452,11 @@ fn spawn_bridge_stdio(
                     }
                 } else if v.get("method").and_then(|m| m.as_str()) == Some("event") {
                     if let Some(params) = v.get("params").cloned() {
-                        let _ = app.emit(&event_name, params);
+                        let _ = app.emit(&event_name, params.clone());
+                        // Com o WebView destruído (modo de fundo) o frontend
+                        // não recebe o evento: o supervisor Rust conta as não
+                        // lidas, atualiza a bandeja e notifica o SO.
+                        background::handle_bridge_event(&app, &account_id, &params);
                     }
                 }
             }
@@ -480,6 +488,41 @@ fn kill_child_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Pára todas as bridges geridas (árvore de processos ou threads nativas).
+/// Partilhado pelo fecho da app e pela preparação de uma actualização.
+fn stop_all_bridges(bridges: &Bridges) {
+    if let Ok(mut map) = bridges.procs.lock() {
+        for (_, proc_) in map.drain() {
+            match proc_ {
+                BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
+                BridgeProc::NativeTelegram { stop, .. }
+                | BridgeProc::NativeMatrix { stop, .. }
+                | BridgeProc::NativeEmail { stop, .. } => {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+}
+
+/// Preparação para instalar uma actualização: marca "a sair de propósito"
+/// (para o modo de fundo não bloquear a saída nem o relaunch via
+/// single-instance) e pára as bridges. É precisa porque o instalador no
+/// Windows termina o processo sem passar por `RunEvent::Exit` — sem isto
+/// ficariam processos Node órfãos com locks de sessão. Idempotente.
+#[tauri::command]
+fn prepare_for_update(app: AppHandle, bridges: State<'_, Bridges>) -> Result<(), String> {
+    let bridges = bridges.inner();
+    let _lifecycle = bridges
+        .lifecycle
+        .lock()
+        .map_err(|_| "estado bloqueado".to_string())?;
+    background::begin_quit(&app);
+    app_badge::clear_app_badge(&app);
+    stop_all_bridges(bridges);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1037,6 +1080,284 @@ fn download_extension_package(url: String) -> Result<String, String> {
     Ok(encode_base64(&buf))
 }
 
+/// Nome de ficheiro seguro para um anexo guardado: só o último segmento do
+/// caminho (sem pastas nem unidades), sem caracteres de controlo nem os
+/// reservados do Windows (`<>:"/\|?*`), sem pontos/espaços finais e longe do
+/// limite de 255 bytes (trunca a base, mantendo a extensão).
+fn sanitize_attachment_name(name: &str) -> Result<String, String> {
+    let last = name.replace('\\', "/");
+    let last = last.rsplit('/').next().unwrap_or_default();
+    let mut clean: String = last
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .collect();
+    while clean.ends_with(['.', ' ']) {
+        clean.pop();
+    }
+    if clean.is_empty() || clean == "." || clean == ".." {
+        return Err("nome de anexo inválido".into());
+    }
+    // Nomes reservados do Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+    let stem_upper = clean.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(stem_upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem_upper.starts_with("COM") || stem_upper.starts_with("LPT"))
+            && stem_upper.len() == 4
+            && matches!(stem_upper.chars().last(), Some('1'..='9')));
+    if reserved {
+        clean = format!("_{clean}");
+    }
+    if clean.len() > 255 {
+        let path = Path::new(&clean);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let budget = 255_usize.saturating_sub(ext.len() + usize::from(!ext.is_empty()));
+        let stem: String = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .chars()
+            .take(budget)
+            .collect();
+        clean = if ext.is_empty() {
+            stem
+        } else {
+            format!("{stem}.{ext}")
+        };
+        while clean.ends_with(['.', ' ']) {
+            clean.pop();
+        }
+        if clean.is_empty() {
+            return Err("nome de anexo inválido".into());
+        }
+    }
+    Ok(clean)
+}
+
+/// Guarda um anexo descarregado na pasta de anexos da app
+/// (`<app_data_dir>/attachments/`), em vez de o deixar ir para a pasta de
+/// transferências do sistema. O conteúdo chega em base64 (mesmo codec dos
+/// pacotes de extensão); o núcleo valida tudo antes de escrever — o nome é
+/// sanitizado e, se já existir um ficheiro com o mesmo nome, grava-se com
+/// ` (1)`, ` (2)`, … antes da extensão. Devolve o caminho final gravado.
+#[tauri::command]
+fn save_attachment(name: String, content_base64: String) -> Result<String, String> {
+    const MAX_ATTACHMENT_BYTES: usize = 1024 * 1024 * 1024;
+    let file_name = sanitize_attachment_name(&name)?;
+    let data = decode_base64(&content_base64)?;
+    if data.len() > MAX_ATTACHMENT_BYTES {
+        return Err("anexo excede 1 GB".into());
+    }
+    let root = app_data_root()?;
+    let dir = root.join("attachments");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("criar pasta de anexos falhou ({}): {e}", dir.display()))?;
+
+    let path = Path::new(&file_name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("anexo");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let mut candidate = dir.join(&file_name);
+    let mut n = 1u32;
+    while candidate.exists() {
+        candidate = dir.join(if ext.is_empty() {
+            format!("{stem} ({n})")
+        } else {
+            format!("{stem} ({n}).{ext}")
+        });
+        n += 1;
+    }
+    std::fs::write(&candidate, &data)
+        .map_err(|e| format!("guardar anexo falhou ({}): {e}", candidate.display()))?;
+    Ok(strip_verbatim_prefix(candidate).display().to_string())
+}
+
+/// Limites da cache local de media das bridges (Bridge v1.7): a bridge
+/// escreve o anexo em `session/media/` e a app copia-o para uma cache própria
+/// servida pelo asset protocol — o JSON-RPC nunca transporta bytes/base64.
+const MAX_STAGED_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
+const MEDIA_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const MEDIA_CACHE_GRACE: Duration = Duration::from_secs(600);
+
+#[derive(serde::Serialize)]
+struct StagedMedia {
+    path: String,
+    version: u64,
+    size_bytes: u64,
+}
+
+fn safe_cache_segment(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if s.is_empty() || s.chars().all(|c| c == '.') {
+        "conta".to_string()
+    } else {
+        s
+    }
+}
+
+fn normalize_media_rel_path(relative_path: &str) -> Result<String, String> {
+    let normalized = relative_path.trim().replace('\\', "/");
+    if normalized.is_empty()
+        || normalized.len() > 512
+        || normalized.starts_with('/')
+        || normalized.contains(':')
+    {
+        return Err("caminho de media inválido".into());
+    }
+    let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() < 2
+        || segments[0] != "media"
+        || segments.iter().any(|s| *s == "." || *s == "..")
+    {
+        return Err("caminho de media fora de session/media recusado".into());
+    }
+    Ok(segments.join("/"))
+}
+
+fn session_dir_for_account(account_id: &str, bridges: &Bridges) -> Result<PathBuf, String> {
+    if let Ok(specs) = bridges.specs.lock() {
+        if let Some(dir) = specs
+            .get(account_id)
+            .and_then(|s| s.session_dir.as_ref())
+            .map(PathBuf::from)
+        {
+            return Ok(dir);
+        }
+    }
+    let root = app_data_root()?;
+    Ok(root
+        .join(".strawberry-bridges")
+        .join("sessions")
+        .join(safe_cache_segment(account_id)))
+}
+
+/// Bridge v1.7: copia um ficheiro devolvido por `getMediaFile` (relativo à
+/// sessão da conta, sempre dentro de `media/`) para a cache da app e devolve
+/// o caminho absoluto para o frontend servir via `convertFileSrc`.
+#[tauri::command]
+fn stage_bridge_media(
+    account_id: String,
+    relative_path: String,
+    bridges: State<'_, Bridges>,
+) -> Result<StagedMedia, String> {
+    let rel = normalize_media_rel_path(&relative_path)?;
+    let session_dir = session_dir_for_account(&account_id, &bridges)?;
+    let media_dir = session_dir.join("media");
+    let media_dir_canon = media_dir
+        .canonicalize()
+        .map_err(|e| format!("pasta media da sessão inválida: {e}"))?;
+    let file_canon = session_dir
+        .join(&rel)
+        .canonicalize()
+        .map_err(|e| format!("ficheiro de media não encontrado: {e}"))?;
+    if !file_canon.starts_with(&media_dir_canon) || !file_canon.is_file() {
+        return Err("ficheiro de media fora de session/media recusado".into());
+    }
+    let meta = std::fs::metadata(&file_canon).map_err(|e| format!("media inválida: {e}"))?;
+    let size = meta.len();
+    if size > MAX_STAGED_MEDIA_BYTES {
+        return Err(format!("media excede o limite de {} MiB", MAX_STAGED_MEDIA_BYTES / 1048576));
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut hasher = DefaultHasher::new();
+    rel.hash(&mut hasher);
+    size.hash(&mut hasher);
+    modified.hash(&mut hasher);
+    let digest = hasher.finish();
+    let ext: String = file_canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("bin")
+        .to_ascii_lowercase();
+    let cache_root = app_data_root()?.join("media-cache");
+    let dir = cache_root.join(safe_cache_segment(&account_id));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("criar cache de media falhou ({}): {e}", dir.display()))?;
+    let dest = dir.join(format!("{digest:016x}-{size}.{ext}"));
+    if !dest.exists() {
+        let tmp = dir.join(format!("{digest:016x}-{size}.{ext}.tmp"));
+        std::fs::copy(&file_canon, &tmp)
+            .map_err(|e| format!("copiar media para cache falhou: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("mover media para cache falhou: {e}"));
+        }
+        prune_media_cache_dir(&dir);
+    }
+    Ok(StagedMedia {
+        path: strip_verbatim_prefix(dest).display().to_string(),
+        version: digest,
+        size_bytes: size,
+    })
+}
+
+fn prune_media_cache_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let now = SystemTime::now();
+    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        total = total.saturating_add(meta.len());
+        files.push((path, modified, meta.len()));
+    }
+    if total <= MEDIA_CACHE_MAX_BYTES {
+        return;
+    }
+    files.sort_by_key(|(_, modified, _)| *modified);
+    for (path, modified, len) in files {
+        if total <= MEDIA_CACHE_MAX_BYTES {
+            break;
+        }
+        let fresh = now
+            .duration_since(modified)
+            .map(|age| age < MEDIA_CACHE_GRACE)
+            .unwrap_or(false);
+        if fresh {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+/// Limpa a cache de media da app (conta específica ou todas).
+#[tauri::command]
+fn clear_bridge_media_cache(account_id: Option<String>) -> Result<(), String> {
+    let cache_root = app_data_root()?.join("media-cache");
+    match account_id {
+        Some(account) => {
+            let dir = cache_root.join(safe_cache_segment(&account));
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("limpar cache de media falhou: {e}")),
+            }
+        }
+        None => {
+            match std::fs::remove_dir_all(&cache_root) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("limpar cache de media falhou: {e}")),
+            }
+            let _ = std::fs::create_dir_all(&cache_root);
+            Ok(())
+        }
+    }
+}
+
 /// Path seguro dentro do pacote: mesmo contrato do zip.ts (relativo, sem
 /// ".."/".", sem absolutos nem unidades).
 fn validate_import_path(path: &str) -> Result<(), String> {
@@ -1177,16 +1498,49 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
+        // Tem de ser o primeiro plugin: um segundo arranque reabre a janela
+        // da instância que já está na bandeja em vez de duplicar a app.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_notification::init());
+    // Actualização automática: só desktop (no mobile estes plugins não
+    // actuam; o frontend também guarda a chamada por plataforma/produção).
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+    let app = builder
         .setup(|app| {
             init_app_data_root(&app.handle()).map_err(|e| {
                 std::io::Error::new(std::io::ErrorKind::Other, e)
             })?;
+            // Media das bridges stdio é servida como ficheiro local (asset://)
+            // a partir de uma cache gerida pela app — nunca base64 pelo RPC.
+            if let Ok(root) = app_data_root() {
+                let media_cache = root.join("media-cache");
+                if let Err(e) = std::fs::create_dir_all(&media_cache) {
+                    eprintln!("[media] criar cache de media falhou: {e}");
+                } else if let Err(e) = app.asset_protocol_scope().allow_directory(&media_cache, true) {
+                    eprintln!("[media] permitir cache de media no asset protocol falhou: {e}");
+                }
+            }
+            // Bandeja do sistema para o modo de fundo (desktop). Se falhar
+            // (ex.: ambiente sem bandeja), fechar a janela termina como antes.
+            match background::setup_tray(app.handle()) {
+                Ok(()) => {
+                    if let Some(state) = app.try_state::<background::BackgroundState>() {
+                        state.mark_tray_ready();
+                    }
+                }
+                Err(e) => eprintln!("[background] bandeja indisponível: {e}"),
+            }
             Ok(())
         })
         .manage(Bridges::new())
+        .manage(background::BackgroundState::default())
         .invoke_handler(tauri::generate_handler![
             start_bridge,
             stop_bridge,
@@ -1194,32 +1548,51 @@ pub fn run() {
             bridge_logs,
             bridge_rpc,
             download_extension_package,
+            save_attachment,
             read_extension_manifest,
             import_extension_files,
             set_bridges_suspended,
-            app_badge::set_app_badge_count
+            stage_bridge_media,
+            clear_bridge_media_cache,
+            prepare_for_update,
+            app_badge::set_app_badge_count,
+            background::set_background_preferences
         ])
         .build(tauri::generate_context!())
         .expect("error while building Strawberry");
 
     app.run(|handle, event| {
+        // Modo de fundo: fechar a janela principal liberta o WebView (para
+        // poupar RAM) e mantém a app na bandeja; só o Rust e as bridges ficam
+        // vivos a receber mensagens. "Sair" na bandeja usa app.exit(0) e não
+        // passa por aqui.
+        match event {
+            RunEvent::WindowEvent {
+                ref label,
+                event: tauri::WindowEvent::CloseRequested { ref api, .. },
+                ..
+            } if label == "main" && background::should_hide_on_close(handle) => {
+                api.prevent_close();
+                background::hide_to_background(handle);
+            }
+            // Sem janelas o Tauri pede para terminar; com o modo de fundo
+            // ativo (bandeja pronta, utilizador não escolheu "Sair") fica vivo.
+            RunEvent::ExitRequested { ref api, code, .. }
+                if code.is_none() && background::should_prevent_exit(handle) =>
+            {
+                api.prevent_exit();
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => background::show_main_window(handle),
+            _ => {}
+        }
+
         // Ao fechar a app, parar todas as bridges geridas (sem órfãos).
         if matches!(event, RunEvent::Exit) {
             // Não deixar o badge preso no taskbar/dock depois de fechar.
             app_badge::clear_app_badge(handle);
             if let Some(state) = handle.try_state::<Bridges>() {
-                if let Ok(mut map) = state.procs.lock() {
-                    for (_, proc_) in map.drain() {
-                        match proc_ {
-                            BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-                            BridgeProc::NativeTelegram { stop, .. }
-                            | BridgeProc::NativeMatrix { stop, .. }
-                        | BridgeProc::NativeEmail { stop, .. } => {
-                                stop.store(true, Ordering::SeqCst)
-                            }
-                        }
-                    }
-                }
+                stop_all_bridges(state.inner());
             }
         }
     });

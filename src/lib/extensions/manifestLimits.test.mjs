@@ -60,4 +60,26 @@ for (const bad of [
   ok(errors.length === 0 && manifest.limits?.imageBytes === 10 * 1024 * 1024, "manifesto sidecar com limite de 10 MiB valida");
 }
 
+{
+  const { manifest, errors } = validateManifest({
+    ...base,
+    limits: { imageBytes: 10 * 1024 * 1024, mediaBytes: 256 * 1024 * 1024, inlineMediaBytes: 8 * 1024 * 1024 },
+  });
+  ok(
+    errors.length === 0 &&
+      manifest.limits?.mediaBytes === 256 * 1024 * 1024 &&
+      manifest.limits?.inlineMediaBytes === 8 * 1024 * 1024,
+    "limits.mediaBytes e limits.inlineMediaBytes válidos são preservados",
+  );
+}
+for (const key of ["mediaBytes", "inlineMediaBytes"]) {
+  for (const value of [0, -1, 1.5, "10485760", Number.NaN, Number.POSITIVE_INFINITY]) {
+    const { manifest, errors } = validateManifest({ ...base, limits: { [key]: value } });
+    ok(
+      manifest === null && errors.length > 0,
+      `limits.${key} inválido rejeitado: ${JSON.stringify(value)}`,
+    );
+  }
+}
+
 console.log(`\n${n} asserções OK`);

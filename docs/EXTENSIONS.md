@@ -84,6 +84,9 @@ quando o provider a suporta).
   stream `receive` sem subscrição extra. Emitir `typing: false` em todos
   os sinais de paragem do upstream (STOP_TYPING, `paused`/`available`
   consoante a plataforma) — emitir só o `true` deixa o indicador preso.
+  Em grupos, incluir `authorId`/`authorName` no evento `typing` (id do membro
+  igual a `Conversation.members[].id`, e nome) para a app mostrar quem está a
+  escrever; sem esses campos o indicador fica genérico (“alguém”).
 - **`replyTo.id`:** o envio recebe `replyTo: { id?, author?, text? }`. Resolver
   primeiro pelo `id` (sem ambiguidade com textos duplicados) e só depois pelo
   fallback `author`/`text` (clientes antigos). As mensagens recebidas devem
@@ -149,6 +152,13 @@ quando o provider a suporta).
   A bridge converte para o formato do upstream e devolve a `Message` sem
   bytes (com `url`/`id`/`mimeType`/`durationMs`/`waveform` quando os tiver).
 
+**Bridge v1.7 (aditivo — manifestos `bridge/1.1` continuam válidos):**
+
+- **Capabilities com features:** `GET /capabilities` e o método stdio `capabilities` passam a devolver `{ capabilities, protocol: "bridge/1.7", features: [...] }`. Features atuais: `messages.page` (paginação de `messages`) e `media.file` (media local por ficheiro em stdio). Apps antigas ignoram os campos extra; apps novas usam `features` para escolher o caminho rápido e mantêm fallback para bridges antigas.
+- **Paginação de mensagens:** `GET /conversations/:id/messages?limit=N&before=<cursor>` e, em stdio, `messages { conversationId, limit?, before? }`. Sem `limit` nem `before`, a resposta continua a ser o array nu (compatibilidade). Com parâmetros, a resposta é `{ messages, hasMore, nextCursor?, total? }` com as mensagens por ordem ascendente (mais antigas → mais recentes); `before` é um cursor opaco (id da mensagem mais antiga já conhecida) e devolve a página imediatamente anterior. `limit` por omissão 50, máximo 200; inválido → 400. Cursor desconhecido/expirado → 410 (a app reinicia a paginação nessa conversa). O harness trata a paginação sobre a lista que `handlers.messages(conversationId)` devolver; o provider só precisa de guardar mais histórico se quiser páginas além da sua janela em memória.
+- **Media por ficheiro em stdio (`media.file`):** novo método opcional `getMediaFile { id }` que devolve `{ path, contentType?, sizeBytes?, filename? }` com `path` relativo à pasta de sessão da bridge, sempre dentro de `media/` (ex.: `"media/served-<hash>.jpg"`). O harness descarrega/obtém os bytes pelo handler `getMedia(id)` existente, grava-os atomicamente em `$STRAWBERRY_SESSION_DIR/media/` (teto 256 MiB → 413) e devolve o caminho. A app valida o caminho, copia/estagia para a sua cache e serve-o pelo protocolo de assets local — os bytes nunca passam em base64 pelo JSON-RPC. `getMedia` mantém-se para compatibilidade, mas o harness limita o inline a `STRAWBERRY_MEDIA_INLINE_MAX_BYTES` (por omissão 8 MiB) e responde 413 acima disso. HTTP continua a servir `GET /media/:id` em streaming, sem alterações.
+- **Limites opcionais no manifesto:** `limits.mediaBytes` e `limits.inlineMediaBytes` documentam os tetos da extensão (o harness aplica os defaults acima quando ausentes).
+
 **Grupos e recibos por membro (aditivo — sem nova versão de manifesto):**
 
 - **`Conversation.members?: ConversationMember[]`** — só em `kind: "group"`. Cada membro: `{ id, name, initials?, tone?, avatarUrl?, role?: "owner" | "admin" | "member", isSelf? }`. `id` é estável no provider e é o mesmo usado em `Message.authorId`/`Message.readBy`; quando existe DM com a pessoa na mesma conta/provider, o `externalId` dessa DM é igual ao `id` do membro (é o que permite clicar no membro na lista do grupo e abrir a DM). `isSelf: true` marca o utilizador local (mostra «Tu» e nunca aparece como leitor externo). `initials`/`tone` são opcionais: a app deriva-os do nome/id.
@@ -169,9 +179,11 @@ handlers são expostos em NDJSON sobre stdin/stdout em vez de HTTP:
 ← {"method":"event","params":{"type":"message.created", ...}}   (substitui o SSE)
 ```
 
-Métodos: `health`, `capabilities`, `conversations`, `messages`, `search`, `send`,
+Métodos: `health`, `capabilities`, `conversations`, `messages` (aceita
+`limit`/`before` — ver Bridge v1.7), `search`, `send`,
 `edit`, `react`, `delete`, `read`, `hide`, `getMedia` (devolve `{contentType,
-dataBase64}`), `authStatus`, `authQr`, `authCookie`, `authLogout`,
+dataBase64}`, com teto inline), `getMediaFile` (devolve um caminho local em
+`media/`, ver Bridge v1.7), `authStatus`, `authQr`, `authCookie`, `authLogout`,
 `setupInstall`, `setupCancel` — mesma semântica (incl. 501 honesto) das rotas HTTP. No desktop o núcleo Rust
 supervisiona estes processos e faz a ponte (`bridge_rpc` + eventos Tauri
 `bridge-event-<id sanitizado>` — caracteres fora de `[A-Za-z0-9_\-/:]`,
@@ -474,13 +486,19 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
 }
 ```
 
-- **Receber**: devolve `url` (absoluto, ou relativo — a app resolve
-  `/media/...` contra o `endpoint` da bridge) e a app mostra a imagem na
-  bolha. O harness (`bridges/common/bridge-server.mjs`) serve
-  `GET /media/:id` quando o handler declara `getMedia(id)` →
-  `{ buffer|dataBase64, contentType }` (404 JSON se não existir). Os
-  bytes podem vir de download preguiçoso ao upstream, cache local da
-  bridge, etc. — a app só precisa do URL.
+- **Receber (lazy, Bridge v1.7)**: devolve `url` (absoluto, ou relativo —
+  no HTTP a app resolve `/media/...` contra o `endpoint`; em stdio fica
+  `sbmedia://<conta>/<id>` e só é resolvido quando o anexo/avatar fica perto
+  do viewport). A app **nunca** descarrega anexos durante `listMessages`,
+  sync, SSE ou envio: apenas a UI pede o media visível, com teto de tamanho
+  (`MAX_LAZY_MEDIA_BYTES`, 256 MiB) e estados honestos de loading/erro/demasiado
+  grande. Em stdio a resolução usa `getMediaFile` + cache local da app
+  (`stage_bridge_media`), sem base64 pelo JSON-RPC; bridges antigas sem
+  `media.file` mantêm o fallback `getMedia` (data URL) para compatibilidade.
+  O harness (`bridges/common/bridge-server.mjs`) serve `GET /media/:id` quando
+  o handler declara `getMedia(id)` → `{ buffer|dataBase64, contentType }`
+  (404 JSON se não existir). Os bytes podem vir de download preguiçoso ao
+  upstream, cache local da bridge, etc. — a app só precisa do URL.
 - **Enviar**: `POST /messages/send` recebe `attachments` com bytes:
   `{ name, mimeType, sizeBytes, dataBase64 }` (`dataBase64` SEM prefixo
   `data:`; texto pode vir vazio quando há anexos). A bridge converte para
@@ -488,10 +506,11 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
   `data:<mime>;filename=<name>;base64,<data>` no RPC `send`) e devolve a
   `Message` enviada **sem bytes** — com `url`/`id`/`mimeType`/... se os
   tiver (ex.: servidos depois via `/media/:id`).
-- **Persistência**: a app nunca guarda `dataBase64` nem previews locais no
-  disco (localStorage); vivem só em memória para o Retry durante a sessão.
-  Bridges não devem incluir bytes/base64 em mensagens devolvidas por
-  `GET .../messages`, SSE ou resposta ao envio.
+- **Persistência**: a app nunca guarda `dataBase64`, URLs `data:` nem
+  `sbmedia://`/URLs do protocolo de assets no disco (localStorage); o media
+  resolvido vive só em memória/cache própria. Bridges não devem incluir
+  bytes/base64 em mensagens devolvidas por `GET .../messages`, SSE ou
+  resposta ao envio.
 - `bridges/common/normalize.mjs` expõe `normalizeAttachment`/
   `normalizeAttachments` para mapear os campos do upstream
   (`fileName|filename`, `contentType|mimeType`, `size|sizeBytes`, …) sem
@@ -512,7 +531,7 @@ processo da bridge) — gerar um código novo a cada polling invalida o anterior
 { "type": "message.created", "conversationId": "echo", "message": { /* Message */ } }
 { "type": "message.updated", "conversationId": "echo", "message": { /* Message */ } }
 { "type": "message.deleted", "conversationId": "echo", "messageId": "echo-1" }   // v1.2
-{ "type": "typing",          "conversationId": "echo", "typing": true }
+{ "type": "typing",          "conversationId": "echo", "typing": true, "authorId": "ana", "authorName": "Ana" } // author* opcional
 ```
 
 O `conversationId` nos eventos pode ser o id externo ou o id completo

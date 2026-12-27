@@ -382,14 +382,13 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   partilhado com o `ContextMenu`) limita a altura a
   `--radix-*-menu-content-available-height` com scroll vertical interno: listas longas
   mostram os itens que cabem no ecrã e fazem scroll do resto, sem sair do viewport.
-- Popover de emojis do composer: `Tabs` da plataforma (252 px) por cima da grelha — `TabsList`
-  (`bg-inset`, `rounded-xl`, `p-0.5`), `TabsTrigger` ativo *Emoji*
-  (`data-[state=active]:bg-panel`, `aria-selected`) dentro do `TabsContent` com a grelha 7×3
-  inalterada, e *GIF*/*Stickers* como triggers `disabled` **sem opacidade**: o `TabsTrigger`
-  partilhado usa `disabled:pointer-events-none` + texto
-  `color-mix(in oklab, var(--text-primary) 28%, var(--text-secondary))` (6.49:1 claro / 11.89:1
-  escuro sobre o track; o *Emoji* ativo fica 17.95:1 / 15.78:1 no chip `bg-panel`), sem hover e
-  sem `title` nativo, com “em breve” no `aria-label` (“GIF (em breve)”).
+- Popover de emojis do composer: tablist manual igual à do Schedule (324 px,
+  igual nos dois separadores) por cima da grelha — troca Emoji<->Stickers com
+  altura medida animada (280 ms expo-out) e crossfade scale/blur, como
+  sugestões<->calendário; *Emoji* ativo (`bg-panel`, `aria-selected`) com
+  pesquisa, rail de categorias (transição snappy de 130 ms) e grelha do catálogo
+  Unicode completo;
+  *Stickers* ativo (biblioteca local, pesquisa + recentes). Sem separador GIF.
 - Nunca usar dados da referência (“Alex Ferreira”, 4 accounts connected, etc.).
 
 Mais detalhes de comportamento e inventário em [`COMPONENTS.md`](./COMPONENTS.md).

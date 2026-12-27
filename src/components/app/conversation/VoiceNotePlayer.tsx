@@ -11,6 +11,7 @@ import {
 import { ChevronDown, Paperclip, Pause, Play } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
+import { useResolvedMediaUrl } from "../../../lib/media/useResolvedMediaUrl";
 import {
   PLAYBACK_SPEEDS,
   formatPlaybackSpeed,
@@ -32,6 +33,8 @@ export interface VoiceNotePlayerProps {
   durationMs?: number;
   mimeType?: string;
   compact?: boolean;
+  /** Tamanho do anexo (para rejeitar mídia lazy acima do teto sem a resolver). */
+  sizeBytes?: number;
 }
 
 const BAR_COUNT = 40;
@@ -245,13 +248,15 @@ export function PlaybackSpeedDropdown({ compact = false }: { compact?: boolean }
 }
 
 export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
-  const { url, waveform, durationMs, mimeType, compact = false } = props;
+  const { url, waveform, durationMs, mimeType, compact = false, sizeBytes } = props;
   const { t } = useI18n();
+  const media = useResolvedMediaUrl(url, { sizeBytes });
+  const resolvedUrl = media.status === "ready" ? media.src : undefined;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const decodeCtxRef = useRef<AudioContext | null>(null);
   const decodeAttemptedRef = useRef(false);
   const mountedRef = useRef(true);
-  const urlRef = useRef(url);
+  const urlRef = useRef(resolvedUrl);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
@@ -307,18 +312,21 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
     if (audio) audio.playbackRate = playbackSpeed;
   }, [playbackSpeed]);
 
-  // Nova URL = novo áudio: repõe tempo/erro e reaproveita picos descodificados.
+  // Nova URL resolvida = novo áudio: repõe tempo/erro e reaproveita picos
+  // descodificados. Enquanto a URL lazy não resolve, não há áudio montado.
   useEffect(() => {
-    urlRef.current = url;
+    urlRef.current = resolvedUrl;
     decodeAttemptedRef.current = false;
     setIsPlaying(false);
     setCurrentTimeSec(0);
     setMetadataDurationSec(undefined);
     setHasError(false);
-    setDecodedPeaks(url ? (decodedPeaksCache.get(cacheKey(url, barCount)) ?? null) : null);
+    setDecodedPeaks(
+      resolvedUrl ? (decodedPeaksCache.get(cacheKey(resolvedUrl, barCount)) ?? null) : null,
+    );
     // barCount só muda com `compact`; o re-normalizar dos picos é do useMemo abaixo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
+  }, [resolvedUrl]);
 
   const peaks = useMemo<number[]>(() => {
     if (waveform && waveform.length > 0) return normalizePeaks(waveform, barCount);
@@ -329,21 +337,21 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
   /** Descodificação preguiçosa: só após o primeiro play desta instância e só
    *  quando não há picos do prop nem descodificados em cache. */
   const maybeDecodePeaks = useCallback(async () => {
-    if (!url || (waveform && waveform.length > 0) || decodeAttemptedRef.current) return;
-    const cached = decodedPeaksCache.get(cacheKey(url, barCount));
+    if (!resolvedUrl || (waveform && waveform.length > 0) || decodeAttemptedRef.current) return;
+    const cached = decodedPeaksCache.get(cacheKey(resolvedUrl, barCount));
     if (cached) {
       setDecodedPeaks(cached);
       return;
     }
     decodeAttemptedRef.current = true;
-    const decoded = await decodePeaksFromUrl(url, barCount, registerDecodeContext);
-    if (!mountedRef.current || urlRef.current !== url || !decoded) return;
+    const decoded = await decodePeaksFromUrl(resolvedUrl, barCount, registerDecodeContext);
+    if (!mountedRef.current || urlRef.current !== resolvedUrl || !decoded) return;
     setDecodedPeaks(decoded);
-  }, [url, waveform, barCount, registerDecodeContext]);
+  }, [resolvedUrl, waveform, barCount, registerDecodeContext]);
 
   const handleTogglePlay = useCallback(async () => {
     const audio = audioRef.current;
-    if (!audio || !url || hasError) return;
+    if (!audio || !resolvedUrl || hasError) return;
     if (isPlaying || !audio.paused) {
       audio.pause();
       setIsPlaying(false);
@@ -370,7 +378,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
       const aborted = error instanceof DOMException && error.name === "AbortError";
       if (!aborted) setHasError(true);
     }
-  }, [url, hasError, isPlaying, pauseSelf, maybeDecodePeaks, playbackSpeed]);
+  }, [resolvedUrl, hasError, isPlaying, pauseSelf, maybeDecodePeaks, playbackSpeed]);
 
   const handleLoadedMetadata = useCallback(() => {
     const audio = audioRef.current;
@@ -407,7 +415,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
   const handleSeekPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const audio = audioRef.current;
-      if (!audio || !url) return;
+      if (!audio || !resolvedUrl) return;
       const total =
         Number.isFinite(audio.duration) && audio.duration > 0
           ? audio.duration
@@ -423,23 +431,35 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
         /* seek indisponível enquanto os metadados carregam */
       }
     },
-    [url, totalDurationSec],
+    [resolvedUrl, totalDurationSec],
   );
 
   // Sem URL utilizável (ou áudio que falha ao tocar): chip de fallback no
   // mesmo espírito do chip de anexo da bolha, nunca um player partido.
-  if (!url || hasError) {
+  if (!url || !resolvedUrl || hasError) {
+    const waiting =
+      Boolean(url) && !resolvedUrl && (media.status === "loading" || media.status === "idle");
+    const canRetry = Boolean(url) && !resolvedUrl && media.status === "failed";
     return (
       <span
         className={cn(
           "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
           compact ? "text-[11px]" : undefined,
           "bg-inset text-ink-secondary",
+          waiting && "animate-pulse",
         )}
       >
         <Paperclip className="size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1 truncate font-medium">{t("chat.voiceNote")}</span>
-        {durationMs != null ? (
+        {canRetry ? (
+          <button
+            type="button"
+            className="focus-aura shrink-0 text-[11px] font-semibold underline"
+            onClick={media.retry}
+          >
+            {t("chat.tryAgain")}
+          </button>
+        ) : durationMs != null ? (
           <span className="shrink-0 font-mono tabular-nums opacity-70">
             {formatClock(durationMs / 1000)}
           </span>
@@ -515,7 +535,7 @@ export function VoiceNotePlayer(props: VoiceNotePlayerProps): JSX.Element {
         ref={audioRef}
         hidden
         preload="metadata"
-        src={url}
+        src={resolvedUrl}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onTimeUpdate={handleTimeUpdate}

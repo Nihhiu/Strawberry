@@ -230,7 +230,7 @@ async function decodeImage(
 
 let webpEncodeSupport: boolean | null = null;
 
-function supportsWebpEncoding(): boolean {
+export function supportsWebpEncoding(): boolean {
   if (webpEncodeSupport !== null) return webpEncodeSupport;
   const probe = document.createElement("canvas");
   try {

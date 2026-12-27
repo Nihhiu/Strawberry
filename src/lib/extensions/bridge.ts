@@ -2,13 +2,20 @@ import type {
   AttachmentRef,
   AuthStatus,
   Conversation,
+  ListMessagesOptions,
   Message,
+  MessagePage,
   ProviderAdapter,
   ProviderEvent,
   SearchResult,
   SendInput,
   SetupInfo,
 } from "../providers/types";
+import {
+  clearResolvedMediaUrls,
+  mediaProxyUrl,
+  rewriteMessageMediaUrls,
+} from "../media/attachmentMedia";
 
 /** Nome de evento Tauri para eventos de uma bridge. O Tauri só aceita
  *  alfanuméricos, `-`, `/`, `:` e `_`; ids como `com.strawberry.signal` têm
@@ -20,8 +27,32 @@ export function bridgeEventName(providerId: string): string {
 /** Resolve URLs relativas de anexos (`/media/:id`) contra a origem da bridge. */
 function absolutizeUrl(baseUrl: string, url?: string): string | undefined {
   if (!url) return undefined;
-  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+  if (/^(https?:|data:|blob:|sbmedia:)/i.test(url)) return url;
   return url.startsWith("/") ? `${baseUrl}${url}` : `${baseUrl}/${url}`;
+}
+
+/** Normaliza a resposta de `messages`: array (bridge legada) ou página v1.7. */
+function normalizeMessagePage(raw: unknown): MessagePage {
+  if (Array.isArray(raw)) return { messages: raw as Message[], hasMore: false };
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const messages = Array.isArray(obj.messages) ? (obj.messages as Message[]) : [];
+    let hasMore = obj.hasMore === true;
+    let nextCursor =
+      typeof obj.nextCursor === "string" && obj.nextCursor ? obj.nextCursor : undefined;
+    if (hasMore && !nextCursor) {
+      const oldest = messages[0]?.id;
+      if (oldest) nextCursor = oldest;
+      else hasMore = false;
+    }
+    return {
+      messages,
+      hasMore,
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(typeof obj.total === "number" ? { total: obj.total } : {}),
+    };
+  }
+  return { messages: [], hasMore: false };
 }
 
 function withAbsoluteAttachmentUrls(baseUrl: string, message: Message): Message {
@@ -90,13 +121,21 @@ function mediaCacheSet(runtimeId: string, key: string, value: string): void {
 
 /** Liberta a cache de media de uma conta (ou de todas, sem argumento). */
 export function clearBridgeMediaCache(runtimeId?: string): void {
+  clearResolvedMediaUrls(runtimeId);
   if (runtimeId === undefined) {
     mediaCaches.clear();
     mediaInFlight.clear();
-    return;
+  } else {
+    mediaCaches.delete(runtimeId);
+    mediaInFlight.delete(runtimeId);
   }
-  mediaCaches.delete(runtimeId);
-  mediaInFlight.delete(runtimeId);
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) =>
+      invoke("clear_bridge_media_cache", runtimeId === undefined ? {} : { accountId: runtimeId }),
+    )
+    .catch(() => {
+      /* sem Tauri (browser/dev): nada a limpar no disco */
+    });
 }
 
 async function mapWithConcurrency<T, R>(
@@ -186,6 +225,46 @@ export class BridgeAdapter implements ProviderAdapter {
   private async rpc<T>(method: string, params?: unknown): Promise<T> {
     const mod = await import("@tauri-apps/api/core");
     return mod.invoke<T>("bridge_rpc", { id: this.runtimeId, method, params: params ?? null });
+  }
+
+  /** Features do protocolo Bridge v1.7 anunciadas em runtime por /capabilities
+   *  (ou RPC `capabilities`). Bridges antigas → conjunto vazio. */
+  private featuresPromise: Promise<Set<string>> | null = null;
+
+  private features(): Promise<Set<string>> {
+    if (!this.featuresPromise) {
+      this.featuresPromise = (async () => {
+        try {
+          const data = this.stdio
+            ? await this.rpc<{ features?: unknown }>("capabilities", {})
+            : await this.get<{ features?: unknown }>("/capabilities");
+          return new Set(
+            Array.isArray(data?.features)
+              ? data.features.filter((f): f is string => typeof f === "string")
+              : [],
+          );
+        } catch {
+          return new Set<string>();
+        }
+      })();
+    }
+    return this.featuresPromise;
+  }
+
+  /** stdio com `media.file`: anexos ficam como URLs sintéticas resolvidas
+   *  só quando visíveis; bridges antigas mantêm o caminho legado (base64). */
+  private async usesLazyMedia(): Promise<boolean> {
+    return this.stdio && (await this.features()).has("media.file");
+  }
+
+  private async mapRemoteMessages(
+    messages: Message[],
+    lazy: boolean,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<Message[]> {
+    if (!this.stdio) return messages.map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m));
+    if (lazy) return messages.map((m) => rewriteMessageMediaUrls(this.runtimeId, m));
+    return this.resolveMediaUrls(messages, knownMedia);
   }
 
   private externalId(conversationId: string): string {
@@ -329,9 +408,15 @@ export class BridgeAdapter implements ProviderAdapter {
   }
 
   async listConversations(): Promise<Conversation[]> {
+    const lazy = await this.usesLazyMedia();
     const list = this.stdio
       ? await this.rpc<Conversation[]>("conversations", {})
       : await this.get<Conversation[]>("/conversations");
+    const mapMedia = async (url: string | undefined): Promise<string | undefined> => {
+      if (!url) return url;
+      if (lazy) return mediaProxyUrl(this.runtimeId, url);
+      return this.stdio ? this.resolveMediaUrl(url) : absolutizeUrl(this.baseUrl, url);
+    };
     const mapConversation = async (c: Conversation): Promise<Conversation> => {
       // A bridge devolve ids prefixados com o id da extensão; na app a
       // conversa pertence à CONTA (runtimeId) mas mantém providerId da
@@ -339,11 +424,17 @@ export class BridgeAdapter implements ProviderAdapter {
       const raw = c.id ?? "";
       const colon = raw.indexOf(":");
       const external = colon >= 0 ? raw.slice(colon + 1) : raw;
-      // stdio: `/media/…` relativo daria 404 na origem Tauri — descarrega
-      // o avatar em data URL (falha → undefined, a UI usa as iniciais).
-      const avatarUrl = this.stdio
-        ? await this.resolveMediaUrl(c.avatarUrl)
-        : absolutizeUrl(this.baseUrl, c.avatarUrl);
+      // stdio com media.file: avatar fica como URL sintética e só é
+      // descarregado quando visível; bridges antigas mantêm data URL.
+      const avatarUrl = await mapMedia(c.avatarUrl);
+      const members = c.members
+        ? await Promise.all(
+            c.members.map(async (m) => {
+              if (!m.avatarUrl) return m;
+              return { ...m, avatarUrl: await mapMedia(m.avatarUrl) };
+            }),
+          )
+        : undefined;
       return {
         ...c,
         id: `${this.runtimeId}:${external}`,
@@ -352,9 +443,10 @@ export class BridgeAdapter implements ProviderAdapter {
         providerId: this.providerId,
         capabilities: this.capabilities,
         avatarUrl,
+        ...(members ? { members } : {}),
       };
     };
-    return this.stdio
+    return this.stdio && !lazy
       ? mapWithConcurrency(list, MEDIA_RESOLVE_CONCURRENCY, mapConversation)
       : Promise.all(list.map(mapConversation));
   }
@@ -363,13 +455,40 @@ export class BridgeAdapter implements ProviderAdapter {
     conversationId: string,
     knownMedia?: ReadonlyMap<string, string>,
   ): Promise<Message[]> {
+    const page = await this.listMessagesPage(conversationId, undefined, knownMedia);
+    return page.messages;
+  }
+
+  /** Bridge v1.7: `messages` com limit/before devolve `{messages,hasMore,
+   *  nextCursor?}`; bridge antiga ignora os params e devolve o array completo
+   *  (tratado como histórico completo, hasMore=false). */
+  async listMessagesPage(
+    conversationId: string,
+    options?: ListMessagesOptions,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<MessagePage> {
     const externalId = this.externalId(conversationId);
+    const lazy = await this.usesLazyMedia();
     if (this.stdio) {
-      const list = await this.rpc<Message[]>("messages", { conversationId: externalId });
-      return this.resolveMediaUrls(list, knownMedia);
+      const raw = await this.rpc<unknown>("messages", {
+        conversationId: externalId,
+        ...(options?.limit != null ? { limit: options.limit } : {}),
+        ...(options?.before ? { before: options.before } : {}),
+      });
+      const page = normalizeMessagePage(raw);
+      const messages = await this.mapRemoteMessages(page.messages, lazy, knownMedia);
+      return { ...page, messages };
     }
-    const list = await this.get<Message[]>(`/conversations/${encodeURIComponent(externalId)}/messages`);
-    return list.map((m) => withAbsoluteAttachmentUrls(this.baseUrl, m));
+    const qs = new URLSearchParams();
+    if (options?.limit != null) qs.set("limit", String(options.limit));
+    if (options?.before) qs.set("before", options.before);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await this.get<unknown>(
+      `/conversations/${encodeURIComponent(externalId)}/messages${suffix}`,
+    );
+    const page = normalizeMessagePage(raw);
+    const messages = await this.mapRemoteMessages(page.messages, lazy, knownMedia);
+    return { ...page, messages };
   }
 
   /** Bridge v1.3 (opcional): pesquisa no histórico do provider. Rejeita com
@@ -391,8 +510,9 @@ export class BridgeAdapter implements ProviderAdapter {
         ...(limit != null ? { limit } : {}),
       });
       const list = Array.isArray(data) ? data : data.messages;
+      const lazy = await this.usesLazyMedia();
       return {
-        messages: await this.resolveMediaUrls(list ?? [], knownMedia),
+        messages: await this.mapRemoteMessages(list ?? [], lazy, knownMedia),
         ...(!Array.isArray(data) && data.total != null ? { total: data.total } : {}),
       };
     }
@@ -416,6 +536,8 @@ export class BridgeAdapter implements ProviderAdapter {
     };
     if (this.stdio) {
       const sent = await this.rpc<Message>("send", body);
+      const lazy = await this.usesLazyMedia();
+      if (lazy) return rewriteMessageMediaUrls(this.runtimeId, sent);
       const [resolved] = await this.resolveMediaUrls([sent]);
       return resolved;
     }
@@ -544,9 +666,12 @@ export class BridgeAdapter implements ProviderAdapter {
           listen<ProviderEvent>(bridgeEventName(this.runtimeId), (e) => {
             const event = e.payload;
             if (event.type === "message.created" || event.type === "message.updated") {
-              void this.resolveMediaUrls([event.message]).then(([message]) =>
-                handler({ ...event, message }),
-              );
+              void this.usesLazyMedia().then(async (lazy) => {
+                const message = lazy
+                  ? rewriteMessageMediaUrls(this.runtimeId, event.message)
+                  : (await this.resolveMediaUrls([event.message]))[0];
+                handler({ ...event, message });
+              });
             } else {
               handler(event);
             }

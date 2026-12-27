@@ -94,6 +94,14 @@ export interface ConversationMember {
   isSelf?: boolean;
 }
 
+/** Quem está a escrever numa conversa (aditivo no evento `typing`). Em DMs
+ *  os campos podem vir preenchidos mas a UI só usa atribuição em grupos. */
+export interface TypingParticipant {
+  id: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
 export interface Conversation {
   /** `${accountId}:${externalId}` — único entre contas/providers. */
   id: string;
@@ -138,7 +146,11 @@ export type MessageStatus =
 export interface AttachmentRef {
   name: string;
   meta: string;
-  kind?: "image" | "audio" | "voice" | "video" | "file";
+  /**
+   * `sticker`: imagem/vídeo reutilizável da biblioteca local. Bridges sem
+   * suporte nativo caem pelo `mimeType` (image/* → imagem, video/* → vídeo).
+   */
+  kind?: "image" | "audio" | "voice" | "video" | "file" | "sticker";
   mimeType?: string;
   /** Duração em ms (áudio/nota de voz), quando a bridge a conhece. */
   durationMs?: number;
@@ -235,6 +247,21 @@ export interface SearchResult {
   total?: number;
 }
 
+/** Paginação de mensagens (Bridge v1.7, opcional). `before` é um cursor
+ *  opaco devolvido em `nextCursor`; `limit` é o número máximo de mensagens. */
+export interface ListMessagesOptions {
+  limit?: number;
+  before?: string;
+}
+
+/** Página de mensagens em ordem ascendente (mais antiga → mais recente). */
+export interface MessagePage {
+  messages: Message[];
+  hasMore: boolean;
+  nextCursor?: string;
+  total?: number;
+}
+
 /** Estado de login de uma extensão com sessão pessoal (Bridge v1.1). */
 export type AuthState = "logged_out" | "waiting_qr" | "logged_in" | "error";
 
@@ -284,7 +311,14 @@ export interface AuthStatus {
 
 /** Eventos normalizados vindos de um provider (push). */
 export type ProviderEvent =
-  | { type: "message.created"; conversationId: string; message: Message }
+  | {
+      type: "message.created";
+      conversationId: string;
+      message: Message;
+      /** Título já apurado pela bridge (opcional): usado na notificação quando
+       *  a conversa ainda não existe no estado (primeira mensagem de um chat). */
+      conversationTitle?: string;
+    }
   | { type: "message.updated"; conversationId: string; message: Message }
   /** Mensagem apagada/remota (por outro cliente ou por esta app noutra sessão). */
   | { type: "message.deleted"; conversationId: string; messageId: string }
@@ -292,7 +326,17 @@ export type ProviderEvent =
    *  ressincronizar a lista em vez de procurar a conversa em memória.
    *  Opcional no protocolo: quem o recebe trata-o como "faz sync debounced". */
   | { type: "conversation.updated"; conversationId: string }
-  | { type: "typing"; conversationId: string; typing: boolean }
+  /** `authorId`/`authorName` identificam quem escreve (em grupos, ex.: JID do
+   *  participante no WhatsApp ou número do remetente no Signal). Bridges
+   *  antigas podem omitir: a UI cai no indicador genérico. */
+  | {
+      type: "typing";
+      conversationId: string;
+      typing: boolean;
+      authorId?: string;
+      authorName?: string;
+      avatarUrl?: string;
+    }
   | { type: "login.updated"; state: AuthState; detail?: string };
 
 export interface ProviderAdapter {
@@ -300,6 +344,12 @@ export interface ProviderAdapter {
   readonly capabilities: Capability[];
   listConversations(): Promise<Conversation[]>;
   listMessages(conversationId: string): Promise<Message[]>;
+  /** Bridge v1.7 (opcional): página mais recente ou anterior (`before`). */
+  listMessagesPage?(
+    conversationId: string,
+    options?: ListMessagesOptions,
+    knownMedia?: ReadonlyMap<string, string>,
+  ): Promise<MessagePage>;
   sendMessage(conversationId: string, input: SendInput): Promise<Message>;
   editMessage(messageId: string, text: string): Promise<void>;
   /** Apaga a mensagem NO provider (capability `delete`). Distinto de remover

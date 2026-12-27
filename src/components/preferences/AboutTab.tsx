@@ -2,14 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Code2,
+  Download,
   ExternalLink,
   Heart,
   MessageSquarePlus,
   RefreshCw,
   Scale,
 } from "lucide-react";
+import type { Update } from "@tauri-apps/plugin-updater";
 import { ABOUT_LINKS, getAppVersion } from "../../lib/about";
 import { checkForAppUpdate, type AppUpdateCheck } from "../../lib/appUpdates";
+import {
+  checkForUpdate,
+  installAvailableUpdate,
+  isUpdaterSupported,
+  type UpdatePhase,
+} from "../../lib/autoUpdate";
 import { useI18n } from "../../lib/i18n";
 import { openExternalUrl } from "../../lib/links";
 import { Button } from "../ui/Button";
@@ -47,6 +55,11 @@ export function AboutTab() {
   const [updateCheck, setUpdateCheck] = useState<AppUpdateCheck | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateError, setUpdateError] = useState(false);
+  const [pluginUpdateVersion, setPluginUpdateVersion] = useState<string | null>(null);
+  const [installingPhase, setInstallingPhase] = useState<UpdatePhase | null>(null);
+  const [installPercent, setInstallPercent] = useState<number | null>(null);
+  const [installError, setInstallError] = useState(false);
+  const pendingUpdateRef = useRef<Update | null>(null);
   const versionRef = useRef(version);
   const mountedRef = useRef(true);
 
@@ -58,6 +71,9 @@ export function AboutTab() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      // Solta o recurso do updater se o utilizador sair sem instalar.
+      void pendingUpdateRef.current?.close().catch(() => undefined);
+      pendingUpdateRef.current = null;
     };
   }, []);
 
@@ -75,6 +91,30 @@ export function AboutTab() {
     setCheckingUpdates(true);
     if (manual) setUpdateError(false);
     try {
+      // Desktop empacotado: a fonte de verdade é o updater oficial
+      // (latest.json assinado). Fora disso (browser/dev) mantém-se a
+      // verificação via GitHub que só aponta para a página da release.
+      if (isUpdaterSupported()) {
+        const update = await checkForUpdate();
+        if (!mountedRef.current) {
+          void update?.close().catch(() => undefined);
+          return;
+        }
+        pendingUpdateRef.current = update;
+        if (update) {
+          setPluginUpdateVersion(update.version);
+          setUpdateCheck({
+            kind: "update-available",
+            version: update.version,
+            url: ABOUT_LINKS.releases,
+          });
+        } else {
+          setPluginUpdateVersion(null);
+          setUpdateCheck({ kind: "up-to-date", version: versionRef.current });
+        }
+        setUpdateError(false);
+        return;
+      }
       const result = await checkForAppUpdate(versionRef.current);
       if (!mountedRef.current) return;
       setUpdateCheck(result);
@@ -89,6 +129,34 @@ export function AboutTab() {
       }
     } finally {
       if (mountedRef.current) setCheckingUpdates(false);
+    }
+  }
+
+  // Instala já a actualização verificada (mesmo fluxo do arranque automático):
+  // descarrega, pára bridges, instala e reabre na nova versão.
+  async function installNow() {
+    const update = pendingUpdateRef.current;
+    if (!update || installingPhase) return;
+    setInstallError(false);
+    setInstallingPhase("downloading");
+    setInstallPercent(null);
+    try {
+      await installAvailableUpdate(update, (phase, _version, progress) => {
+        if (!mountedRef.current) return;
+        setInstallingPhase(phase);
+        setInstallPercent(
+          phase === "downloading" && progress?.total
+            ? Math.floor((progress.downloaded / progress.total) * 100)
+            : null,
+        );
+      });
+      // macOS/Linux reinaiciam aqui; no Windows o processo já saiu.
+    } catch {
+      if (mountedRef.current) {
+        setInstallError(true);
+        setInstallingPhase(null);
+        setInstallPercent(null);
+      }
     }
   }
 
@@ -169,7 +237,34 @@ export function AboutTab() {
         ) : (
           <p className="text-[12px] leading-snug text-ink-muted">{t("settings.aboutUpdatesDesc")}</p>
         )}
+        {installError ? (
+          <p role="alert" className="mt-2 text-[12px] leading-snug text-error">
+            {t("settings.aboutUpdateInstallError")}
+          </p>
+        ) : null}
         <div className="mt-3 flex flex-wrap gap-2">
+          {pluginUpdateVersion && pendingUpdateRef.current ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={installingPhase !== null}
+              className="gap-1.5"
+              onClick={() => void installNow()}
+            >
+              {installingPhase ? (
+                <RefreshCw className="size-3.5 shrink-0 animate-spin" aria-hidden />
+              ) : (
+                <Download className="size-3.5 shrink-0" aria-hidden />
+              )}
+              {installingPhase === "installing"
+                ? t("settings.aboutUpdateInstalling")
+                : installingPhase === "downloading"
+                  ? installPercent !== null
+                    ? t("settings.aboutUpdatingPercent", { percent: installPercent })
+                    : t("settings.aboutUpdating")
+                  : t("settings.aboutUpdateNow")}
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"

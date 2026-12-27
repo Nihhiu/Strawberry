@@ -78,7 +78,9 @@ const DEFAULT_TRIGGERS: MessageToolbarTrigger[] = ["hover", "context-menu", "key
  *   the gap. Touch ignores hover.
  * - Right-click, keyboard (Shift+F10 / ContextMenu) and optional click stay
  *   pinned until an action is chosen, Escape is pressed, or the user clicks
- *   outside. Right-clicking while the hover toolbar is open pins it.
+ *   outside. Right-clicking while the hover toolbar is open pins it and
+ *   re-anchors the popover at the pointer point (like a context menu);
+ *   hover/keyboard/click stay anchored to the bubble edge.
  * - Portals to document.body, flips at viewport edges and never steals focus
  *   from the composer on pointer open (keyboard open focuses the first action).
  */
@@ -90,7 +92,7 @@ export function MessageToolbar({
   side = "top",
   sideOffset = 8,
   trigger = DEFAULT_TRIGGERS,
-  openDelay = 260,
+  openDelay = 120,
   closeDelay = 160,
   open,
   defaultOpen = false,
@@ -107,7 +109,11 @@ export function MessageToolbar({
   const [everOpened, setEverOpened] = useState(() => isOpen);
 
   const [armedId, setArmedId] = useState<string | null>(null);
+  // Ponto do clique direito: quando aberto por context-menu, o popover é
+  // ancorado aqui (elemento virtual 0×0) em vez da bolha.
+  const [contextPoint, setContextPoint] = useState<{ x: number; y: number } | null>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
+  const virtualAnchorRef = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null);
   const contentId = useId();
   const openReasonRef = useRef<OpenReason>("hover");
   const openTimerRef = useRef<number | null>(null);
@@ -236,6 +242,7 @@ export function MessageToolbar({
     clearTimers();
     openReasonRef.current = "context";
     restoreFocusRef.current = false;
+    setContextPoint({ x: event.clientX, y: event.clientY });
     if (!isOpen) setOpenState(true);
   };
 
@@ -330,12 +337,31 @@ export function MessageToolbar({
     onClick: handleClick,
   });
 
+  const usePointAnchor = openReasonRef.current === "context" && contextPoint !== null;
+  virtualAnchorRef.current = {
+    getBoundingClientRect: () => {
+      const x = contextPoint?.x ?? 0;
+      const y = contextPoint?.y ?? 0;
+      return {
+        x,
+        y,
+        width: 0,
+        height: 0,
+        top: y,
+        left: x,
+        right: x,
+        bottom: y,
+        toJSON: () => ({}),
+      } as DOMRect;
+    },
+  };
+
   return (
     <>
       {composedAnchor}
       {everOpened && (
         <Popover.Root open={isOpen} onOpenChange={handlePopoverOpenChange} modal={false}>
-          <Popover.Anchor virtualRef={anchorRef} />
+          <Popover.Anchor virtualRef={usePointAnchor ? virtualAnchorRef : anchorRef} />
 
           <Popover.Portal>
             <Popover.Content
@@ -347,7 +373,7 @@ export function MessageToolbar({
               sticky="always"
               role="dialog"
               aria-label={label}
-              className="overlay-popover z-[80] outline-none"
+              className="message-toolbar-popover z-[80] outline-none"
               onOpenAutoFocus={(event) => {
                 if (openReasonRef.current !== "keyboard") event.preventDefault();
               }}
@@ -381,7 +407,7 @@ export function MessageToolbar({
             aria-label={label}
             aria-orientation="horizontal"
             className={cn(
-              "flex h-[38px] items-center gap-[7px] rounded-[13px] border border-white/10 bg-[#2a2025] pl-[7px] pr-[13px] shadow-[0_10px_26px_rgba(7,4,6,0.5)]",
+              "flex h-[38px] items-center gap-[7px] rounded-[13px] border border-white/10 bg-[#2a2025] pl-[7px] pr-[13px]",
               contentClassName,
             )}
           >

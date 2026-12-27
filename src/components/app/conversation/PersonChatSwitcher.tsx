@@ -1,5 +1,4 @@
-import { Archive, ArchiveRestore, ChevronDown, Users } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronDown, Users } from "lucide-react";
 import { useI18n } from "../../../lib/i18n";
 import { isConversationArchived } from "../../../lib/people";
 import type { Conversation } from "../../../lib/providers/types";
@@ -10,7 +9,6 @@ import {
   DropdownContent,
   DropdownItem,
   DropdownLabel,
-  DropdownSeparator,
   DropdownTrigger,
 } from "../../ui/Dropdown";
 import { ConversationAvatar } from "../ChatAvatars";
@@ -19,8 +17,7 @@ import { ConversationAvatar } from "../ChatAvatars";
  * Seletor compacto de conversas da pessoa no header da conversa ativa (só
  * quando a pessoa tem 2+ conversas ligadas). Cada item mostra o avatar e a
  * plataforma da própria conversa e as não-lidas; escolher troca de conversa
- * sem perder o contexto da pessoa. No fim, o arquivo POR CONVERSA da conversa
- * ativa (o arquivo da pessoa inteira vive no painel de detalhes).
+ * sem perder o contexto da pessoa.
  */
 export function PersonChatSwitcher({
   conversation,
@@ -34,25 +31,10 @@ export function PersonChatSwitcher({
 }) {
   const { t } = useI18n();
   const selectConversation = useAppStore((s) => s.selectConversation);
-  const setConversationArchived = useAppStore((s) => s.setConversationArchived);
   const overrides = useAppStore((s) => s.conversationArchiveOverrides);
   if (linked.length < 2) return null;
 
-  const activeArchived = isConversationArchived(conversation, overrides);
   const otherUnread = linked.some((c) => c.id !== conversation.id && c.unread > 0);
-
-  function handleArchive(archived: boolean) {
-    setConversationArchived(conversation.id, archived);
-    toast(archived ? t("sidebar.toast.archived") : t("sidebar.toast.unarchived"), {
-      action: {
-        label: t("sidebar.toast.undo"),
-        onClick: (e) => {
-          e.preventDefault();
-          setConversationArchived(conversation.id, !archived);
-        },
-      },
-    });
-  }
 
   return (
     <Dropdown>
@@ -117,13 +99,6 @@ export function PersonChatSwitcher({
             </DropdownItem>
           );
         })}
-        <DropdownSeparator />
-        <DropdownItem
-          icon={activeArchived ? ArchiveRestore : Archive}
-          onSelect={() => handleArchive(!activeArchived)}
-        >
-          {activeArchived ? t("sidebar.menu.unarchive") : t("sidebar.menu.archive")}
-        </DropdownItem>
       </DropdownContent>
     </Dropdown>
   );

@@ -459,6 +459,30 @@
   filter: brightness(0);
 }
 
+/* Loading da conversa: o traço mono respira devagar (só scale/opacity, para
+   não custar layout/paint enquanto o histórico monta em segundo plano). */
+.chat-loading-mark {
+  transform-origin: center;
+  animation: chat-loading-breathe 1.5s ease-in-out infinite;
+}
+@keyframes chat-loading-breathe {
+  0%,
+  100% {
+    transform: scale(0.94);
+    opacity: 0.62;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-loading-mark {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
 /* =========================== FLUID BRAND MARK ============================ */
 /* The monochrome Berry Bubble masks a living Aurora: a 9-stop current, four
    soft veils, two defined blobs and a slow SVG turbulence displacement drift
@@ -1792,15 +1816,18 @@
   overscroll-behavior: contain;
 }
 
-.dropdown-popover[data-side="top"] {
+.dropdown-popover[data-side="top"],
+.message-toolbar-popover[data-side="top"] {
   --dropdown-clip: inset(100% 0 0 0 round var(--dropdown-clip-radius));
 }
 
-.dropdown-popover[data-side="left"] {
+.dropdown-popover[data-side="left"],
+.message-toolbar-popover[data-side="left"] {
   --dropdown-clip: inset(0 0 0 100% round var(--dropdown-clip-radius));
 }
 
-.dropdown-popover[data-side="right"] {
+.dropdown-popover[data-side="right"],
+.message-toolbar-popover[data-side="right"] {
   --dropdown-clip: inset(0 100% 0 0 round var(--dropdown-clip-radius));
 }
 
@@ -1828,6 +1855,124 @@
 
 .dropdown-popover[data-state="closed"] {
   animation: dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Message toolbar (Radix Popover.Content): mesma abertura por clip-path dos
+   dropdowns (sem scale/translate), com raio 13 px da bandeja e duração um
+   pouco mais curta — é um toolbar de hover, não um menu. A sombra vive no
+   wrapper do Popper (`filter: drop-shadow`) para acompanhar a forma revelada
+   em vez de ser cortada pelo clip-path, como nos dropdowns. */
+[data-radix-popper-content-wrapper]:has(> .message-toolbar-popover) {
+  filter: drop-shadow(0 10px 26px rgba(7, 4, 6, 0.45));
+}
+
+.message-toolbar-popover {
+  --dropdown-clip-radius: 13px;
+  --dropdown-clip: inset(0 0 100% 0 round var(--dropdown-clip-radius));
+}
+
+/* Direção de abertura pelo lado da mensagem: o Radix expõe o alinhamento
+   efetivo em `data-align` (start = recebida/esquerda, end = enviada/direita;
+   `align=center` mantém o clip vertical de `data-side` acima). Start revela
+   da esquerda para a direita; end, da direita para a esquerda. */
+.message-toolbar-popover[data-align="start"] {
+  --dropdown-clip: inset(0 100% 0 0 round var(--dropdown-clip-radius));
+}
+
+.message-toolbar-popover[data-align="end"] {
+  --dropdown-clip: inset(0 0 0 100% round var(--dropdown-clip-radius));
+}
+
+.message-toolbar-popover[data-state="open"] {
+  animation: dropdown-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.message-toolbar-popover[data-state="closed"] {
+  animation: dropdown-out 120ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Schedule (Radix Popover.Content, side=top): a mesma abertura por clip-path
+   dos dropdowns, ancorada na base — a caixa abre para cima (`inset(100% 0 0 0)`
+   → `inset(0 0 0 0)`) sem escalar, comprimir nem deslocar o conteúdo. A sombra
+   vive no wrapper do Popper (`filter: drop-shadow`), como nos dropdowns, para
+   não ser cortada pelo clip-path. */
+[data-radix-popper-content-wrapper]:has(> .schedule-popover) {
+  filter: var(--shadow-float-drop);
+}
+
+.schedule-popover {
+  --dropdown-clip-radius: 16px;
+  --dropdown-clip: inset(0 0 100% 0 round var(--dropdown-clip-radius));
+}
+
+.schedule-popover[data-side="top"] {
+  --dropdown-clip: inset(100% 0 0 0 round var(--dropdown-clip-radius));
+}
+
+.schedule-popover[data-state="open"] {
+  animation: dropdown-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.schedule-popover[data-state="closed"] {
+  animation: dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Emoji (Radix Popover.Content, side=top): a mesma abertura por clip-path do
+   tray de anexos e do schedule, ancorada na base, com a sombra no wrapper do
+   Popper (`filter: drop-shadow`) para não ser cortada pelo clip-path. Os
+   itens da grelha entram depois com `.snap-option` (sem blur por item). */
+[data-radix-popper-content-wrapper]:has(> .emoji-popover) {
+  filter: var(--shadow-float-drop);
+}
+
+.emoji-popover {
+  --dropdown-clip-radius: 16px;
+  --dropdown-clip: inset(0 0 100% 0 round var(--dropdown-clip-radius));
+}
+
+.emoji-popover[data-side="top"] {
+  --dropdown-clip: inset(100% 0 0 0 round var(--dropdown-clip-radius));
+}
+
+.emoji-popover[data-state="open"] {
+  animation: dropdown-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.emoji-popover[data-state="closed"] {
+  animation: dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Glifos emoji sempre na fonte emoji do sistema (não na fonte da UI, que pode
+   não os ter e cair para uma fonte de texto sem o emoji mais recente). */
+.emoji-glyph {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+
+/* Cascata igual à do tray de anexos (`.attach-option`): cada bloco direto
+   entra com fade + blur + subida/escala (280 ms expo-out, stagger 32 ms +
+   20 ms), do input (topo) aos botões (base); na saída desvanecem juntos em
+   100 ms sem atrasar o unmount. Os keyframes são os do tray, mais abaixo. */
+.schedule-popover > * {
+  animation: attach-option-in 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--schedule-item-i, 0) * 32ms + 20ms);
+}
+
+.schedule-popover[data-state="closed"] > * {
+  animation: attach-option-out 100ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation-delay: 0ms;
+}
+
+.schedule-popover > :nth-child(1) {
+  --schedule-item-i: 0;
+}
+.schedule-popover > :nth-child(2) {
+  --schedule-item-i: 1;
+}
+.schedule-popover > :nth-child(3) {
+  --schedule-item-i: 2;
+}
+.schedule-popover > :nth-child(4) {
+  --schedule-item-i: 3;
 }
 
 /* Conteúdo entra em cascata, um item de cada vez, por `opacity` pura (sem
@@ -1864,52 +2009,117 @@
   animation-delay: 0ms;
 }
 
+/* Cascata do toolbar das mensagens: os botões são filhos de [role="toolbar"].
+   Fill `backwards` (não `both`) para a opacidade natural voltar ao fim —
+   um botão `disabled` tem de manter o seu opacity reduzido. */
+.message-toolbar-popover [role="toolbar"] > * {
+  animation: dropdown-item-in 150ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation-delay: calc(var(--dropdown-item-i, 0) * 24ms + 20ms);
+}
+
+.message-toolbar-popover[data-state="closed"] [role="toolbar"] > * {
+  animation: dropdown-item-out 90ms cubic-bezier(0.4, 0, 1, 1) backwards;
+  animation-delay: 0ms;
+}
+
 .dropdown-popover > :nth-child(1),
-.dropdown-popover [role="group"] > :nth-child(1) {
+.dropdown-popover [role="group"] > :nth-child(1),
+.message-toolbar-popover [role="toolbar"] > :nth-child(1) {
   --dropdown-item-i: 0;
 }
 .dropdown-popover > :nth-child(2),
-.dropdown-popover [role="group"] > :nth-child(2) {
+.dropdown-popover [role="group"] > :nth-child(2),
+.message-toolbar-popover [role="toolbar"] > :nth-child(2) {
   --dropdown-item-i: 1;
 }
 .dropdown-popover > :nth-child(3),
-.dropdown-popover [role="group"] > :nth-child(3) {
+.dropdown-popover [role="group"] > :nth-child(3),
+.message-toolbar-popover [role="toolbar"] > :nth-child(3) {
   --dropdown-item-i: 2;
 }
 .dropdown-popover > :nth-child(4),
-.dropdown-popover [role="group"] > :nth-child(4) {
+.dropdown-popover [role="group"] > :nth-child(4),
+.message-toolbar-popover [role="toolbar"] > :nth-child(4) {
   --dropdown-item-i: 3;
 }
 .dropdown-popover > :nth-child(5),
-.dropdown-popover [role="group"] > :nth-child(5) {
+.dropdown-popover [role="group"] > :nth-child(5),
+.message-toolbar-popover [role="toolbar"] > :nth-child(5) {
   --dropdown-item-i: 4;
 }
 .dropdown-popover > :nth-child(6),
-.dropdown-popover [role="group"] > :nth-child(6) {
+.dropdown-popover [role="group"] > :nth-child(6),
+.message-toolbar-popover [role="toolbar"] > :nth-child(6) {
   --dropdown-item-i: 5;
 }
 .dropdown-popover > :nth-child(7),
-.dropdown-popover [role="group"] > :nth-child(7) {
+.dropdown-popover [role="group"] > :nth-child(7),
+.message-toolbar-popover [role="toolbar"] > :nth-child(7) {
   --dropdown-item-i: 6;
 }
 .dropdown-popover > :nth-child(8),
-.dropdown-popover [role="group"] > :nth-child(8) {
+.dropdown-popover [role="group"] > :nth-child(8),
+.message-toolbar-popover [role="toolbar"] > :nth-child(8) {
   --dropdown-item-i: 7;
 }
 .dropdown-popover > :nth-child(9),
-.dropdown-popover [role="group"] > :nth-child(9) {
+.dropdown-popover [role="group"] > :nth-child(9),
+.message-toolbar-popover [role="toolbar"] > :nth-child(9) {
   --dropdown-item-i: 8;
 }
 .dropdown-popover > :nth-child(10),
-.dropdown-popover [role="group"] > :nth-child(10) {
+.dropdown-popover [role="group"] > :nth-child(10),
+.message-toolbar-popover [role="toolbar"] > :nth-child(10) {
   --dropdown-item-i: 9;
 }
 .dropdown-popover > :nth-child(11),
-.dropdown-popover [role="group"] > :nth-child(11) {
+.dropdown-popover [role="group"] > :nth-child(11),
+.message-toolbar-popover [role="toolbar"] > :nth-child(11) {
   --dropdown-item-i: 10;
 }
 .dropdown-popover > :nth-child(12),
-.dropdown-popover [role="group"] > :nth-child(12) {
+.dropdown-popover [role="group"] > :nth-child(12),
+.message-toolbar-popover [role="toolbar"] > :nth-child(12) {
+  --dropdown-item-i: 11;
+}
+
+/* Toolbar em `data-align=end` (mensagem enviada, à direita): a cascata segue
+   a revelação direita→esquerda, pelo fim da fila — independente do número de
+   ações. Em `start` vale a ordem `:nth-child` acima (esquerda→direita). */
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(1) {
+  --dropdown-item-i: 0;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(2) {
+  --dropdown-item-i: 1;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(3) {
+  --dropdown-item-i: 2;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(4) {
+  --dropdown-item-i: 3;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(5) {
+  --dropdown-item-i: 4;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(6) {
+  --dropdown-item-i: 5;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(7) {
+  --dropdown-item-i: 6;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(8) {
+  --dropdown-item-i: 7;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(9) {
+  --dropdown-item-i: 8;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(10) {
+  --dropdown-item-i: 9;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(11) {
+  --dropdown-item-i: 10;
+}
+.message-toolbar-popover[data-align="end"] [role="toolbar"] > :nth-last-child(12) {
   --dropdown-item-i: 11;
 }
 
@@ -1917,7 +2127,15 @@
 @media (prefers-reduced-motion: reduce) {
   .dropdown-popover,
   .dropdown-popover > *,
-  .dropdown-popover [role="group"] > * {
+  .dropdown-popover [role="group"] > *,
+  .message-toolbar-popover,
+  .message-toolbar-popover [role="toolbar"] > *,
+  .schedule-popover,
+  .schedule-popover > *,
+  .emoji-popover,
+  .emoji-popover .cascade-option,
+  .emoji-popover .snap-option,
+  .schedule-popover .cascade-option {
     animation: none !important;
     animation-delay: 0ms !important;
     clip-path: none !important;
@@ -1977,9 +2195,55 @@
   animation: attach-option-out 100ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
+/* Mesma cascata do tray nas opções do schedule (no picker de emojis/stickers
+   os itens usam `.snap-option`, sem blur individual; o blur da troca de aba
+   vive só no painel inteiro): o
+   wrapper `.cascade-option` (com `--i` por item no style) reutiliza os
+   keyframes do tray — abertura do popover e troca de tab (o conteúdo novo
+   monta já com a animação). O stagger satura aos 12 primeiros itens para
+   grelhas longas (ex.: biblioteca de stickers) não esperarem segundos. Na
+   saída dos dois popovers os itens desvanecem em 100 ms com o contentor. */
+.cascade-option {
+  animation: attach-option-in 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(min(var(--i, 0), 12) * 32ms + 20ms);
+}
+
+.emoji-popover[data-state="closed"] .cascade-option,
+.schedule-popover[data-state="closed"] .cascade-option {
+  animation: attach-option-out 100ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation-delay: 0ms;
+}
+
+/* Variante snappy da cascata para trocas dentro do picker (categoria/pesquisa
+   nos emojis, pesquisa nos stickers): só fade + subida de 3px, sem blur nem
+   scale, 130ms e stagger curto saturado aos 16 — entrar na categoria nova não
+   deve parecer uma segunda abertura do popover. */
+@keyframes snap-option-in {
+  from {
+    opacity: 0;
+    translate: 0 3px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.snap-option {
+  animation: snap-option-in 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(min(var(--i, 0), 16) * 6ms);
+}
+
+.emoji-popover[data-state="closed"] .snap-option {
+  animation: attach-option-out 100ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation-delay: 0ms;
+}
+
 /* Reduced motion: sem blur, translate, scale nem stagger — tudo visível já. */
 @media (prefers-reduced-motion: reduce) {
-  .attach-tray .attach-option {
+  .attach-tray .attach-option,
+  .cascade-option,
+  .snap-option {
     animation: none !important;
     animation-delay: 0ms !important;
     opacity: 1;
@@ -2097,9 +2361,11 @@
   animation: dialog-pop-out 140ms ease-in both;
 }
 
-/* Settings inputs stay crisp inside the narrow dialog: the decorative typing
-   vapour spills past the input box and would create horizontal overflow. */
-.settings-panel .focus-vapor {
+/* Settings and onboarding (welcome) inputs stay crisp: the decorative typing
+   vapour spills past the input box (horizontal overflow in the narrow settings
+   dialog) and must never show over the welcome flow. */
+.settings-panel .focus-vapor,
+.onboarding-shell .focus-vapor {
   display: none;
 }
 
@@ -2881,6 +3147,33 @@ html.thick-caret-active :where(input, textarea):focus {
   opacity: 0.82;
 }
 
+/* Tag de menção dentro da bolha: chip inline clicável que abre os detalhes
+   da pessoa. Usa currentColor para funcionar em bolhas de entrada e saída. */
+.message-mention {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.message-mention:hover {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+.message-mention:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
 .message-link:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 1px;
@@ -3306,6 +3599,14 @@ html.thick-caret-active :where(input, textarea):focus {
   --typing-opacity-max: 1;
   animation: typing-ripple 1400ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
+.typing-name {
+  margin-left: 3px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 .typing-dot:nth-child(1) {
   animation-delay: 0ms;
 }
@@ -3522,10 +3823,56 @@ html.thick-caret-active :where(input, textarea):focus {
   flex-direction: column;
 }
 
-/* Toasts are informational only (no action buttons), so they must never
-   swallow clicks meant for the composer or pill controls underneath. */
+/* Toasts are informational only, so they must never swallow clicks meant for
+   the composer or pill controls underneath. Botões de ação (ex.: notificação
+   de mensagem → Abrir conversa) ficam clicáveis e com o aspeto do botão
+   secundário da app, sem ativar o resto da superfície do toast. */
 [data-sonner-toast] {
   pointer-events: none !important;
+}
+[data-sonner-toast] [data-button] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  height: 34px !important;
+  margin-left: 10px !important;
+  padding: 0 13px !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--border-soft) !important;
+  background: var(--surface-panel) !important;
+  color: var(--text-primary) !important;
+  box-shadow: 0 1px 0 var(--glass-highlight) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  -webkit-app-region: no-drag;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease !important;
+}
+[data-sonner-toast][data-visible="true"]:not([data-removed="true"]) [data-button] {
+  pointer-events: auto !important;
+}
+[data-sonner-toast] [data-button]:hover {
+  background: var(--surface-inset) !important;
+}
+[data-sonner-toast] [data-button]:active {
+  transform: scale(0.97);
+}
+[data-sonner-toast] [data-button]:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-berry) 55%, transparent) !important;
+}
+[data-sonner-toast] [data-cancel] {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  box-shadow: none !important;
+}
+[data-sonner-toast] [data-cancel]:hover {
+  background: var(--surface-inset) !important;
+  color: var(--text-primary) !important;
 }
 
 /* ========================= PERFORMANCE MODES ============================= */

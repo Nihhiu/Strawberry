@@ -1,36 +1,50 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type RefObject,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Loader2 } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import {
   groupMembers,
   readWatermarks,
   receiptStatusFor,
   resolveAuthor,
+  resolveTypingActors,
+  typingLabelFor,
   type GroupMember,
 } from "../../../lib/groupChat";
+import { mentionDirectory } from "../../../lib/mentions";
 import { useChatLayoutSettings } from "../../../lib/chatLayoutSettings";
 import { useI18n } from "../../../lib/i18n";
 import { usePerformanceSettings } from "../../../lib/performanceSettings";
-import type { Conversation, Message } from "../../../lib/providers/types";
+import type { Conversation, Message, TypingParticipant } from "../../../lib/providers/types";
 import { nameInitials, SELF_AVATAR_TONE, useProfileStore } from "../../../lib/profile";
 import { useAppStore } from "../../../lib/store";
+import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import { MOTION, messageMotionKey } from "../../../lib/messageMotion";
 import type { LightboxImage } from "../chat/BubbleImage";
 import { MessageRow } from "../chat/MessageRow";
+import { MentionDetailsCard, type MentionAnchor } from "../chat/MentionDetailsCard";
 import { TypingBubble } from "../chat/TypingBubble";
-import { ContactDrawer } from "./ContactDrawer";
+import { ChatLoading } from "./ChatLoading";
 import { MessageInspectorDrawer, type MessageInspectorMode } from "./MessageInspectorDrawer";
 import { ConversationComposer, type ConversationComposerHandle } from "./ConversationComposer";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPinsDock, useConversationPins } from "./ConversationPins";
 import { ConversationSearchDock, useConversationSearch } from "./ConversationSearch";
-import { ImageLightbox } from "./ImageLightbox";
 
 // Referência estável: um `[]` novo por snapshot faz o useSyncExternalStore
 // entrar em loop quando não há mensagens.
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_WATERMARKS: ReadonlyMap<string, GroupMember[]> = new Map();
+const EMPTY_TYPING_ACTORS: TypingParticipant[] = [];
 
 /** Duração do clarão de vapor ao chegar mensagem com o utilizador subido
  *  (sincronizada com a animação CSS `.incoming-vapor--visible`). */
@@ -39,6 +53,14 @@ const INCOMING_VAPOR_MS = 2000;
 /** Últimas rows tratadas como "recentes": mantêm projeção de layout e não
  *  usam content-visibility. As restantes são histórico antigo. */
 const RECENT_ROW_WINDOW = 30;
+
+/** Janela de renderização: número inicial de rows montadas (a partir do fim)
+ *  e quantas rows revelar/carregar de cada vez ao subir. A lista completa
+ *  carregada vive no store; isto só limita o DOM/React montado. */
+const INITIAL_RENDER_WINDOW = 24;
+const RENDER_PAGE_SIZE = 50;
+/** Ecrã em branco na abertura; o aviso com o strawberry_mono só surge se demorar. */
+const SLOW_LOADING_DELAY_MS = 3000;
 
 /** Ancoragem instantânea ao fundo (sem animação de scroll). */
 function pinToBottom(el: HTMLDivElement) {
@@ -54,17 +76,22 @@ interface ConversationPaneProps {
    *  sobreviver à troca de conversa (trocar de chat dentro do painel). */
   contactOpen: boolean;
   onContactOpenChange: (open: boolean) => void;
+  /** Abrir imagem no lightbox: o estado vive no ConversationView, com o
+   *  painel de detalhes, para o drawer (fora desta pane) abrir imagens. */
+  onOpenImage: (image: LightboxImage) => void;
   onOpenMobile?: () => void;
   onOpenSettings?: () => void;
 }
 
-/** Visão da conversa selecionada: header, mensagens, pesquisa, composer e
- *  overlays (contacto + lightbox). Só é montada quando há uma conversa ativa. */
+/** Visão da conversa selecionada: header, mensagens, pesquisa e composer.
+ *  Os overlays de contacto/lightbox vivem no ConversationView, fora da pane
+ *  animada. Só é montada quando há uma conversa ativa. */
 export function ConversationPane({
   conversation,
   composerRef: externalComposerRef,
   contactOpen,
   onContactOpenChange,
+  onOpenImage,
   onOpenMobile,
   onOpenSettings,
 }: ConversationPaneProps) {
@@ -80,6 +107,12 @@ export function ConversationPane({
     s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.formatting,
   );
   const messages = useAppStore((s) => s.messages[conversation.id] ?? EMPTY_MESSAGES);
+  const messagesCached = useAppStore((s) =>
+    Object.prototype.hasOwnProperty.call(s.messages, conversation.id),
+  );
+  const conversationLoading = useAppStore((s) => !!s.conversationLoading?.[conversation.id]);
+  const history = useAppStore((s) => s.historyByConversation[conversation.id]);
+  const loadOlderMessages = useAppStore((s) => s.loadOlderMessages);
   const liveEvents = useAppStore((s) => s.liveEvents);
   // Só a ÚLTIMA mensagem enviada mostra o estado (sent/delivered/seen);
   // as restantes mostram só a hora, como no Signal/WhatsApp.
@@ -140,6 +173,39 @@ export function ConversationPane({
     [conversation],
   );
   const typing = useAppStore((s) => !!s.typingByConversation[conversation.id]);
+  const typingParticipants = useAppStore(
+    (s) => s.typingActorsByConversation[conversation.id] ?? EMPTY_TYPING_ACTORS,
+  );
+  const attributedTypers = useMemo(
+    () => (isGroupConversation ? resolveTypingActors(typingParticipants, members) : []),
+    [isGroupConversation, typingParticipants, members],
+  );
+  const typingLabel =
+    attributedTypers.length > 0
+      ? typingLabelFor(attributedTypers, (key, vars) => t(key, vars))
+      : undefined;
+  const allConversations = useAppStore((s) => s.conversations);
+  const hiddenConversationIds = useAppStore((s) => s.hiddenConversationIds);
+  const mentionMembers = useMemo(
+    () =>
+      mentionDirectory(
+        isGroupConversation ? members : [],
+        allConversations,
+        hiddenConversationIds,
+      ),
+    [isGroupConversation, members, allConversations, hiddenConversationIds],
+  );
+  const [mentionDetails, setMentionDetails] = useState<{
+    handle: string;
+    member?: GroupMember;
+    anchor: MentionAnchor;
+  } | null>(null);
+  const handleMentionClick = useCallback(
+    (handle: string, member: GroupMember | undefined, anchor: DOMRect) => {
+      setMentionDetails({ handle, member, anchor });
+    },
+    [],
+  );
   const contactInfoRequest = useAppStore((s) => s.contactInfoRequest);
   const clearContactInfoRequest = useAppStore((s) => s.clearContactInfoRequest);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -162,7 +228,6 @@ export function ConversationPane({
     mode: MessageInspectorMode;
     messageId: string;
   } | null>(null);
-  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const lastContactInfoSeqRef = useRef<number | null>(null);
 
   const conversationId = conversation.id;
@@ -188,12 +253,71 @@ export function ConversationPane({
   const [scrolledAway, setScrolledAway] = useState(false);
   const [unreadBelow, setUnreadBelow] = useState(0);
   const [incomingFlash, setIncomingFlash] = useState(false);
+  const [renderWindow, setRenderWindow] = useState({
+    conversationId: conversation.id,
+    limit: INITIAL_RENDER_WINDOW,
+  });
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const pendingAnchorRef = useRef<{
+    height: number;
+    top: number;
+    targetLength: number;
+    targetLimit: number;
+  } | null>(null);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
   const incomingFlashTimerRef = useRef<number | undefined>(undefined);
   const scrolledAwayRef = useRef(false);
   // Enquanto o utilizador não subir na conversa, todo o conteúdo novo (sync
   // da bridge ao abrir, imagens, typing) ancora ao fundo de forma
   // instantânea: nunca deve haver um scroll visível do topo para o fim.
   const initialPinRef = useRef(true);
+
+  // Abertura em dois tempos: primeiro pinta o header + loader com o
+  // strawberry_mono; só depois monta a lista de mensagens numa transition do
+  // React (deixa o clique responder e o loader animar sem congelar a app).
+  // Com mensagens em cache/localStorage não há fetch nenhum — só a montagem.
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [mountingMessages, startMountingMessages] = useTransition();
+  const [slowLoading, setSlowLoading] = useState(false);
+  const showChatLoader =
+    bootstrapping || mountingMessages || (conversationLoading && !messagesCached);
+
+  useEffect(() => {
+    if (conversationLoading) {
+      setBootstrapping(true);
+      return;
+    }
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        startMountingMessages(() => setBootstrapping(false));
+      });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [conversation.id, conversationLoading]);
+
+  // Abertura normal = ecrã em branco (sem spinner). Só passado alguns segundos
+  // de espera aparece o aviso com o ícone.
+  useEffect(() => {
+    setSlowLoading(false);
+    if (!showChatLoader) return;
+    const timer = window.setTimeout(() => setSlowLoading(true), SLOW_LOADING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [showChatLoader, conversation.id]);
+
+  useEffect(() => {
+    if (showChatLoader) return;
+    const el = scrollRef.current;
+    if (el && initialPinRef.current) pinToBottom(el);
+  }, [showChatLoader, conversation.id]);
 
   useLayoutEffect(() => {
     // Nova conversa/mount: começa no fundo antes da primeira pintura, sem
@@ -252,14 +376,22 @@ export function ConversationPane({
   // um clarão breve de vapor no fundo do viewport (só alerta visual; o
   // estado persistente vive no selo do botão).
   const prevMessageCountRef = useRef<number | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const prev = prevMessageCountRef.current;
+    const prevLastId = prevLastMessageIdRef.current;
+    const lastId = messages[messages.length - 1]?.id ?? null;
     prevMessageCountRef.current = messages.length;
-    if (prev === null || messages.length > prev) {
+    prevLastMessageIdRef.current = lastId;
+    if (prev === null) return;
+    // Prepend (página antiga / revelar histórico) não é mensagem nova: a
+    // âncora de scroll é restaurada no layout effect acima.
+    const appended = messages.length > prev && (prev === 0 || lastId !== prevLastId);
+    if (appended) {
       const newIncomingCount =
-        prev === null ? 0 : messages.slice(prev).filter((m) => m.side === "in").length;
+        prev === 0 ? 0 : messages.slice(prev).filter((m) => m.side === "in").length;
       if (scrolledAwayRef.current) {
         // Nunca arrasta o utilizador para baixo: as de entrada contam para o
         // selo/vapor; as próprias apenas ficam por ler em baixo (o botão já
@@ -331,6 +463,94 @@ export function ConversationPane({
   const editingTarget = editingId ? (messageById.get(editingId) ?? null) : null;
   const inspectorMessage = inspector ? (messageById.get(inspector.messageId) ?? null) : null;
   const recentRowStart = Math.max(0, messages.length - RECENT_ROW_WINDOW);
+  const effectiveRenderLimit =
+    renderWindow.conversationId === conversation.id ? renderWindow.limit : INITIAL_RENDER_WINDOW;
+  const windowStart = Math.max(0, messages.length - effectiveRenderLimit);
+  const visibleMessages = useMemo(() => messages.slice(windowStart), [messages, windowStart]);
+  const hasOlderMessages = windowStart > 0 || Boolean(history?.hasMore);
+
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor) return;
+    if (messages.length < anchor.targetLength || effectiveRenderLimit < anchor.targetLimit) return;
+    const el = scrollRef.current;
+    pendingAnchorRef.current = null;
+    if (!el) return;
+    el.scrollTop = Math.max(0, el.scrollHeight - anchor.height + anchor.top);
+  }, [messages, effectiveRenderLimit]);
+
+  const revealOlder = useCallback(() => {
+    if (windowStart <= 0) return false;
+    const el = scrollRef.current;
+    const targetLimit = Math.min(messages.length, effectiveRenderLimit + RENDER_PAGE_SIZE);
+    pendingAnchorRef.current = el
+      ? { height: el.scrollHeight, top: el.scrollTop, targetLength: messages.length, targetLimit }
+      : null;
+    setRenderWindow({ conversationId: conversation.id, limit: targetLimit });
+    return true;
+  }, [windowStart, effectiveRenderLimit, messages.length, conversation.id]);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (loadingOlderRef.current) return;
+    if (revealOlder()) return;
+    if (!history?.hasMore) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const el = scrollRef.current;
+    const snapshot = el ? { height: el.scrollHeight, top: el.scrollTop } : null;
+    const beforeLen = messages.length;
+    try {
+      const ok = await loadOlderMessages(conversation.id);
+      if (ok) {
+        const afterLen = useAppStore.getState().messages[conversation.id]?.length ?? beforeLen;
+        const added = Math.max(0, afterLen - beforeLen);
+        const limit = effectiveRenderLimit + Math.max(RENDER_PAGE_SIZE, added);
+        if (snapshot) {
+          pendingAnchorRef.current = {
+            ...snapshot,
+            targetLength: afterLen,
+            targetLimit: limit,
+          };
+        }
+        setRenderWindow({ conversationId: conversation.id, limit });
+      }
+    } catch {
+      /* bridge sem histórico/paginação: mantém o que está carregado */
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [revealOlder, history?.hasMore, loadOlderMessages, conversation.id, messages.length, effectiveRenderLimit]);
+
+  useEffect(() => {
+    const sentinel = topSentinelRef.current;
+    const root = scrollRef.current;
+    if (!sentinel || !root || !hasOlderMessages) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void handleLoadOlder();
+      },
+      { root, rootMargin: "600px 0px 0px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasOlderMessages, handleLoadOlder, loadingOlder, conversation.id, effectiveRenderLimit, showChatLoader]);
+
+  const highlightedMessageId = search.highlightedMessageId ?? pins.highlightedMessageId;
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const index = messages.findIndex((m) => m.id === highlightedMessageId);
+    if (index < 0) return;
+    const start = Math.max(0, messages.length - effectiveRenderLimit);
+    if (index >= start) return;
+    setRenderWindow({ conversationId: conversation.id, limit: messages.length - index + 8 });
+    const raf = window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        scrollMessageToCenter(scrollRef.current, highlightedMessageId, reduceMotion ? "auto" : "smooth");
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [highlightedMessageId, messages, effectiveRenderLimit, conversation.id, reduceMotion]);
 
   // Callbacks estáveis para as rows memoizadas: o mapa de props só muda nas
   // rows afetadas (mensagem, highlight, pin, reply/edit dessa row).
@@ -384,9 +604,6 @@ export function ConversationPane({
   );
   const handleRetryEdit = useCallback((m: Message, text: string) => {
     void composerRef.current?.commitEdit(m.id, text);
-  }, []);
-  const handleOpenImage = useCallback((image: LightboxImage) => {
-    setLightbox(image);
   }, []);
   const closeInspector = useCallback(() => setInspector(null), []);
   const openInspector = useCallback(
@@ -475,6 +692,7 @@ export function ConversationPane({
         conversation={conversation}
         caps={caps}
         typing={typing}
+        typingLabel={typingLabel}
         columnClass={columnClass}
         searchOpen={search.open}
         onToggleSearch={() => (search.open ? search.closeSearch() : search.openSearch())}
@@ -531,6 +749,17 @@ export function ConversationPane({
             refract through it as they scroll up. */}
         <div ref={scrollRef} className="relative z-[1] min-h-0 flex-1 overflow-y-auto pt-[72px] md:pt-[88px]">
           <div ref={contentRef}>
+            {showChatLoader ? (
+              <div
+                className={cn(
+                  columnClass,
+                  "flex min-h-[calc(100dvh-210px)] items-center justify-center pb-5 pt-5",
+                )}
+              >
+                {slowLoading && <ChatLoading />}
+              </div>
+            ) : (
+              <>
             {/* Messages — full canvas width, bubbles capped at 432px */}
             <div className={cn(columnClass, "pb-5 pt-5")}>
               <div className="mb-5 flex items-center gap-3">
@@ -548,10 +777,29 @@ export function ConversationPane({
                 </div>
               )}
 
+              {hasOlderMessages && (
+                <div ref={topSentinelRef} className="mb-4 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadOlder()}
+                    disabled={loadingOlder}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/70 px-3.5 py-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:bg-surface disabled:opacity-70"
+                  >
+                    {loadingOlder && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+                    {loadingOlder
+                      ? t("chat.loadingOlder")
+                      : windowStart > 0
+                        ? t("chat.showOlder")
+                        : t("chat.loadOlder")}
+                  </button>
+                </div>
+              )}
+
               <AnimatePresence initial={false}>
-                {messages.map((message, index) => {
+                {visibleMessages.map((message, offset) => {
+                  const index = windowStart + offset;
                   const motionKey = messageMotionKey(message);
-                  const prev = messages[index - 1];
+                  const prev = index > 0 ? messages[index - 1] : undefined;
                   const next = messages[index + 1];
                   const liveEventCandidate = liveEvents[motionKey];
                   const liveEvent =
@@ -606,6 +854,8 @@ export function ConversationPane({
                       author={author}
                       readers={readers}
                       receiptStatus={receiptStatus}
+                      mentionMembers={mentionMembers}
+                      onMentionClick={handleMentionClick}
                       onReact={handleReact}
                       onReply={handleReply}
                       onTogglePin={handleTogglePin}
@@ -614,7 +864,7 @@ export function ConversationPane({
                       onDeleteRemote={handleDeleteRemote}
                       onRetrySend={handleRetrySend}
                       onRetryEdit={handleRetryEdit}
-                      onOpenImage={handleOpenImage}
+                      onOpenImage={onOpenImage}
                       onOpenDetails={handleOpenDetails}
                       onOpenEditHistory={handleOpenEditHistory}
                     />
@@ -625,9 +875,13 @@ export function ConversationPane({
               <TypingBubble
                 show={typing}
                 title={isGroupConversation ? t("chat.someone") : conversation.title}
+                label={typingLabel}
+                actors={attributedTypers}
                 layout={chatLayout}
               />
             </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -642,7 +896,7 @@ export function ConversationPane({
           )}
         >
           <AnimatePresence>
-            {scrolledAway && (
+            {scrolledAway && !showChatLoader && (
               <motion.button
                 key="jump-to-bottom"
                 type="button"
@@ -679,30 +933,34 @@ export function ConversationPane({
         </div>
       </div>
 
-      <ConversationComposer
-        ref={composerRef}
-        conversation={conversation}
-        caps={caps}
-        formatting={extensionFormatting}
-        columnClass={columnClass}
-        selfLabel={selfLabel}
-        replyTarget={replyTarget}
-        editingId={editingId}
-        editingTarget={editingTarget}
-        reduceMotion={Boolean(reduceMotion)}
-        onClearContext={clearContext}
-        onReplyConsumed={() => setReplyToId(null)}
-        onRestoreReply={(messageId) => {
-          if (messageById.has(messageId)) setReplyToId(messageId);
-        }}
-        onEditSaved={handleEditSaved}
-      />
+      {!showChatLoader && (
+        <ConversationComposer
+          ref={composerRef}
+          conversation={conversation}
+          caps={caps}
+          formatting={extensionFormatting}
+          columnClass={columnClass}
+          selfLabel={selfLabel}
+          replyTarget={replyTarget}
+          editingId={editingId}
+          editingTarget={editingTarget}
+          reduceMotion={Boolean(reduceMotion)}
+          onClearContext={clearContext}
+          onReplyConsumed={() => setReplyToId(null)}
+          onRestoreReply={(messageId) => {
+            if (messageById.has(messageId)) setReplyToId(messageId);
+          }}
+          onEditSaved={handleEditSaved}
+        />
+      )}
 
-      <ContactDrawer
+      <MentionDetailsCard
+        open={mentionDetails !== null}
+        handle={mentionDetails?.handle ?? ""}
+        member={mentionDetails?.member}
+        anchor={mentionDetails?.anchor}
         conversation={conversation}
-        open={contactOpen}
-        onClose={() => onContactOpenChange(false)}
-        onOpenImage={handleOpenImage}
+        onClose={() => setMentionDetails(null)}
       />
 
       <MessageInspectorDrawer
@@ -716,7 +974,6 @@ export function ConversationPane({
         onSwitchMode={handleSwitchInspectorMode}
       />
 
-      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </main>
   );
 }

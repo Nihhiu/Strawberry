@@ -13,7 +13,10 @@ import { motion, useAnimationControls, type TargetAndTransition } from "motion/r
 import { Paperclip, Pin } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { stripFormatting, type TextFormatting } from "../../../lib/formatting";
+import type { GroupMember } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
+import { useInView } from "../../../lib/media/useInView";
+import { useResolvedMediaUrl } from "../../../lib/media/useResolvedMediaUrl";
 import type { AttachmentRef, Message } from "../../../lib/providers/types";
 import {
   MOTION,
@@ -31,7 +34,7 @@ import {
 import { usePlaybackSpeedSettings } from "../../../lib/playbackSpeedSettings";
 import { PlaybackSpeedDropdown, VoiceNotePlayer } from "../conversation/VoiceNotePlayer";
 import { AuroraBurst } from "./AuroraLens";
-import { BubbleImage, type LightboxImage } from "./BubbleImage";
+import { BubbleImage, BubbleSticker, type LightboxImage } from "./BubbleImage";
 import { HighlightedMessageText } from "./HighlightedMessageText";
 
 const RECEIVED_BUBBLE_SHADOW =
@@ -49,33 +52,90 @@ export function isVideoAttachment(a: AttachmentRef) {
   return a.kind === "video" || !!a.mimeType?.startsWith("video/");
 }
 
+export function isStickerAttachment(a: AttachmentRef) {
+  return a.kind === "sticker";
+}
+
 /** Áudio genérico (kind !== "voice"): player nativo + seletor de velocidade
  *  partilhado, que persiste como padrão para os restantes áudios. */
 function AudioAttachmentPlayer({
   url,
   name,
   durationMs,
+  sizeBytes,
+  outgoing = false,
 }: {
   url: string;
   name: string;
   durationMs?: number;
+  sizeBytes?: number;
+  outgoing?: boolean;
 }) {
+  const { t } = useI18n();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackSpeed = usePlaybackSpeedSettings((s) => s.playbackSpeed);
+  const { ref: viewRef, inView } = useInView<HTMLSpanElement>();
+  const media = useResolvedMediaUrl(url, { sizeBytes, enabled: inView });
+  const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const resolvedUrl = media.status === "ready" && !failed ? media.src : undefined;
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
   }, [playbackSpeed]);
 
+  if (!resolvedUrl) {
+    const waiting = !failed && (media.status === "loading" || media.status === "idle");
+    const canRetry = failed || media.status === "failed";
+    return (
+      <span ref={viewRef} className="mt-2 block w-[min(320px,62vw)] max-w-full">
+        <span
+          className={cn(
+            "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
+            outgoing
+              ? "bg-white/[0.12] text-inherit"
+              : "bg-inset text-ink-secondary",
+            waiting && "animate-pulse",
+          )}
+        >
+          <Paperclip className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-medium">
+            {name}
+            {durationMs != null ? ` · ${Math.round(durationMs / 1000)}s` : ""}
+          </span>
+          {canRetry ? (
+            <button
+              type="button"
+              className="focus-aura shrink-0 text-[11px] font-semibold underline"
+              onClick={() => {
+                setFailed(false);
+                setRetryNonce((n) => n + 1);
+                media.retry();
+              }}
+            >
+              {t("chat.tryAgain")}
+            </button>
+          ) : media.status === "too-large" ? (
+            <span className="shrink-0 text-[10.5px] opacity-70">
+              {t("people.filesPreviewUnavailable")}
+            </span>
+          ) : null}
+        </span>
+      </span>
+    );
+  }
+
   return (
-    <span className="mt-2 block w-[min(320px,62vw)] max-w-full">
+    <span ref={viewRef} className="mt-2 block w-[min(320px,62vw)] max-w-full">
       <audio
+        key={retryNonce}
         ref={audioRef}
         controls
         preload="metadata"
-        src={url}
+        src={resolvedUrl}
         aria-label={name}
         className="w-full"
+        onError={() => setFailed(true)}
         onLoadedMetadata={(event) => {
           event.currentTarget.playbackRate = playbackSpeed;
         }}
@@ -87,6 +147,82 @@ function AudioAttachmentPlayer({
         </span>
         <PlaybackSpeedDropdown compact />
       </span>
+    </span>
+  );
+}
+
+/** Vídeo de anexo: resolve a URL lazy (sbmedia://) e mostra um chip honesto
+ *  enquanto carrega ou se não for possível carregar. */
+function VideoAttachmentPlayer({
+  url,
+  name,
+  sizeBytes,
+  outgoing = false,
+  className,
+}: {
+  url: string;
+  name: string;
+  sizeBytes?: number;
+  outgoing?: boolean;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const { ref: viewRef, inView } = useInView<HTMLSpanElement>();
+  const media = useResolvedMediaUrl(url, { sizeBytes, enabled: inView });
+  const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const resolvedUrl = media.status === "ready" && !failed ? media.src : undefined;
+
+  if (!resolvedUrl) {
+    const waiting = !failed && (media.status === "loading" || media.status === "idle");
+    const canRetry = failed || media.status === "failed";
+    return (
+      <span ref={viewRef} className={cn("block w-[min(320px,62vw)] max-w-full", className)}>
+        <span
+          className={cn(
+            "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
+            outgoing
+              ? "bg-white/[0.12] text-inherit"
+              : "bg-inset text-ink-secondary",
+            waiting && "animate-pulse",
+          )}
+        >
+          <Paperclip className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+          {canRetry ? (
+            <button
+              type="button"
+              className="focus-aura shrink-0 text-[11px] font-semibold underline"
+              onClick={() => {
+                setFailed(false);
+                setRetryNonce((n) => n + 1);
+                media.retry();
+              }}
+            >
+              {t("chat.tryAgain")}
+            </button>
+          ) : media.status === "too-large" ? (
+            <span className="shrink-0 text-[10.5px] opacity-70">
+              {t("people.filesPreviewUnavailable")}
+            </span>
+          ) : null}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span ref={viewRef} className={cn("block w-[min(320px,62vw)] max-w-full", className)}>
+      <video
+        key={retryNonce}
+        controls
+        preload="metadata"
+        src={resolvedUrl}
+        aria-label={name}
+        className="w-full rounded-[10px]"
+        onError={() => setFailed(true)}
+      />
+      <span className="mt-1 block truncate text-[11px] opacity-70">{name}</span>
     </span>
   );
 }
@@ -131,6 +267,8 @@ export function MessageBubble({
   onOpenImage,
   exitMotion,
   formatting,
+  mentionMembers,
+  onMentionClick,
   layout = "bubbles",
   ...anchorProps
 }: {
@@ -149,6 +287,9 @@ export function MessageBubble({
   onOpenImage: (image: LightboxImage) => void;
   exitMotion?: TargetAndTransition;
   formatting?: TextFormatting;
+  /** Diretório de membros/DMs para resolver e renderizar tags `@handle`. */
+  mentionMembers?: readonly GroupMember[];
+  onMentionClick?: (handle: string, member: GroupMember | undefined, anchor: DOMRect) => void;
 } & ToolbarAnchorProps) {
   const { t } = useI18n();
   const { ref: forwardedRef, ...anchorRest } = anchorProps;
@@ -436,7 +577,16 @@ export function MessageBubble({
 
   const isOutgoing = message.side === "out";
   const flat = layout === "discord";
-  const isImage = (message.attachments ?? []).some((a) => isImageAttachment(a));
+  const allAttachments = message.attachments ?? [];
+  const stickerAttachments = allAttachments.filter((a) => isStickerAttachment(a));
+  // Sticker sozinho (sem texto/resposta): sem chrome de bolha, só a mídia.
+  const stickerOnly =
+    stickerAttachments.length > 0 &&
+    stickerAttachments.length === allAttachments.length &&
+    !message.text &&
+    !message.replyTo &&
+    !editing;
+  const isImage = allAttachments.some((a) => !isStickerAttachment(a) && isImageAttachment(a));
   const receivedShadow = flat || isOutgoing ? undefined : { boxShadow: RECEIVED_BUBBLE_SHADOW };
 
   // Frame: receção assenta de baixo-esquerda (11px, .935→1, ~440 ms); bursts
@@ -524,7 +674,7 @@ export function MessageBubble({
         }}
         className={cn(
           "message-shell pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]",
-          flat
+          flat || stickerOnly
             ? undefined
             : isOutgoing
               ? "message-bubble-out"
@@ -579,7 +729,9 @@ export function MessageBubble({
         data-edit-hold={editPhase === "out" ? "true" : undefined}
         className={cn(
           "message-bubble-content relative z-10",
-          flat ? "px-0 py-0 text-ink" : cn("px-4 py-3", isOutgoing ? "text-[#fbf7f4]" : "text-ink"),
+          flat || stickerOnly
+            ? "px-0 py-0 text-ink"
+            : cn("px-4 py-3", isOutgoing ? "text-[#fbf7f4]" : "text-ink"),
         )}
       >
         {message.replyTo && flat && (
@@ -634,10 +786,22 @@ export function MessageBubble({
             </span>
           </div>
         )}
+        {stickerAttachments.length > 0 && (
+          <div className={cn("flex flex-col gap-1.5", !stickerOnly && "mt-2")}>
+            {stickerAttachments.map((a, attachIndex) => (
+              <BubbleSticker
+                key={`${a.name}-${attachIndex}`}
+                attachment={a}
+                reduceMotion={reduceMotion}
+                inline={!stickerOnly}
+              />
+            ))}
+          </div>
+        )}
         {isImage && (
           <div className="mt-2 flex flex-col gap-1.5">
             {(message.attachments ?? [])
-              .filter((a) => isImageAttachment(a))
+              .filter((a) => !isStickerAttachment(a) && isImageAttachment(a))
               .map((a, attachIndex) => (
                 <BubbleImage
                   key={`${a.name}-${attachIndex}`}
@@ -652,7 +816,7 @@ export function MessageBubble({
           <div
             className={cn(
               "relative",
-              isImage && "mt-2",
+              (isImage || stickerAttachments.length > 0) && "mt-2",
             )}
           >
             <motion.span
@@ -665,12 +829,14 @@ export function MessageBubble({
                 activeOrdinal={activeOrdinal}
                 clickableLinks
                 formatting={formatting}
+                mentionMembers={mentionMembers}
+                onMentionClick={onMentionClick}
               />
             </motion.span>
           </div>
         )}
         {(message.attachments ?? [])
-          .filter((a) => !isImageAttachment(a))
+          .filter((a) => !isStickerAttachment(a) && !isImageAttachment(a))
           .map((a, attachIndex) => {
             if (a.kind === "voice" && a.url) {
               // Nota de voz: player custom com waveform; sem URL cai no chip.
@@ -681,7 +847,7 @@ export function MessageBubble({
                     "block w-[min(368px,80vw)] max-w-full",
                     // Sem conteúdo antes do player, o mt-2 só desalinhava o
                     // padding vertical da bolha (player fora do centro).
-                    (message.text || message.replyTo || isImage || attachIndex > 0) && "mt-2",
+                    (message.text || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
                   )}
                 >
                   <VoiceNotePlayer
@@ -689,6 +855,7 @@ export function MessageBubble({
                     waveform={a.waveform}
                     durationMs={a.durationMs}
                     mimeType={a.mimeType}
+                    sizeBytes={a.sizeBytes}
                   />
                 </span>
               );
@@ -701,26 +868,22 @@ export function MessageBubble({
                 url={a.url}
                 name={a.name}
                 durationMs={a.durationMs}
+                sizeBytes={a.sizeBytes}
+                outgoing={isOutgoing && !flat}
               />
             ) : isVideoAttachment(a) && a.url ? (
               // Vídeo recebido ou otimista: player nativo; sem URL (bytes
               // perdidos ao persistir) cai no chip genérico abaixo.
-              <span
+              <VideoAttachmentPlayer
                 key={`${a.name}-${attachIndex}`}
+                url={a.url}
+                name={a.name}
+                sizeBytes={a.sizeBytes}
+                outgoing={isOutgoing && !flat}
                 className={cn(
-                  "block w-[min(320px,62vw)] max-w-full",
-                  (message.text || message.replyTo || isImage || attachIndex > 0) && "mt-2",
+                  (message.text || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
                 )}
-              >
-                <video
-                  controls
-                  preload="metadata"
-                  src={a.url}
-                  aria-label={a.name}
-                  className="w-full rounded-[10px]"
-                />
-                <span className="mt-1 block truncate text-[11px] opacity-70">{a.name}</span>
-              </span>
+              />
             ) : (
               <span
                 key={`${a.name}-${attachIndex}`}

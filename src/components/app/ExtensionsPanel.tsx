@@ -71,6 +71,7 @@ import {
   requestPerformanceAdvancedOpen,
 } from "../preferences/PerformanceSettings";
 import { useFormattingSettings } from "../../lib/formattingSettings";
+import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { SettingsPage, SettingsRow, SettingsSection } from "../preferences/SettingsLayout";
 import { ChatLayoutPicker } from "../preferences/ChatLayoutPicker";
 import { SidebarLayoutPicker } from "../preferences/SidebarLayoutPicker";
@@ -297,13 +298,30 @@ function NotificationsTab() {
   const setEnabled = useNotificationsStore((s) => s.setEnabled);
   const osEnabled = useNotificationsStore((s) => s.osEnabled);
   const setOsEnabled = useNotificationsStore((s) => s.setOsEnabled);
+  const keepRunningInBackground = useNotificationsStore((s) => s.keepRunningInBackground);
+  const setKeepRunningInBackground = useNotificationsStore((s) => s.setKeepRunningInBackground);
   const showPreview = useNotificationsStore((s) => s.showPreview);
   const setShowPreview = useNotificationsStore((s) => s.setShowPreview);
   const badgeEnabled = useNotificationsStore((s) => s.badgeEnabled);
   const setBadgeEnabled = useNotificationsStore((s) => s.setBadgeEnabled);
+  const suspendInBackground = usePerformanceSettings((s) => s.suspendBridgesInBackground);
+  const setPerformanceSetting = usePerformanceSettings((s) => s.setSetting);
   const osSupported = supportsOsNotifications();
   const badgeSupported = isTauriRuntime();
+  const backgroundSupported = isTauriRuntime() && !isAndroidRuntime();
   const [osDenied, setOsDenied] = useState(false);
+  const enableOsNotifications = () => {
+    void requestOsPermission().then((p) => {
+      if (p === "granted") {
+        setOsDenied(false);
+        setOsEnabled(true);
+        toast.success(t("settings.notifPermissionGranted"));
+      } else {
+        setOsDenied(true);
+        toast.error(t("settings.notifPermissionDenied"));
+      }
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -347,16 +365,7 @@ function NotificationsTab() {
                   setOsEnabled(false);
                   return;
                 }
-                void requestOsPermission().then((p) => {
-                  if (p === "granted") {
-                    setOsDenied(false);
-                    setOsEnabled(true);
-                    toast.success(t("settings.notifPermissionGranted"));
-                  } else {
-                    setOsDenied(true);
-                    toast.error(t("settings.notifPermissionDenied"));
-                  }
-                });
+                enableOsNotifications();
               }}
             />
           }
@@ -394,6 +403,61 @@ function NotificationsTab() {
         >
           {!badgeSupported ? (
             <p className="mt-1 text-[11px] text-ink-muted">{t("settings.notifBadgeBrowser")}</p>
+          ) : null}
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.notifSectionBackground")}>
+        <SettingsRow
+          settingId="setting-notifications-background"
+          title={t("settings.notifBackground")}
+          description={t("settings.notifBackgroundDesc")}
+          trailing={
+            <Switch
+              checked={keepRunningInBackground && backgroundSupported}
+              disabled={!backgroundSupported}
+              onCheckedChange={setKeepRunningInBackground}
+              aria-label={t("settings.notifBackground")}
+            />
+          }
+        >
+          {!backgroundSupported ? (
+            <p className="mt-1 text-[11px] text-ink-muted">
+              {t("settings.notifBackgroundBrowser")}
+            </p>
+          ) : keepRunningInBackground && (suspendInBackground || !osEnabled) ? (
+            <div className="mt-2 space-y-2">
+              {suspendInBackground ? (
+                <>
+                  <p className="text-[11.5px] leading-relaxed text-warning">
+                    {t("settings.notifBackgroundSuspendWarning")}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setPerformanceSetting("suspendBridgesInBackground", false)}
+                  >
+                    {t("settings.notifBackgroundDisableSuspend")}
+                  </Button>
+                </>
+              ) : null}
+              {!osEnabled ? (
+                <>
+                  <p className="text-[11.5px] leading-relaxed text-warning">
+                    {t("settings.notifBackgroundOsWarning")}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={enableOsNotifications}
+                  >
+                    {t("settings.notifBackgroundEnableOs")}
+                  </Button>
+                </>
+              ) : null}
+            </div>
           ) : null}
         </SettingsRow>
       </SettingsSection>
@@ -889,6 +953,14 @@ export function SettingsDialog() {
         title: t("settings.notifOs"),
         keywords: "notificacoes notifications sistema os permissao permission bloqueado blocked",
         targetId: "setting-notifications-os",
+      },
+      {
+        id: "notifications-background",
+        tab: "notifications",
+        title: t("settings.notifBackground"),
+        keywords:
+          "segundo plano background executar fechar janela fechada closed bandeja tray minimizar minimize sair quit notificacoes notifications",
+        targetId: "setting-notifications-background",
       },
       {
         id: "notifications-preview",

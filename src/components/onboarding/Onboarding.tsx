@@ -234,7 +234,7 @@ function OnboardingFlow() {
       onAnimationComplete={() => {
         if (exiting) completeOnboarding();
       }}
-      className="grain relative flex h-dvh w-full overflow-hidden bg-canvas text-ink"
+      className="onboarding-shell grain relative flex h-dvh w-full overflow-hidden bg-canvas text-ink"
     >
       {/* Dois blooms difusos atrás dos painéis */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">

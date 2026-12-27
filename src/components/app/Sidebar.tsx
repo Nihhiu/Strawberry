@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import {
   Archive,
   BellOff,
@@ -96,9 +96,9 @@ function ConversationRow({
       // não abre o menu. O rótulo acessível vai para o botão principal.
       {...rest}
       className={cn(
-        "group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
+        "sidebar-chat-row group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
         active
-          ? "bg-sidebar-raised shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),inset_0_1px_0_rgba(255,255,255,0.07)]"
+          ? ""
           : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0),inset_0_1px_0_rgba(255,255,255,0)] hover:bg-white/[0.05]",
         className,
       )}
@@ -113,17 +113,18 @@ function ConversationRow({
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? conversation.title}
+        title={conversation.title}
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
       >
         <ConversationAvatar conversation={conversation} ringClassName="border-sidebar" />
         <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <span
               className={cn(
-                "nav-fluid-text row-fluid-text min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.25] transition-colors duration-250",
-                active ? "text-transparent" : "text-sidebar-ink",
+                "sidebar-chat-title min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.5] transition-colors duration-250",
+                active ? "text-sidebar-ink" : "text-sidebar-ink",
               )}
             >
               {conversation.title}
@@ -154,9 +155,9 @@ function ConversationRow({
             {conversation.unread > 0 && (
               <Badge
                 variant="count"
-                className="h-5 w-7 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
+                className="h-5 w-7 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
               >
-                {conversation.unread}
+                {conversation.unread > 99 ? "99+" : conversation.unread}
               </Badge>
             )}
           </span>
@@ -194,9 +195,9 @@ function PersonRow({
     <div
       {...rest}
       className={cn(
-        "group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
+        "sidebar-chat-row group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
         active
-          ? "bg-sidebar-raised shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),inset_0_1px_0_rgba(255,255,255,0.07)]"
+          ? ""
           : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0),inset_0_1px_0_rgba(255,255,255,0)] hover:bg-white/[0.05]",
         className,
       )}
@@ -211,7 +212,8 @@ function PersonRow({
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? row.name}
+        title={row.name}
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
       >
@@ -223,11 +225,11 @@ function PersonRow({
           ringClassName="border-sidebar"
         />
         <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <span
               className={cn(
-                "nav-fluid-text row-fluid-text min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.25] transition-colors duration-250",
-                active ? "text-transparent" : "text-sidebar-ink",
+                "sidebar-chat-title min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.5] transition-colors duration-250",
+                active ? "text-sidebar-ink" : "text-sidebar-ink",
               )}
             >
               {row.name}
@@ -254,7 +256,7 @@ function PersonRow({
               <Badge
                 variant="count"
                 className={cn(
-                  "h-5 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
+                  "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
                   long ? "w-auto min-w-7 px-1" : "w-7",
                 )}
               >
@@ -398,6 +400,45 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
       selectedId,
     ],
   );
+
+  // Indicador deslizante da linha selecionada (igual ao da navegação):
+  // mede a linha ativa depois do commit e move a pill com transform. Ao
+  // trocar de vista/pesquisa/filtro não desliza entre listas — salta para a
+  // posição certa sem transição.
+  const listRef = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef<HTMLSpanElement>(null);
+  const selectionListKeyRef = useRef<string | null>(null);
+  const selectionPlacedRef = useRef(false);
+  const listKey = `${view}\0${query}\0${filterValue}`;
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = selectionRef.current;
+      if (!el) return;
+      const keyChanged = selectionListKeyRef.current !== listKey;
+      selectionListKeyRef.current = listKey;
+      const activeButton = listRef.current?.querySelector<HTMLElement>('button[aria-current="true"]');
+      const rowEl = activeButton?.closest<HTMLElement>(".sidebar-chat-row");
+      if (!rowEl) {
+        // Desseleção: desvanece no lugar em vez de saltar.
+        el.style.opacity = "0";
+        return;
+      }
+      const snap = keyChanged || !selectionPlacedRef.current;
+      if (snap) el.style.transition = "none";
+      el.style.height = `${rowEl.offsetHeight}px`;
+      el.style.transform = `translateY(${rowEl.offsetTop}px)`;
+      el.style.opacity = "1";
+      if (snap) {
+        void el.offsetHeight;
+        el.style.transition = "";
+        selectionPlacedRef.current = true;
+      }
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [selectedId, grouped, listKey]);
 
   // Lista completa do menu «Nova mensagem»: todas as conversas (incluindo as
   // arquivadas), por atividade decrescente, filtrável por título/plataforma.
@@ -648,9 +689,159 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   return (
     <aside
       ref={rootRef}
-      className="flex h-full w-[288px] shrink-0 flex-col bg-sidebar px-3 pb-3 pt-4 text-sidebar-ink"
+      className="strawberry-sidebar flex h-full w-[288px] shrink-0 flex-col bg-sidebar px-3 pb-3 pt-4 text-sidebar-ink"
       aria-label={t("sidebar.label")}
     >
+      <style>{`
+/* Seleção com geometria estável: nunca animar largura ou tipografia. */
+.strawberry-sidebar .sidebar-chat-row {
+  isolation: isolate;
+  min-width: 0;
+  transition: background-color 220ms ease, box-shadow 220ms ease;
+}
+.strawberry-sidebar .sidebar-chat-row::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent-berry, #df648e) 12%, transparent), color-mix(in srgb, var(--accent-rose, #f29cad) 4%, transparent));
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+.strawberry-sidebar .sidebar-chat-row:has(button[aria-current="true"])::before {
+  opacity: 1;
+}
+.strawberry-sidebar .sidebar-chat-row > .aurora-bar {
+  display: none;
+}
+/* Indicador único de seleção das linhas, igual ao da navegação (Inbox):
+   a mesma pill raised e a mesma barra esquerda berry→rose (::before).
+   Desliza com transform entre linhas (compositor), por isso a seleção e a
+   deseleção (esvanece no lugar) não são bloqueadas pelo carregamento do
+   chat; as linhas já não pintam o próprio fundo ativo. */
+.strawberry-sidebar .sidebar-selection {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--color-sidebar-raised, rgba(255,255,255,.065));
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06), inset 0 1px 0 rgba(255,255,255,.07);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition: transform 280ms cubic-bezier(.22,1,.36,1), opacity 180ms ease;
+}
+.strawberry-sidebar .sidebar-selection::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  background: linear-gradient(var(--accent-berry, #df648e), var(--accent-rose, #f29cad));
+}
+.strawberry-sidebar .sidebar-chat-row > button {
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+}
+.strawberry-sidebar .sidebar-chat-row > button > :first-child {
+  flex-shrink: 0;
+}
+.strawberry-sidebar .sidebar-chat-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.5;
+  padding-block: 2px;
+  /* Cor sólida: evita o recorte de letras causado pelo texto transparente
+     com background-clip e mantém as reticências legíveis na seleção. */
+  background: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+  -webkit-text-fill-color: currentColor !important;
+  transition: color 200ms ease;
+}
+.strawberry-sidebar .sidebar-chat-row:has(button[aria-current="true"]) .sidebar-chat-title {
+  color: var(--accent-rose, #f2a5bb);
+}
+.strawberry-sidebar .sidebar-navigation {
+  position: relative;
+  isolation: isolate;
+}
+.strawberry-sidebar .sidebar-navigation > .sidebar-nav-selection {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 38px;
+  border-radius: 13px;
+  background: var(--color-sidebar-raised, rgba(255,255,255,.065));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+  pointer-events: none;
+  z-index: -1;
+  transition: transform 300ms cubic-bezier(.22,1,.36,1);
+}
+.strawberry-sidebar .sidebar-nav-selection::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  background: linear-gradient(var(--accent-berry, #df648e), var(--accent-rose, #f29cad));
+}
+.strawberry-sidebar .sidebar-navigation > button {
+  background-color: transparent !important;
+  box-shadow: none !important;
+  font-weight: 600;
+  transition: color 200ms ease, background-color 200ms ease;
+}
+.strawberry-sidebar .sidebar-navigation > button:not([aria-current="page"]):hover {
+  background-color: rgba(255,255,255,.04) !important;
+}
+.strawberry-sidebar .sidebar-navigation > button > .aurora-bar {
+  display: none;
+}
+.strawberry-sidebar .sidebar-navigation > button > .nav-fluid-text {
+  background: none !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+.strawberry-sidebar .sidebar-navigation > button[aria-current="page"] > .nav-fluid-text {
+  color: var(--accent-rose, #f2a5bb);
+}
+.strawberry-sidebar button:focus-visible {
+  outline: 2px solid var(--accent-rose, #f2a5bb);
+  outline-offset: 2px;
+}
+.strawberry-sidebar .sidebar-chat-list {
+  min-height: 0;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+@media (prefers-reduced-motion: reduce) {
+  .strawberry-sidebar .sidebar-chat-row,
+  .strawberry-sidebar .sidebar-chat-row::before,
+  .strawberry-sidebar .sidebar-chat-row > .aurora-bar,
+  .strawberry-sidebar .sidebar-selection,
+  .strawberry-sidebar .sidebar-chat-title,
+  .strawberry-sidebar .sidebar-nav-selection,
+  .strawberry-sidebar .sidebar-navigation > button,
+  .strawberry-sidebar .sidebar-navigation > button svg {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+`}</style>
       {/* Gradient shared by the selected nav item's icon (fluid ink).
           userSpaceOnUse na grelha 24x24 do Lucide: com objectBoundingBox
           (predefinido) cada sub-forma reiniciava o gradiente e as linhas
@@ -778,7 +969,12 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
       />
 
       {/* Navigation — Inbox / People / Scheduled / Archive */}
-      <nav aria-label={t("sidebar.nav.inbox")} className="mt-4 flex flex-col gap-0.5">
+      <nav aria-label={t("sidebar.nav.inbox")} className="sidebar-navigation mt-4 flex flex-col gap-0.5">
+        <span
+          aria-hidden="true"
+          className="sidebar-nav-selection"
+          style={{ transform: `translateY(${Math.max(0, NAV.findIndex((item) => item.id === view)) * 40}px)` }}
+        />
         {NAV.map(({ id, label: labelKey, icon: Icon }) => {
           const active = view === id;
           const count = counts[id];
@@ -930,7 +1126,9 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
 
         </div>
       )}
-      <div className="mt-1.5 flex-1 overflow-y-auto scrollbar-none pb-2">
+      <div ref={listRef} className="sidebar-chat-list mt-1.5 flex-1 overflow-y-auto scrollbar-none pb-2">
+        <div className="relative">
+          <span ref={selectionRef} aria-hidden="true" className="sidebar-selection" />
         {Object.values(grouped).every((items) => items.length === 0) ? (
           <p className="px-3 py-4 text-[11px] leading-relaxed text-sidebar-ink-muted">
             {emptyMessage}
@@ -1006,6 +1204,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
             ) : null,
           )
         )}
+        </div>
       </div>
 
       {/* Kitchen Sink account card — the only path into Settings */}
