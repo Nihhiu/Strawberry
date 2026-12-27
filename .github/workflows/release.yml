@@ -60,6 +60,13 @@ jobs:
         run: pnpm tauri build ${{ matrix.args }}
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+      - name: Rename macOS artifact
+        if: matrix.name == 'macos'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          DMG_DIR="src-tauri/target/universal-apple-darwin/release/bundle/dmg"
+          DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+          mv "$DMG" "$DMG_DIR/Strawberry_${VERSION}_macos.dmg"
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -134,10 +141,10 @@ jobs:
           mkdir -p release-assets
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -path '*release/*.apk' | head -n 1)
           AAB=$(find src-tauri/gen/android/app/build/outputs/bundle -name '*.aab' | head -n 1)
-          cp "$APK" "release-assets/Strawberry_${VERSION}_universal.apk"
-          cp "$AAB" "release-assets/Strawberry_${VERSION}_universal.aab"
+          cp "$APK" "release-assets/Strawberry_${VERSION}_android.apk"
+          cp "$AAB" "release-assets/Strawberry_${VERSION}_android.aab"
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort | tail -n 1)
-          "$APKSIGNER" verify --verbose "release-assets/Strawberry_${VERSION}_universal.apk"
+          "$APKSIGNER" verify --verbose "release-assets/Strawberry_${VERSION}_android.apk"
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
