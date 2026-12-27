@@ -21,7 +21,6 @@ import {
   Sparkles,
   Star,
   Video,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
@@ -99,7 +98,6 @@ export function InboxPreview() {
   const [draft, setDraft] = useState("");
   const [typing, setTyping] = useState(false);
   const [scheduled, setScheduled] = useState(false);
-  const [catchUpOpen, setCatchUpOpen] = useState(true);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -432,36 +430,6 @@ export function InboxPreview() {
                     </IconButton>
                   </div>
                 </header>
-
-                <AnimatePresence initial={false}>
-                  {catchUpOpen && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.22, ease: "easeOut" }}
-                      className="shrink-0 overflow-hidden"
-                    >
-                      <div className="mx-4 mt-4 flex items-start gap-2.5 rounded-xl border border-berry/20 bg-berry/[0.07] px-3.5 py-2.5 sm:mx-6">
-                        <span className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-berry">
-                          <Sparkles className="size-3" />
-                          Catch up
-                        </span>
-                        <p className="flex-1 text-[11.5px] leading-relaxed text-ink-secondary sm:text-[12px]">
-                          Ana approved the new direction. Final brand files are due today by 17:00.
-                        </p>
-                        <button
-                          type="button"
-                          aria-label="Dismiss catch up"
-                          onClick={() => setCatchUpOpen(false)}
-                          className="focus-aura rounded-sm p-0.5 text-ink-muted hover:text-ink"
-                        >
-                          <X className="size-3.5" />
-                        </button>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
 
                 <div
                   ref={scrollRef}

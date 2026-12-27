@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Smartphone,
   Sparkles,
   SunMoon,
   Trash2,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
+import { isAndroidRuntime } from "../../lib/platform";
 import { useI18n } from "../../lib/i18n";
 import { fadeTransition, reducedTransition } from "../../lib/messageMotion";
 import { extensionDescription } from "../../lib/extensions/description";
@@ -205,6 +207,7 @@ function ExtensionRow({
   );
   const [expanded, setExpanded] = useState(false);
   const description = extensionDescription(ext.manifest, language);
+  const unsupportedOnAndroid = isAndroidRuntime() && ext.manifest.transport === "sidecar";
 
   return (
     <AccordionCard
@@ -233,7 +236,8 @@ function ExtensionRow({
             <Button
               variant="secondary"
               size="sm"
-              disabled={updating}
+              disabled={updating || unsupportedOnAndroid}
+              title={unsupportedOnAndroid ? t("catalog.androidUnsupportedDesc") : undefined}
               onClick={onUpdate}
               className="h-7 gap-1 rounded-[9px] px-2 text-[10.5px]"
             >
@@ -268,6 +272,12 @@ function ExtensionRow({
       {description && (
         <p className="text-[11.5px] leading-relaxed text-ink-secondary">
           {description}
+        </p>
+      )}
+      {unsupportedOnAndroid && (
+        <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-warning">
+          <Smartphone className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>{t("catalog.androidUnsupportedDesc")}</span>
         </p>
       )}
       {ext.manifest.permissions.length > 0 && (
@@ -1140,6 +1150,10 @@ export function SettingsDialog() {
     const entry = update?.entry;
     const manifest = entry?.manifest;
     if (!entry || !manifest || updatingId) return;
+    if (isAndroidRuntime() && ext.manifest.transport === "sidecar") {
+      setUpdateMessage({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
+      return;
+    }
     setUpdatingId(ext.manifest.id);
     setUpdateMessage(null);
     try {
@@ -1290,6 +1304,10 @@ export function SettingsDialog() {
         setImportError(errors.join(" "));
         return;
       }
+      if (isAndroidRuntime() && manifest.transport === "sidecar") {
+        setImportError(t("catalog.androidUnsupportedDesc"));
+        return;
+      }
       confirmReturnRef.current = { element: importTriggerRef.current, selector: "[data-settings-import]" };
       setPending({ manifest });
     } catch {
@@ -1299,6 +1317,11 @@ export function SettingsDialog() {
 
   function confirmInstall() {
     if (!pending) return;
+    if (isAndroidRuntime() && pending.manifest.transport === "sidecar") {
+      setImportError(t("catalog.androidUnsupportedDesc"));
+      setPending(null);
+      return;
+    }
     installExtension(pending);
     toast.success(t("settings.installedToast"), {
       description: t("settings.installedToastDesc", { name: pending.manifest.name }),

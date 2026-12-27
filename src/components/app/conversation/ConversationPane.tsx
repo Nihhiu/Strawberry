@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowDown, Sparkles, X } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import {
   groupMembers,
@@ -13,7 +13,7 @@ import { useChatLayoutSettings } from "../../../lib/chatLayoutSettings";
 import { useI18n } from "../../../lib/i18n";
 import { usePerformanceSettings } from "../../../lib/performanceSettings";
 import type { Conversation, Message } from "../../../lib/providers/types";
-import { nameInitials, useProfileStore } from "../../../lib/profile";
+import { nameInitials, SELF_AVATAR_TONE, useProfileStore } from "../../../lib/profile";
 import { useAppStore } from "../../../lib/store";
 import { MOTION, messageMotionKey } from "../../../lib/messageMotion";
 import type { LightboxImage } from "../chat/BubbleImage";
@@ -55,8 +55,6 @@ interface ConversationPaneProps {
   contactOpen: boolean;
   onContactOpenChange: (open: boolean) => void;
   onOpenMobile?: () => void;
-  showExpandSidebar?: boolean;
-  onExpandSidebar?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -68,8 +66,6 @@ export function ConversationPane({
   contactOpen,
   onContactOpenChange,
   onOpenMobile,
-  showExpandSidebar = false,
-  onExpandSidebar,
   onOpenSettings,
 }: ConversationPaneProps) {
   const { t } = useI18n();
@@ -113,12 +109,24 @@ export function ConversationPane({
   const selfLabel =
     profileName?.trim() && !["You", "Você", "Eu"].includes(profileName.trim()) ? profileName.trim() : t("chat.you");
   // Modo Discord: identidade de cada lado como no cabeçalho (sou eu / o contacto).
+  // O tom do próprio utilizador é sempre o mesmo do cartão da sidebar.
   const selfAuthor = useMemo<GroupMember>(() => {
     const selfMember = members.find((m) => m.isSelf);
     if (selfMember) {
-      return { ...selfMember, name: selfLabel, initials: nameInitials(selfLabel) };
+      return {
+        ...selfMember,
+        name: selfLabel,
+        initials: nameInitials(selfLabel),
+        tone: SELF_AVATAR_TONE,
+      };
     }
-    return { id: "self", name: selfLabel, initials: nameInitials(selfLabel), tone: "berry", isSelf: true };
+    return {
+      id: "self",
+      name: selfLabel,
+      initials: nameInitials(selfLabel),
+      tone: SELF_AVATAR_TONE,
+      isSelf: true,
+    };
   }, [members, selfLabel]);
   const contactAuthor = useMemo<GroupMember>(
     () => ({
@@ -139,7 +147,6 @@ export function ConversationPane({
   const reactToMessage = useAppStore((s) => s.reactToMessage);
   const deleteMessage = useAppStore((s) => s.deleteMessage);
   const deleteMessageRemote = useAppStore((s) => s.deleteMessageRemote);
-  const dismissCatchUp = useAppStore((s) => s.dismissCatchUp);
 
   const reduceMotion = useReducedMotion();
   // Seq de motion no momento em que esta conversa monta: só eventos live
@@ -184,7 +191,7 @@ export function ConversationPane({
   const incomingFlashTimerRef = useRef<number | undefined>(undefined);
   const scrolledAwayRef = useRef(false);
   // Enquanto o utilizador não subir na conversa, todo o conteúdo novo (sync
-  // da bridge ao abrir, imagens, catch-up, typing) ancora ao fundo de forma
+  // da bridge ao abrir, imagens, typing) ancora ao fundo de forma
   // instantânea: nunca deve haver um scroll visível do topo para o fim.
   const initialPinRef = useRef(true);
 
@@ -223,9 +230,9 @@ export function ConversationPane({
     };
   }, [conversationId]);
 
-  // A altura do conteúdo muda após o mount (sync, imagens, catch-up, pill de
-  // typing). Mantém a âncora ao fundo sem animação enquanto o utilizador está
-  // no fundo; se subiu, não mexe no scroll.
+  // A altura do conteúdo muda após o mount (sync, imagens, pill de typing).
+  // Mantém a âncora ao fundo sem animação enquanto o utilizador está no fundo;
+  // se subiu, não mexe no scroll.
   useEffect(() => {
     const el = scrollRef.current;
     const content = contentRef.current;
@@ -426,13 +433,8 @@ export function ConversationPane({
     }
   }
 
-  // Com a sidebar expandida a coluna de leitura fica centrada em 1152px;
-  // colapsada usa toda a largura disponível (24px de margem), com as bolhas
-  // ainda limitadas a 432px.
-  const columnClass = cn(
-    "mx-auto w-full px-4 sm:px-6",
-    showExpandSidebar ? "max-w-none" : "max-w-[1152px]",
-  );
+  // Coluna de leitura centrada em 1152px, com as bolhas limitadas a 432px.
+  const columnClass = "mx-auto w-full max-w-[1152px] px-4 sm:px-6";
 
   return (
     <main className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
@@ -488,8 +490,6 @@ export function ConversationPane({
           onContactOpenChange(!contactOpen);
         }}
         onOpenMobile={onOpenMobile}
-        showExpandSidebar={showExpandSidebar}
-        onExpandSidebar={onExpandSidebar}
         onOpenSettings={onOpenSettings}
       />
 
@@ -531,47 +531,6 @@ export function ConversationPane({
             refract through it as they scroll up. */}
         <div ref={scrollRef} className="relative z-[1] min-h-0 flex-1 overflow-y-auto pt-[72px] md:pt-[88px]">
           <div ref={contentRef}>
-            {/* Catch up — clean panel card with Aurora sparkle badge */}
-            <AnimatePresence initial={false}>
-              {conversation.catchUp && (
-                <motion.div
-                  key="catchup"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut" }}
-                  className="shrink-0 overflow-hidden"
-                >
-                  <div className={cn(columnClass, "pt-3.5")}>
-                    <div className="flex min-h-[52px] items-center gap-3 rounded-[16px] border border-line bg-panel px-3 py-2.5 shadow-card">
-                      <span
-                        aria-hidden
-                        className="flex size-7 shrink-0 items-center justify-center rounded-[9px] text-white shadow-[0_4px_12px_color-mix(in_srgb,var(--accent-berry)_38%,transparent),inset_0_1px_0_rgba(255,255,255,0.45)]"
-                        style={{
-                          backgroundImage:
-                            "linear-gradient(135deg, var(--aurora-1) 0%, var(--aurora-3) 42%, var(--aurora-8) 78%, var(--aurora-5) 100%)",
-                        }}
-                      >
-                        <Sparkles className="size-[15px]" strokeWidth={2} />
-                      </span>
-                      <span className="shrink-0 text-[12.3px] font-semibold text-catchup">{t("chat.catchUp")}</span>
-                      <p className="min-w-0 flex-1 text-[11.5px] leading-snug text-ink-secondary sm:text-[12.2px]">
-                        {conversation.catchUp}
-                      </p>
-                      <button
-                        type="button"
-                        aria-label={t("chat.dismissCatchUp")}
-                        onClick={() => dismissCatchUp(conversation.id)}
-                        className="focus-aura -mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-inset hover:text-ink"
-                      >
-                        <X className="size-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
             {/* Messages — full canvas width, bubbles capped at 432px */}
             <div className={cn(columnClass, "pb-5 pt-5")}>
               <div className="mb-5 flex items-center gap-3">

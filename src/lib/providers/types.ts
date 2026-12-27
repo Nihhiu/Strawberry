@@ -119,7 +119,6 @@ export interface Conversation {
   lastAtLabel: string;
   /** Ordenação decrescente na sidebar. */
   sortKey: number;
-  catchUp?: string;
   encryptionNote?: string;
   capabilities: Capability[];
   /** Membros do grupo (só `kind === "group"`; opcional). */

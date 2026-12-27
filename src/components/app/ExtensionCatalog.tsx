@@ -9,6 +9,7 @@ import {
   saveCatalogUrl,
   type CatalogEntry,
 } from "../../lib/extensions/catalog";
+import { isAndroidRuntime } from "../../lib/platform";
 import { Button } from "../ui/Button";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { Input } from "../ui/Input";
@@ -29,6 +30,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
   const [fetching, setFetching] = useState(false);
   const zipRef = useRef<HTMLInputElement>(null);
   const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const onAndroid = isAndroidRuntime();
 
   async function onFetch() {
     const clean = url.trim();
@@ -70,12 +72,12 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
 
       <button
         type="button"
-        disabled={!tauri || busyId !== null}
-        title={tauri ? undefined : t("catalog.zipDesktopOnly")}
+        disabled={!tauri || onAndroid || busyId !== null}
+        title={onAndroid ? t("catalog.androidUnsupportedDesc") : tauri ? undefined : t("catalog.zipDesktopOnly")}
         onClick={() => zipRef.current?.click()}
         className={cn(
           "focus-aura flex w-full items-center gap-2 rounded-[10px] border border-line-soft px-2.5 py-2 text-left text-[11.5px] transition-colors hover:bg-inset",
-          !tauri ? "cursor-not-allowed text-ink-muted opacity-60" : "text-ink-secondary",
+          !tauri || onAndroid ? "cursor-not-allowed text-ink-muted opacity-60" : "text-ink-secondary",
         )}
       >
         {busyId === "__zip__" ? (
@@ -97,9 +99,11 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
           e.target.value = "";
         }}
       />
-      {!tauri && (
+      {onAndroid ? (
+        <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("catalog.androidUnsupportedDesc")}</p>
+      ) : !tauri ? (
         <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("catalog.zipDesktopOnly")}</p>
-      )}
+      ) : null}
 
       <div className="flex items-center gap-2">
         <Link2 className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
@@ -153,6 +157,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
               installedVersion && isNewerVersion(manifest.version, installedVersion),
             );
             const busy = busyId === manifest.id;
+            const androidBlocked = onAndroid && manifest.transport === "sidecar";
             return (
               <div key={manifest.id} className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5">
                 <ExtensionIcon manifest={manifest} size={28} rounded="soft" />
@@ -168,7 +173,14 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                     {` · ${manifest.permissions.length ? manifest.permissions.join(" · ") : t("catalog.noPermissions")}`}
                   </span>
                 </span>
-                {entry.kind !== "unavailable" ? (
+                {androidBlocked ? (
+                  <span
+                    className="shrink-0 text-[10px] text-ink-muted"
+                    title={t("catalog.androidUnsupportedDesc")}
+                  >
+                    {t("catalog.androidUnsupported")}
+                  </span>
+                ) : entry.kind !== "unavailable" ? (
                   <Button
                     variant="secondary"
                     size="sm"

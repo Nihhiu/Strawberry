@@ -5,7 +5,6 @@ import {
   Calendar,
   ChevronDown,
   Inbox,
-  PanelLeftClose,
   Plus,
   Search,
   Settings,
@@ -16,7 +15,7 @@ import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import type { ConversationFilter } from "../../lib/conversationList";
 import { useI18n, type TranslationKey } from "../../lib/i18n";
-import { nameInitials, useProfileStore } from "../../lib/profile";
+import { nameInitials, SELF_AVATAR_TONE, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
 import {
   Dropdown,
@@ -269,13 +268,7 @@ type FilterChoice =
   | { kind: "unread" }
   | { kind: "provider"; platformId: string };
 
-export function Sidebar({
-  onCloseMobile,
-  onCollapse,
-}: {
-  onCloseMobile?: () => void;
-  onCollapse?: () => void;
-}) {
+export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const { t, language } = useI18n();
   const now = useNow();
   const name = useProfileStore((s) => s.name);
@@ -665,13 +658,13 @@ export function Sidebar({
           </linearGradient>
         </defs>
       </svg>
-      {/* Brand + collapse (desktop) / close (mobile drawer) */}
+      {/* Brand + close (mobile drawer only; desktop sidebar is always open) */}
       <div className="flex items-start gap-2.5 px-1">
         <img src="/strawberry.svg" alt="" width={28} height={28} className="mt-0.5 size-7 shrink-0" />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="font-display text-[27.5px] leading-none text-[#FBF7F4]">strawberry</span>
         </div>
-        {onCloseMobile ? (
+        {onCloseMobile && (
           <button
             type="button"
             onClick={onCloseMobile}
@@ -680,19 +673,7 @@ export function Sidebar({
           >
             <X className="size-5" strokeWidth={1.8} />
           </button>
-        ) : onCollapse ? (
-          <Tooltip content={t("sidebar.collapse")} side="bottom" align="end">
-            <button
-              type="button"
-              onClick={onCollapse}
-              aria-label={t("sidebar.collapse")}
-              data-sidebar-toggle="collapse"
-              className="focus-aura -mr-1 -mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.06] hover:text-sidebar-ink"
-            >
-              <PanelLeftClose className="size-6" strokeWidth={1.7} />
-            </button>
-          </Tooltip>
-        ) : null}
+        )}
       </div>
 
       {/* Primary CTA */}
@@ -1024,7 +1005,7 @@ export function Sidebar({
       {/* Kitchen Sink account card — the only path into Settings */}
       <div className="mt-auto shrink-0 px-2 pt-3">
         <div className="flex min-h-[56px] items-center gap-2.5 rounded-[16px] border border-white/[0.07] bg-[#221A1E] p-3">
-          <Avatar initials={nameInitials(name)} size="row" tone="peach" />
+          <Avatar initials={nameInitials(name)} size="row" tone={SELF_AVATAR_TONE} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-semibold leading-tight text-sidebar-ink">
               {name}

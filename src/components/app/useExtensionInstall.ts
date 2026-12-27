@@ -5,6 +5,7 @@ import { isNewerVersion, type CatalogEntry } from "../../lib/extensions/catalog"
 import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
 import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
 import type { ExtensionManifest, InstalledExtension } from "../../lib/extensions/manifest";
+import { isAndroidRuntime } from "../../lib/platform";
 import { useAppStore } from "../../lib/store";
 
 export type InstallStatus = { kind: "ok" | "error"; text: string } | null;
@@ -68,6 +69,12 @@ export function useExtensionInstall(onInstalled?: (name: string) => void) {
   async function installEntry(entry: CatalogEntry) {
     const manifest = entry.manifest;
     if (!manifest) return;
+    // Sidecars correm via Node local: impossíveis no Android (sem runtime
+    // Node). Bridges remotas (transport "bridge") continuam instaláveis.
+    if (isAndroidRuntime() && manifest.transport === "sidecar") {
+      setStatus({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
+      return;
+    }
     setBusyId(manifest.id);
     setStatus(null);
     try {
@@ -115,6 +122,11 @@ export function useExtensionInstall(onInstalled?: (name: string) => void) {
 
   async function installLocalZip(file: File | undefined) {
     if (!file) return;
+    // Pacotes .zip são sempre sidecars (server.mjs): não correm no Android.
+    if (isAndroidRuntime()) {
+      setStatus({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
+      return;
+    }
     setBusyId("__zip__");
     setStatus(null);
     try {

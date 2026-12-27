@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Menu, PanelLeftOpen, Phone, Pin, Settings, Info, Search, Video } from "lucide-react";
+import { Menu, Phone, Pin, Settings, Info, Search, Video } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { conversationSubtitle } from "../../../lib/groupChat";
@@ -26,8 +26,6 @@ interface ConversationHeaderProps {
   contactOpen: boolean;
   onToggleContact: () => void;
   onOpenMobile?: () => void;
-  showExpandSidebar?: boolean;
-  onExpandSidebar?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -44,8 +42,6 @@ export function ConversationHeader({
   contactOpen,
   onToggleContact,
   onOpenMobile,
-  showExpandSidebar = false,
-  onExpandSidebar,
   onOpenSettings,
 }: ConversationHeaderProps) {
   const { t } = useI18n();
@@ -91,34 +87,21 @@ export function ConversationHeader({
             <Menu />
           </IconButton>
         )}
-        {showExpandSidebar && onExpandSidebar && (
-          <IconButton
-            variant="panel"
-            size="action"
-            aria-label={t("chat.expandSidebar")}
-            tooltip={t("chat.expandSidebar")}
-            data-sidebar-toggle="expand"
-            onClick={onExpandSidebar}
-            className="hidden md:inline-flex"
-          >
-            <PanelLeftOpen />
-          </IconButton>
-        )}
         {/* Avatar e plataforma da CONVERSA ATIVA (mesmo quando a conversa
             pertence a uma pessoa): identifica de onde vem a mensagem. O badge
-            fica em baixo à esquerda para não colidir com o dot de presença. */}
+            fica em baixo à direita, como em todo o lado (ConversationAvatar);
+            a presença lê-se no texto sob o título, sem dot no avatar. */}
         <span className="relative inline-flex shrink-0">
           <Avatar
             initials={conversation.initials}
             size="header"
             tone={conversation.tone}
-            online={conversation.online}
             src={conversation.avatarUrl}
           />
           <PlatformBadge
             conversation={conversation}
             size={15}
-            className="absolute -bottom-0.5 -left-0.5 border-[1.6px] border-canvas"
+            className="absolute -bottom-0.5 -right-0.5 border-[1.6px] border-canvas"
           />
         </span>
         <div className="min-w-0 flex-1">

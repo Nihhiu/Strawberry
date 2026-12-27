@@ -259,7 +259,6 @@ interface AppState {
   syncJoinPendingHold: (conversationId: string, hasDraft: boolean, now?: number) => void;
   /** Devolve os buffers "Juntar envio" ao rascunho (fecho/reload: não se perde texto). */
   flushJoinPendingsToDrafts: () => void;
-  dismissCatchUp: (conversationId: string) => void;
 
   installExtension: (ext: InstalledExtension) => void;
   /**
@@ -2990,11 +2989,6 @@ export const useAppStore = create<AppState>()((set, get) => {
             if (!present.has(id)) deleteScheduledAttachments(id);
           }
         },
-        dismissCatchUp: (conversationId) =>
-          set((s) => ({
-            conversations: s.conversations.map((c) => (c.id === conversationId ? { ...c, catchUp: undefined } : c)),
-          })),
-
         installExtension: (ext) =>
           set((s) => ({
             extensions: [...s.extensions.filter((e) => e.manifest.id !== ext.manifest.id), ext],

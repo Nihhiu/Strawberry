@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -651,9 +652,19 @@ fn parse_email(
 // ------------------------------------------------------------ IMAP fetch + sync (espelho de fetchRecent/syncNow)
 
 fn fetch_recent(cfg: &EmailConfig) -> Result<Vec<ParsedEmail>, String> {
-    let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
-    let client = imap::connect((cfg.imap_host.as_str(), cfg.imap_port), cfg.imap_host.as_str(), &tls)
+    let stream = TcpStream::connect((cfg.imap_host.as_str(), cfg.imap_port))
         .map_err(|e| e.to_string())?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(cfg.imap_host.clone())
+        .map_err(|e| e.to_string())?;
+    let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|e| e.to_string())?;
+    let tls_stream = rustls::StreamOwned::new(conn, stream);
+    let client = imap::Client::new(tls_stream);
     let mut session = client
         .login(&cfg.imap_user, &cfg.imap_pass)
         .map_err(|(e, _client)| e.to_string())?;

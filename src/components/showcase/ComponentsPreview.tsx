@@ -264,7 +264,6 @@ export function ComponentsPreview() {
               <SubLabel>Badges & semantic states</SubLabel>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="count">12</Badge>
-                <Badge variant="berry">Catch up</Badge>
                 <Badge variant="success">
                   <Check className="size-3" /> Delivered
                 </Badge>
@@ -283,22 +282,6 @@ export function ComponentsPreview() {
 
             <div className="mt-5 grid gap-5 md:grid-cols-2">
               <div className="flex flex-col gap-3">
-                <SubLabel>Catch-up strip</SubLabel>
-                <div className="flex items-start gap-2.5 rounded-xl border border-berry/20 bg-berry/[0.07] px-3 py-2.5">
-                  <Sparkles className="mt-0.5 size-3.5 shrink-0 text-berry" />
-                  <p className="flex-1 text-[11.5px] leading-relaxed text-ink-secondary">
-                    <span className="font-semibold text-berry">Catch up </span>
-                    Ana approved the new direction. Final brand files are due today by 17:00.
-                  </p>
-                  <button
-                    type="button"
-                    aria-label="Dismiss catch up"
-                    className="focus-aura rounded-sm p-0.5 text-ink-muted hover:text-ink"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                </div>
-
                 <SubLabel>Reply header</SubLabel>
                 <div className="relative rounded-xl rounded-bl-sm border border-white/40 bg-[linear-gradient(135deg,var(--accent-blush),var(--accent-peach))] px-3.5 py-2.5 text-ink-on-accent shadow-aura-sm">
                   <div className="flex items-center gap-1.5 text-[10.5px] font-semibold">

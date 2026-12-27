@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, LoaderCircle, Plus, RefreshCw } from "lucide-react";
+import { Check, LoaderCircle, Plus, RefreshCw, Smartphone } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { fetchCatalog, isNewerVersion, OFFICIAL_CATALOG_URL, type CatalogEntry } from "../../lib/extensions/catalog";
 import { extensionDescription } from "../../lib/extensions/description";
+import { isAndroidRuntime } from "../../lib/platform";
 import { Button } from "../ui/Button";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { useExtensionInstall } from "./useExtensionInstall";
@@ -70,6 +71,15 @@ export function OfficialExtensions({
 
   return (
     <div aria-busy={loading} className="space-y-2.5">
+      {isAndroidRuntime() && (
+        <p
+          role="status"
+          className="flex items-start gap-1.5 rounded-[10px] bg-warning-bg px-2.5 py-2 text-[11px] leading-relaxed text-warning"
+        >
+          <Smartphone className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>{t("catalog.androidUnsupportedDesc")}</span>
+        </p>
+      )}
       {loading ? (
         <>
           <span className="sr-only">{t("catalog.loading")}</span>
@@ -109,6 +119,7 @@ export function OfficialExtensions({
             const busy = busyId === manifest.id;
             const description = extensionDescription(manifest, language);
             const unavailable = entry.kind === "unavailable";
+            const androidBlocked = isAndroidRuntime() && manifest.transport === "sidecar";
             return (
               <article
                 key={manifest.id}
@@ -149,6 +160,17 @@ export function OfficialExtensions({
                   <div className="mt-2 flex min-h-8 items-center">
                     {unavailable ? (
                       <span className="text-[11px] text-ink-muted">{t("catalog.unavailable")}</span>
+                    ) : androidBlocked ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled
+                        title={t("catalog.androidUnsupportedDesc")}
+                        className="w-full cursor-not-allowed justify-center gap-1.5 opacity-70"
+                      >
+                        <Smartphone className="size-3.5 shrink-0" aria-hidden />
+                        {t("catalog.androidUnsupported")}
+                      </Button>
                     ) : installed && !updateAvailable ? (
                       <div className="flex w-full items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-success">

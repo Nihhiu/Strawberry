@@ -1,48 +1,128 @@
-# Strawberry
+<div align="center">
+  <img src="docs/assets/icon.png" alt="Strawberry app icon" width="112" height="112">
+  <h1>Strawberry</h1>
+  <p><strong>The calm inbox for every conversation.</strong></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-FF2D55?style=flat-square&labelColor=1C1518" alt="License: GPL-3.0"></a>
+    <img src="https://img.shields.io/badge/Tauri-v2-FF5A86?style=flat-square&labelColor=1C1518" alt="Tauri v2">
+    <img src="https://img.shields.io/badge/React-19-3E6FD8?style=flat-square&labelColor=1C1518" alt="React 19">
+    <img src="https://img.shields.io/badge/TypeScript-6-0E9F6E?style=flat-square&labelColor=1C1518" alt="TypeScript 6">
+    <img src="https://img.shields.io/badge/Tailwind_CSS-v4-D98A1C?style=flat-square&labelColor=1C1518" alt="Tailwind CSS v4">
+  </p>
+  <p>Strawberry is a desktop messaging app built with Tauri 2, React 19 and Tailwind CSS 4. It brings connected platforms into one inbox and gives each person a profile across chats.</p>
+</div>
 
-Strawberry is a unified inbox that tries to stay calm: your messaging apps in one place, without the noise.
+![Strawberry inbox in light mode with an open WhatsApp conversation](docs/assets/screenshots/inbox-light.png)
 
-This repo is the frontend. It runs on Tauri 2 (desktop and mobile), React 19, TypeScript and Tailwind CSS v4, with a theme taken from the Penpot file the product was designed in. It's early: the design system is real and the Inbox screen is a working preview, but the app is still mostly a showcase.
+## Features
 
-## What's in it
+### One inbox for every chat
 
-- **Theme Studio** (`#theme`) — light, dark or system, seven brand colors or any custom one, and seven glass materials (`liquid` is the default). Everything persists in `localStorage`.
-- **Foundations and components** — tokens, type, radii, the Glass Lab and every primitive in one place.
-- **Inbox preview** — a functional Kitchen Sink screen: draft, send, simulated typing and reply, scheduling, attachments, a message toolbar with reactions on hover, right-click or keyboard, and edit in place.
-- **Schedule** - real local scheduling in the composer: a smart date/time popover (natural PT/EN input with clickable suggestions, quick presets, compact calendar + time), several scheduled messages per conversation, edit time / send now / cancel, local dispatch every 15 s while the app is open, and a 60-minute grace window for sends missed while it was closed.
-- **Undo send** - optional composer-after-click countdown (immediate / 5 / 10 / 20 s, default 5 s) with a pill above the composer to pause, edit, send now or cancel before a message leaves; works with attachments and restores the draft, reply and attachments on cancel. Pending sends live in memory: closing the app drops the timer and leaves the text in the draft. Settings live under Features → Sending.
-- **Join send** - optional, off by default (Features → Sending). A short plain single-line message (up to 120 characters, no attachments, reply, schedule or edit) is held for 3 s instead of leaving on Enter; typing the next line and pressing Enter merges it as another paragraph of the same message. The countdown waits while there is unconfirmed text in the composer, so a half-written line is never sent or discarded; the pill can pause, edit, send now or cancel, and canceling returns both the joined text and any unconfirmed line to the composer. Closing or reloading the app returns held messages to the draft. It takes precedence over undo send for eligible short messages, so there is no second countdown on top.
+Connected platforms share one conversation list, grouped by day and filterable by unread or platform. The sidebar keeps Inbox, People, Scheduled and Archive within reach, with unread counts, and search finds conversations from the keyboard. Each chat offers the actions the connected platform actually supports.
 
-- **Read receipts** - on by default (Features). When you read a message here, bridges that declare the `readReceipts` capability (WhatsApp, Signal, Matrix) confirm the read upstream so the sender sees it as read; turn it off to read without the sender knowing. Only newly-read messages count — there is no retroactive receipt when you turn it back on — and bridges without the capability simply send nothing. Local read state never depends on it.
-- Official extensions (WhatsApp, Instagram, Signal, Messenger) are no longer bundled: each lives in its own public GPL-3.0 repo (`Nihhiu/strawberry-extension-*`) and is listed by the catalog repo [`Nihhiu/strawberry-extensions`](https://github.com/Nihhiu/strawberry-extensions). They speak a small local bridge contract and are installed/updated from the in-app catalog (or a `.zip` package); the app runs with no extensions installed.
+### A profile for each person
 
-## Stack
+Direct chats with the same person across platforms can be linked into one profile. From there you can switch between their chats, set a private note and avatar, copy contact details or unlink a conversation. Group conversations list their members, and each member opens their direct chat when one exists.
 
-Tauri 2, React 19, TypeScript (strict), Tailwind CSS v4, Radix UI, Motion, Zustand for theme state, and `@nkzw/liquid-glass` for the refraction in the glass surfaces. There is no `tailwind.config.js` — the tokens live in `src/index.css` and are exposed through `@theme inline`.
+![People view with a linked profile, chat switcher and contact details drawer](docs/assets/screenshots/people.png)
 
-## Running it
+### Extensions for platforms
 
-You'll need Node 20.19+, pnpm 10+, and Rust 1.77+ with your platform's toolchain: WebView2 and the C++ build tools on Windows, webkit2gtk-4.1 on Linux, Xcode Command Line Tools on macOS.
+Platforms are installed as extensions. Install them from the official catalog, point the app at a custom catalog URL, or import a manifest or `.zip` package on desktop. Every manifest declares the platform, authentication, capabilities and permissions; Strawberry shows those permissions before install and renders only the features the bridge provides. Official extensions run a local bridge that translates each platform into the app's Bridge protocol.
+
+![Extensions settings showing the official Strawberry extensions](docs/assets/screenshots/extensions.png)
+
+The official extensions live in [Nihhiu/strawberry-extensions](https://github.com/Nihhiu/strawberry-extensions):
+
+- [WhatsApp](https://github.com/Nihhiu/strawberry-extension-whatsapp) links an account through Linked Devices using Baileys. It relies on an unofficial API and is marked experimental.
+- [Signal](https://github.com/Nihhiu/strawberry-extension-signal) links as a device through signal-cli.
+- [Instagram](https://github.com/Nihhiu/strawberry-extension-instagram) connects with the `sessionid` cookie from a logged-in browser. It uses an unofficial endpoint and may break when Instagram changes.
+- [Messenger](https://github.com/Nihhiu/strawberry-extension-messenger) is a work in progress; chats and sending are not available yet.
+
+### An interface that adapts
+
+Choose light, dark or system appearance, seven accent colors or a custom hex value, and seven glass materials with Liquid as the default. The layout scales down to phone widths. Instrument Serif sets display headings, Geist handles interface text and Geist Mono covers labels and metrics.
+
+Performance presets turn liquid refraction, backdrop blur, ambient animations and typing glow up or down, and accounts can be suspended while the window is hidden. Settings search (`Ctrl`/`⌘` + `K`) jumps directly to an option.
+
+![Strawberry in dark mode showing a group conversation](docs/assets/screenshots/inbox-dark.png)
+
+### More in the box
+
+- **Voice notes** record from the composer and play back with a waveform and speed controls.
+- **Scheduled messages** wait in a queue, can be edited or cancelled, and send while the app is running.
+- **Undo send** holds outbound messages for a configurable delay; pause, edit or send immediately before it expires.
+- **Join send** merges short consecutive lines into one message (Settings → Features, off by default).
+- **Message tools** cover replies, edits, reactions, pinned messages, delete for everyone, link previews and per-conversation search.
+- **Attachments and images** support drag and drop, image previews and optional compression with three quality levels.
+- **Read receipts and typing indicators** appear when the connected platform reports them.
+- **Notifications** include system alerts, previews, an unread icon badge and four built-in sounds.
+- **Spellcheck** ships dictionaries for Portuguese, English, Spanish, French, German, Italian, Dutch and Polish, working offline after download.
+
+## Getting started
+
+### Prerequisites
+
+- [Node.js](https://nodejs.org/) 20.19 or newer
+- [pnpm](https://pnpm.io/) 10 or newer
+- [Rust](https://www.rust-lang.org/tools/install) 1.77 or newer
+- [Tauri 2 platform dependencies](https://v2.tauri.app/start/prerequisites/):
+  - Windows: WebView2 runtime and Microsoft C++ Build Tools
+  - macOS: Xcode Command Line Tools
+  - Linux: `webkit2gtk-4.1` and the Tauri packages for your distribution
+
+### Run the desktop app
 
 ```bash
 pnpm install
-pnpm dev          # web at http://localhost:1420
-pnpm tauri:dev    # desktop window
+pnpm tauri:dev
 ```
 
-`pnpm build` runs the strict TypeScript check and the Vite build. `pnpm typecheck` and `pnpm preview` are there too.
+To work on the interface in a browser, start the Vite dev server:
 
-Mobile goes through Tauri as well, once the SDK (or Xcode) and the matching Rust targets are installed: `pnpm android:init` / `pnpm ios:init` once, then `pnpm android:dev` / `pnpm ios:dev`.
+```bash
+pnpm dev
+```
 
-## Docs
+It serves the app at `http://localhost:1420` with the built-in simulator provider and demo conversations.
 
-- [`docs/THEME.md`](docs/THEME.md) — tokens, customization, glass, native Mica.
-- [`docs/COMPONENTS.md`](docs/COMPONENTS.md) — what still needs to become a component.
-- [`docs/PENPOT_ANALYSIS.md`](docs/PENPOT_ANALYSIS.md) — how the Penpot file was read.
+### Commands
 
-## Next
+| Command | Description |
+| --- | --- |
+| `pnpm dev` | Start the Vite dev server at `http://localhost:1420` |
+| `pnpm tauri:dev` | Start the desktop app in development |
+| `pnpm build` | Type-check and build the web bundle |
+| `pnpm typecheck` | Run `tsc --noEmit` |
+| `pnpm preview` | Preview the production web build |
+| `pnpm tauri:build` | Build desktop installers |
+| `pnpm android:init` / `android:dev` / `android:build` | Set up and run the Android target |
+| `pnpm ios:init` / `ios:dev` / `ios:build` | Set up and run the iOS target (macOS and Xcode required) |
 
-- Move the P0 components from the docs into `src/components/ui`.
-- Build the real conversation flow, the inbox list and the contact drawer.
-- Fill the gaps: command palette, dialog, remaining pickers.
-- Run the mobile builds on a machine with the SDK and test on a device.
+## Documentation
+
+The documentation is currently written in Portuguese.
+
+| Document | Contents |
+| --- | --- |
+| [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) | Bridge protocol, manifest fields, endpoints, capabilities, media, formatting and a walkthrough for building an extension |
+| [`docs/THEME.md`](docs/THEME.md) | Theme tokens, runtime persistence, Tailwind CSS v4 usage, glass materials and custom accents |
+| [`docs/COMPONENTS.md`](docs/COMPONENTS.md) | Component inventory and interaction behavior |
+| [`docs/BRIDGES.md`](docs/BRIDGES.md) | Protocol notes from the real WhatsApp, Signal, Instagram and Messenger bridges, with legacy bridge context |
+| [`docs/EXTENSION_REVIEW.md`](docs/EXTENSION_REVIEW.md) | Security, protocol and UX checklist for extensions entering the official catalog |
+
+The [sample echo bridge](samples/echo-bridge/) is a minimal reference implementation. Validate a manifest with:
+
+```bash
+node scripts/validate-extension.mjs samples/echo-bridge/manifest.json
+```
+
+## Contributing
+
+Bug reports and pull requests are welcome on [GitHub](https://github.com/Nihhiu/Strawberry). If you plan to submit an extension to the official catalog, read the review checklist first.
+
+## License
+
+Strawberry is released under the [GNU General Public License v3.0](LICENSE). The official extensions are separate repositories under the same license.
+
+Built by [Nihhiu](https://github.com/Nihhiu).

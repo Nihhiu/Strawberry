@@ -136,8 +136,6 @@
   --semantic-error-bg: #ffe4ea;
   --semantic-info: #4c5fd7;
   --semantic-info-bg: #e8ebff;
-  /* Catch-up label ink: berry in light, softer rose in dark (THEME.md). */
-  --catchup-ink: var(--accent-berry);
 
   --glass-bg: color-mix(in srgb, #ffffff 70%, transparent);
   --glass-bg-strong: color-mix(in srgb, #ffffff 84%, transparent);
@@ -208,7 +206,6 @@
   --semantic-error-bg: color-mix(in srgb, #ff8fa3 14%, transparent);
   --semantic-info: #a5b4ff;
   --semantic-info-bg: color-mix(in srgb, #a5b4ff 14%, transparent);
-  --catchup-ink: #ff8fa3;
 
   --glass-bg: color-mix(in srgb, #231b20 64%, transparent);
   --glass-bg-strong: color-mix(in srgb, #231b20 80%, transparent);
@@ -290,7 +287,6 @@
   --color-error-bg: var(--semantic-error-bg);
   --color-info: var(--semantic-info);
   --color-info-bg: var(--semantic-info-bg);
-  --color-catchup: var(--catchup-ink);
 
   /* Platform identities */
   --color-whatsapp: var(--platform-whatsapp);

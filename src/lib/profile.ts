@@ -6,8 +6,13 @@ import {
   languageHtmlLang,
   type Language,
 } from "./languages";
+import type { AvatarTone } from "./providers/types";
 
 export type { Language } from "./languages";
+
+/** Tom do avatar do utilizador local: partilhado pelo cartão da sidebar e
+ *  pelo cabeçalho das mensagens no modo Discord. */
+export const SELF_AVATAR_TONE: AvatarTone = "peach";
 
 /** União tipada para futuros layouts; `strawberry` é o único layout suportado. */
 export type SidebarLayout = "strawberry";

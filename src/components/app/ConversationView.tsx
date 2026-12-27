@@ -28,13 +28,9 @@ import { EmptyState } from "./EmptyState";
  */
 export function ConversationView({
   onOpenMobile,
-  showExpandSidebar = false,
-  onExpandSidebar,
   onOpenSettings,
 }: {
   onOpenMobile?: () => void;
-  showExpandSidebar?: boolean;
-  onExpandSidebar?: () => void;
   onOpenSettings?: () => void;
 }) {
   const { t } = useI18n();
@@ -124,16 +120,10 @@ export function ConversationView({
               contactOpen={contactOpen}
               onContactOpenChange={setContactOpen}
               onOpenMobile={onOpenMobile}
-              showExpandSidebar={showExpandSidebar}
-              onExpandSidebar={onExpandSidebar}
               onOpenSettings={onOpenSettings}
             />
           ) : (
-            <EmptyState
-              onOpenMobile={onOpenMobile}
-              showExpandSidebar={showExpandSidebar}
-              onExpandSidebar={onExpandSidebar}
-            />
+            <EmptyState onOpenMobile={onOpenMobile} />
           )}
         </motion.div>
       </AnimatePresence>

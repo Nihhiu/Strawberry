@@ -95,7 +95,7 @@ Mapeamento principal (`@theme inline`):
 | `bg-whatsapp`, `bg-telegram`, `bg-slack`, `bg-instagram`, `bg-signal`, `bg-email` | `--platform-*` | `#25D366`, `#2AABEE`, `#E01E5A`, `#E1306C`, `#3A76F0`, `#E8A33D` | idem |
 
 > Nota sobre estados semânticos no escuro: o board `Design Tokens / Core` lista os pares
-> Light (FG/BG). Para Dark, o Penpot usa `#4ADE9B` para sucesso, `#FF8FA3` para “Catch up”
+> Light (FG/BG). Para Dark, o Penpot usa `#4ADE9B` para sucesso, `#FF8FA3` para erro
 > e os mesmos acentos; os fundos escuros foram derivados com `color-mix` a 14%. Ao alterar
 > estes valores, atualizar `src/index.css` e esta tabela.
 
@@ -182,7 +182,7 @@ glow animado foi removido destes controlos (`.focus-aura` continua para botões/
 | Info | `#4C5FD7` | `#E8EBFF` | `#A5B4FF` | New platform |
 
 Cores extra de atenção usadas nos ecrãs: destrutivo `#D7264C` / `#C92A4A`;
-“Catch up” light `#D7264C`, dark `#FF8FA3`; agendado `#F7C65B` no escuro.
+agendado `#F7C65B` no escuro.
 
 ### 2.4 Tipografia
 
@@ -313,7 +313,6 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
 ## 3. Contrato de conteúdo relevante para o tema
 
 - Personas canónicas: **Marina Silva (MS)** — owner; **Ana Martins (AM)** — contacto.
-- “Catch up” é uma faixa de IA no topo da conversa que fecha com X.
 - Dark: bolha recebida `#231B20` com stroke `#352930` (light: `#FFF` / `#EFE5DF`);
   bolha enviada light `#1C1518` com texto `#FBF7F4`; dark gradiente `#4A1F2E → #2C1922`
   com stroke `#FF8FA3` a 24% (mockups Penpot).
@@ -393,5 +392,4 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   sem `title` nativo, com “em breve” no `aria-label` (“GIF (em breve)”).
 - Nunca usar dados da referência (“Alex Ferreira”, 4 accounts connected, etc.).
 
-Mais detalhes de comportamento e inventário em [`COMPONENTS.md`](./COMPONENTS.md) e
-[`PENPOT_ANALYSIS.md`](./PENPOT_ANALYSIS.md).
+Mais detalhes de comportamento e inventário em [`COMPONENTS.md`](./COMPONENTS.md).

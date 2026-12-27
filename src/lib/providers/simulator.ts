@@ -54,7 +54,6 @@ export const SEED_CONVERSATIONS: Conversation[] = [
     lastPreview: "Amazing — could you send the final files today?",
     lastAtLabel: "10:46",
     sortKey: 90,
-    catchUp: "Ana approved the new direction. Final brand files are due today by 17:00.",
     encryptionNote: "Encrypted in transit on WhatsApp",
   }),
   conv({

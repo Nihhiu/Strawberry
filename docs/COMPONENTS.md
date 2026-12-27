@@ -20,7 +20,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 
 | Prioridade | Componentes | Porquê |
 | --- | --- | --- |
-| **P0 — MVP do inbox** | Button, IconButton, Input/SearchField, Composer, Switch, Tabs/FilterTab, Badge/CountPill, Avatar, Keycap, MessageBubble, MessageMeta, MessageGroup, DateDivider, CatchUpStrip, ReplyHeader, ScheduledStrip, FileChip, Sidebar, AccountCard, ConversationHeader, ConversationRow, Dropdown/Menu, Tooltip, Toast, Drawer/Sheet, EmptyState, Spinner/Skeleton | Aparecem em quase todos os boards; sem eles não há inbox navegável nem estados de envio/IA. |
+| **P0 — MVP do inbox** | Button, IconButton, Input/SearchField, Composer, Switch, Tabs/FilterTab, Badge/CountPill, Avatar, Keycap, MessageBubble, MessageMeta, MessageGroup, DateDivider, ReplyHeader, ScheduledStrip, FileChip, Sidebar, AccountCard, ConversationHeader, ConversationRow, Dropdown/Menu, Tooltip, Toast, Drawer/Sheet, EmptyState, Spinner/Skeleton | Aparecem em quase todos os boards; sem eles não há inbox navegável nem estados de envio. |
 | **P1 — aplicação completa** | Select, Popover, Dialog/Modal, CommandPalette (⌘K), AttachmentTray, ContactInfoDrawer, MessageToolbar, Checkbox, Radio, Slider, Progress, VoiceRecorder, EmojiPicker, Credential/PlatformIcon, Banner/Alert, AvatarGroup, SegmentedControl | Necessários para pesquisa, agendamento, definições, anexos e gestão de contas. Alguns são sugeridos pelo mockup (⌘K, “Next send”, “Preferences”, “Edit time”), outros são lacunas claras. Calendar e o agendamento real já existem (`ui/Calendar`, `SchedulePopover`). |
 | **P2 — polimento** | VirtualizedList, RichTextComposer, LinkPreview, CodeBlock/TokenTable, DataTable, FilePreview/AttachmentViewer, ShortcutsSheet, ThemePicker (já existe como Theme Studio), ContextMenu, Tooltip avançado, DragAndDropOverlay | Escala, acessibilidade e power-user; podem esperar. |
 
@@ -93,7 +93,6 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **MessageMeta** | `10:45 · WhatsApp`, `10:44 · Delivered`, `Edited · 10:47 · Delivered`, check; “Edited” é botão clicável (sublinhado pontilhado no hover) que abre o histórico local de edições no drawer à direita. Em **grupos**, depois da hora, o watermark de leitores estilo Instagram: avatares `xs` (24 px) sobrepostos com anel `ring-2 ring-canvas`, um por membro que leu, colocados na última mensagem enviada que cada um leu; cada avatar tem tooltip «Lida por {name}». Sem `readBy` de membros, o glifo nunca passa de dois checks (entregue). | `Meta / grouped`, `MessageMeta` nas bolhas | ✅ `MessageMeta` (`onOpenEditHistory`, `readers`, `receiptStatus`); posições em `readWatermarks` e clamp em `receiptStatusFor` (`src/lib/groupChat.ts`) |
 | **DateDivider** | Linha + label (`Today`), `Divider left/right`, `Date divider` (15×) | `Inbox *` boards | 🧩 |
 | **TypingIndicator** | Três pontos animados, avatar do remetente; “Ana is typing…”; também “AI draft ready · Tab to insert” | `Typing / *`, `States / Typing`, `Typing & reply example` | 🧩 no `InboxPreview` + demo |
-| **CatchUpStrip** | Faixa IA `Catch up` + resumo + X; borda/tinge berry; light/dark | `Catch-up strip` (13×), `States & Content Contract` | 🧩 no `InboxPreview` + demo |
 | **ReplyHeader / Quote** | “Replying to Ana Martins”, citação, X, ícone ↩; mantém a receita Aurora em camadas (`.aurora-pattern` 9 stops + 4 véus + rims → `.aurora-glass`, tinta `#2B0F18`), mas o cartão de vidro `.reply-quote` por trás de “Replying / Editing” é preenchido com `var(--surface-canvas)` (creme no light, escuro no dark) em vez de transparente, com raio 16 e tinta de tema; 100 px com raio 22 no topo, revelado num slot de 80 px; partilha sheet e `.focus-gradient` com o composer; entrada/saída animadas (`AnimatePresence`: altura 0↔80 px + y/opacity, só fade em reduced motion). Modo Edit reutiliza o header: Pencil + “Editing message” + quote original; a bolha em edição tem anel berry reforçado (`inset: -4px`, 2.5 px, halo 3 px) | `Reply header`, `Reply badge`, `Reply icon`, `Dismiss reply`, `Quote card`, `Reply / Header/Quote glass` | ✅ `ReplyHeader` (`label`, `quote`, `icon`, `onDismiss`, `dismissLabel`); usado no composer em reply/edit |
 | **AIBadge / AIDraftChip** | "AI draft" (texto + sparkles), chip "AI draft ready [Tab]", ghost suggestion | `AI badge`, `AI draft` (18×), `AI ghost suggestion` | ⬜ removido por agora (sem AI draft) |
 | **ScheduledStrip** | “Agendada · Hoje, 17:30”, preview do draft, `Editar hora`, `Editar`, `Enviar já`, cancelar (X); várias empilhadas por conversa; estados `Atrasada` (> 60 min de atraso) e `A enviar…` | `Scheduled strip`, `Panel / Schedule above composer`, `Schedule & attachments example` | 🧩 funcional dentro do `ConversationComposer` (tokens warning, `AnimatePresence`, reduced motion) + demo no `InboxPreview`; extrair como componente próprio ⬜ |
@@ -123,7 +122,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Loading / Spinner / Skeleton** | Estados de envio/“Sending…”, IA a gerar, sync, upload, carregamento da lista | `Typing / *` (pontos); `Sending` em `MessageMeta`; sem spinner/skeleton explícito | ⬜ P0 (spinner/skeleton) |
 | **Progress** | Upload de ficheiros, gravação de voz, sincronização | `Voice note · Record up to 5:00`; sem barra desenhada | ⬜ P1 (Radix Progress) |
 | **CommandPalette (⌘K)** | Pesquisa global / saltar para conversa / ações rápidas; keybind `⌘ K` aparece na pesquisa | `Cmd K key` (9×), `Search / Field`, `Keybind / ⌘ N` | ⬜ P1 (`cmdk`) |
-| **Banner / Alert** | Erro offline, slow network, sync, update; variantes semânticas | `Semantic states` (página 01), `Catch-up strip` como caso específico | ⬜ P1 |
+| **Banner / Alert** | Erro offline, slow network, sync, update; variantes semânticas | `Semantic states` (página 01) | ⬜ P1 |
 | **EmptyState** | Sem conversas, sem resultados, sem notificações, arquivo vazio | Não desenhado | ⬜ P0 |
 | **ContextMenu** | Botão direito em conversas/mensagens | `Message toolbar` (provável origem) | ✅ Radix `ContextMenu` com a pele do `Dropdown` na linha de conversa: botão direito + `Shift+F10`/`Menu` + botão «⋯»; ações não-lida/silenciar/arquivar/info/remover com confirmação em 2 passos e Desfazer (toasts); botão direito em mensagens mantém-se no `MessageToolbar` |
 | **Onboarding / ShortcutsSheet** | Descoberta de atalhos (`⌘N`, `⌘K`, `⌘↵`, Tab) | Keycaps/key hints; página 01 “Accessible by default” | ⬜ P2 |
@@ -135,7 +134,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Avatar** | Iniciais em gradiente (ex.: `#FFE0D2 → #FFB1A3`), texto `#4A1420`, tamanhos 24–80, dot online, badge de plataforma | `Avatar` (62×), `Avatar / Online` (27×), `Avatar · MS/AM/TA/…` | ✅ `Avatar` (xs–2xl, tons, online, platformColor) |
 | **PlatformDot / PlatformBadge** | Dot circular por plataforma + “All” gradiente; badge sobre avatar | `Platform dot` (58×), `Platform / * dot`, `Platform badge · *` (6×) | ✅ tokens + demo; extrair `PlatformDot` ⬜ |
 | **Badge / CountPill / UnreadBadge** | Count pill Aurora em camadas (padrão 9 stops + 4 véus + vidro suavizado + gloss Berry Bubble, 22 px), unread badge, chip de estado (Delivered/Scheduled/Error/Info), chip de filtro | `Unread badge` (54×), `Badge` (13×), `Count` (13×), `Tab / All · 6` | ✅ `Badge` (`count`, `soft`, `outline`, `berry`, `success`, `warning`, `error`, `info`) |
-| **Chip / Pill** | “Catch up”, “NO ORNAMENTS”, “BLUR + COLOR BEND”, “VISIBLE KEYBINDS”, “Lagoon…”, radius/spec chips | Página 01 e 02 | 🧩 usado em vários sítios; extrair `Chip` com `onDismiss`/`selected` ⬜ |
+| **Chip / Pill** | “NO ORNAMENTS”, “BLUR + COLOR BEND”, “VISIBLE KEYBINDS”, “Lagoon…”, radius/spec chips | Página 01 e 02 | 🧩 usado em vários sítios; extrair `Chip` com `onDismiss`/`selected` ⬜ |
 | **Card / Panel** | Card de superfície, card glass, card de onboarding, `Voice / Card`, `Metrics / Card` | `Card / Primary action`, `Card / Navigation`, `Voice / Card`, `Panel / Anatomy` | ✅ `GlassPanel` (`plain`, `frost`, `mica`, `liquid`, `clear`, `tinted`, `smoked`, `prism`; `liquid` = Standard suavizado) |
 | **SectionLabel** | Título de grupo em caixa de frase (`text-[12px] font-semibold`); **eyebrows proibidos** em toda a app — sem uppercase, mono ou tracking largo | Página 01 e 02 (legado Penpot) | ✅ `GroupLabel` / `SectionTitle`; `.eyebrow` removido |
 | **Divider / Rule** | Divisores horizontais/verticais, header rule, row divider | `Row divider` (54×), `Header rule` (16×), `Rule / *` | ⬜ componente `Separator` (simples) |
@@ -153,7 +152,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Focus ring** | `:focus-visible` global (2 px outline rose, offset 2) + `.focus-aura` (box-shadow glow) em botões/ícones + `.focus-gradient` em `Input` e composer: anel gradiente Aurora com entrada animada `focus-ring-in` (240 ms, opacity + scale) e glow exterior enquanto se escreve (`data-typing` via `useTypingGlow`, 650 ms após a última tecla) |
 | **Bloom/Backdrop decorativo** | Círculos desfocados com `--accent-*` e `blur-[90–130px]`; classes `.animate-float`, `.animate-float-slow`, `.animate-breathe` |
 | **Grain** | `.grain::after` (ruído SVG subtil) para superfícies de marca |
-| **Motion** | `Reveal` (scroll reveal), `AnimatePresence` (catch-up, scheduled, mensagens, typing, ReplyHeader reply/edit), `motion` springs (swatch), popover `.overlay-popover` (entrada/saída CSS), cascata do tray de anexos `.attach-option` (fade + blur + subida, stagger 32 ms, ~460 ms no total), focus ring `focus-ring-in` (240 ms) + transição do glow de escrita; `tw-animate-css` disponível para `animate-in`, `fade-in`, `slide-in-from-*` (evitar `transform` em `Popover.Content`/`Tooltip.Content` Radix) |
+| **Motion** | `Reveal` (scroll reveal), `AnimatePresence` (scheduled, mensagens, typing, ReplyHeader reply/edit), `motion` springs (swatch), popover `.overlay-popover` (entrada/saída CSS), cascata do tray de anexos `.attach-option` (fade + blur + subida, stagger 32 ms, ~460 ms no total), focus ring `focus-ring-in` (240 ms) + transição do glow de escrita; `tw-animate-css` disponível para `animate-in`, `fade-in`, `slide-in-from-*` (evitar `transform` em `Popover.Content`/`Tooltip.Content` Radix) |
 
 ---
 
@@ -227,11 +226,10 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
    mensagem; texto e ícones sobre Aurora são `#2B0F18`; raio 22. Edit usa o mesmo header
    (Pencil, “Editing message”, quote original) e edita a textarea; Save atualiza a bolha
    e marca `Edited`.
-9. **Catch-up:** faixa de resumo IA no topo da conversa, fecha com X.
-10. **Dados canónicos:** contactos de demonstração (Ana Martins, AM) e identidade do utilizador
+9. **Dados canónicos:** contactos de demonstração (Ana Martins, AM) e identidade do utilizador
     definida no onboarding (`profile.name`, iniciais dinâmicas, contagem real de
     `authByExtension`). Nunca “Alex Ferreira” nem “4 accounts connected” da referência.
-11. **Ordem dos blocos da sidebar (contrato com a miniatura):** a sidebar real
+10. **Ordem dos blocos da sidebar (contrato com a miniatura):** a sidebar real
     (`src/components/app/Sidebar.tsx`) e a miniatura sem texto
     (`SidebarWireframe` em `src/components/preferences/SidebarLayoutPicker.tsx`) seguem
     exatamente esta sequência: 1 BrandMark + barra do nome · 2 botão primário (CTA) ·
@@ -240,7 +238,7 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
     conta no fundo (avatar circular + 2 linhas). Qualquer alteração de ordem na sidebar
     real tem de ser replicada na miniatura e vice-versa. A sidebar é sempre ameixa escura
     nos dois temas; não existem variantes de cor nem `data-sidebar`.
-12. **Pessoas (ligação manual, estilo Beeper) e linhas da sidebar:** uma pessoa
+11. **Pessoas (ligação manual, estilo Beeper) e linhas da sidebar:** uma pessoa
     é um grupo **criado pelo utilizador** (`people: Person[]` na store, persistido):
     `{ id, conversationIds[], name?, avatar?, note? }`. Nunca há associação
     automática por nome/telefone/email; só DMs entram numa pessoa e grupos nunca
@@ -313,7 +311,7 @@ src/components/showcase/
   ThemeCustomizer.tsx   Theme Studio (aparência, acento, custom colour, glass)
   Foundations.tsx       Tokens, tipografia, raios, Glass Lab
   ComponentsPreview.tsx Demo de primitivos e padrões de mensagem
-  InboxPreview.tsx      Composição viva do inbox (envio, schedule, catch-up, reply/edit)
+  InboxPreview.tsx      Composição viva do inbox (envio, schedule, reply/edit)
 src/components/preferences/
   NameField.tsx         Nome (onboarding + Settings)
   LanguagePicker.tsx    PT-PT / EN (onboarding + Settings)
@@ -337,7 +335,7 @@ src/lib/
 ```
 
 **Próximos componentes a extrair por ordem sugerida:** `Composer`, `ConversationRow`,
-`NavItem`, `Sidebar`, `MessageBubble`/`MessageGroup`, `CatchUpStrip`,
+`NavItem`, `Sidebar`, `MessageBubble`/`MessageGroup`,
 `ScheduledStrip`, `AttachmentTray`, `Drawer/Sheet`,
 `Dialog/AlertDialog`, `CommandPalette`, `EmptyState`,
 `Spinner/Skeleton`, `Progress`, `Checkbox/Radio/Slider`.

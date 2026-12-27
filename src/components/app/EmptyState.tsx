@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useReducedMotion } from "motion/react";
-import { Menu, PanelLeftOpen } from "lucide-react";
+import { Menu } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
 import { usePerformanceSettings } from "../../lib/performanceSettings";
 import { IconButton } from "../ui/Button";
@@ -703,15 +703,7 @@ function LivingBerry({ label }: { label: string }) {
  * Quiet empty state — a living Berry Bubble over a calm canvas. No copy,
  * prompts or actions: the mark is the only thing here besides shell chrome.
  */
-export function EmptyState({
-  onOpenMobile,
-  showExpandSidebar = false,
-  onExpandSidebar,
-}: {
-  onOpenMobile?: () => void;
-  showExpandSidebar?: boolean;
-  onExpandSidebar?: () => void;
-}) {
+export function EmptyState({ onOpenMobile }: { onOpenMobile?: () => void }) {
   const { t } = useI18n();
 
   return (
@@ -731,19 +723,6 @@ export function EmptyState({
             className="md:hidden"
           >
             <Menu />
-          </IconButton>
-        )}
-        {showExpandSidebar && onExpandSidebar && (
-          <IconButton
-            variant="panel"
-            size="action"
-            aria-label={t("chat.expandSidebar")}
-            tooltip={t("chat.expandSidebar")}
-            data-sidebar-toggle="expand"
-            onClick={onExpandSidebar}
-            className="hidden md:inline-flex"
-          >
-            <PanelLeftOpen />
           </IconButton>
         )}
       </div>

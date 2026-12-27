@@ -3,6 +3,7 @@ import { Dialog } from "radix-ui";
 import { FileJson, SlidersHorizontal, X } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
 import { validateManifest, type InstalledExtension } from "../../lib/extensions/manifest";
+import { isAndroidRuntime } from "../../lib/platform";
 import { AccordionSection } from "../ui/AccordionCard";
 import { ExtensionCatalog } from "./ExtensionCatalog";
 import { OfficialExtensions } from "./OfficialExtensions";
@@ -36,6 +37,10 @@ export function AddExtensionDialog({
       const { manifest, errors } = validateManifest(raw);
       if (!manifest) {
         setError(errors.join(" "));
+        return;
+      }
+      if (isAndroidRuntime() && manifest.transport === "sidecar") {
+        setError(t("catalog.androidUnsupportedDesc"));
         return;
       }
       onSelectManifest({ manifest });

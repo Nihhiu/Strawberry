@@ -12,7 +12,6 @@ import { ABOUT_LINKS, getAppVersion } from "../../lib/about";
 import { checkForAppUpdate, type AppUpdateCheck } from "../../lib/appUpdates";
 import { useI18n } from "../../lib/i18n";
 import { openExternalUrl } from "../../lib/links";
-import { BrandMark } from "../ui/BrandMark";
 import { Button } from "../ui/Button";
 import { SettingsPage, SettingsSection } from "./SettingsLayout";
 
@@ -107,9 +106,14 @@ export function AboutTab() {
     <SettingsPage title={t("settings.tabAbout")} settingId="setting-about">
       <SettingsSection settingId="setting-about-version">
         <div className="flex items-center gap-3.5">
-          <div className="flex size-14 shrink-0 items-center justify-center rounded-[18px] border border-line-soft bg-inset/60">
-            <BrandMark size={36} />
-          </div>
+          <img
+            src="/strawberry.svg"
+            alt=""
+            aria-hidden
+            width={52}
+            height={52}
+            className="size-[52px] shrink-0 rounded-[14px]"
+          />
           <div className="flex items-center gap-2">
             <p className="font-display text-[20px] leading-none text-ink">Strawberry</p>
             <span className="rounded-full bg-inset px-2 py-0.5 text-[10px] font-semibold text-ink-muted">

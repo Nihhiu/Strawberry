@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { cn } from "../../lib/cn";
+import { useEffect, useState } from "react";
 import { useAppStore } from "../../lib/store";
 import { BootSplash } from "./BootSplash";
 import { ConversationView } from "./ConversationView";
@@ -12,9 +11,9 @@ import { usePendingSender } from "../../lib/usePendingSender";
 import { useBridgePerformance } from "../../lib/bridgePerformance";
 
 /**
- * App real (Kitchen Sink): sidebar escura 288px + conversa.
- * A sidebar colapsa para dar toda a largura à conversa (o botão de expandir
- * vive no cabeçalho da conversa); em mobile continua a ser um drawer.
+ * App real (Kitchen Sink): sidebar escura 288px fixa + conversa.
+ * A sidebar não pode ser fechada/recolhida no desktop; em mobile continua a
+ * ser um drawer de navegação.
  * O showcase de design continua acessível em `#/design`.
  */
 export function DesktopApp() {
@@ -77,23 +76,6 @@ export function DesktopApp() {
     });
   }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const prevCollapsedRef = useRef(sidebarCollapsed);
-
-  // Mantém o foco num controlo visível ao colapsar/expandir: o botão que
-  // acabou de desaparecer nunca deixa o teclado "perdido" no body. Comparar
-  // com o valor anterior evita focar no mount (incl. duplo efeito do StrictMode).
-  useEffect(() => {
-    if (prevCollapsedRef.current === sidebarCollapsed) return;
-    prevCollapsedRef.current = sidebarCollapsed;
-    const frame = window.requestAnimationFrame(() => {
-      const selector = sidebarCollapsed
-        ? '[data-sidebar-toggle="expand"]'
-        : '[data-sidebar-toggle="collapse"]';
-      document.querySelector<HTMLElement>(selector)?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [sidebarCollapsed]);
 
   // O drawer mobile nunca deve ficar aberto ao passar para desktop.
   useEffect(() => {
@@ -108,18 +90,9 @@ export function DesktopApp() {
 
   return (
       <div className="flex h-dvh overflow-hidden bg-canvas text-ink">
-        {/* Desktop: sidebar fixa 288px, colapsável */}
-        <div
-          aria-hidden={sidebarCollapsed || undefined}
-          inert={sidebarCollapsed || undefined}
-          className={cn(
-            "hidden h-full shrink-0 overflow-hidden transition-[width,opacity] duration-200 ease-out md:block",
-            sidebarCollapsed ? "w-0 opacity-0" : "w-[288px] opacity-100",
-          )}
-        >
-          <div className="h-full w-[288px]">
-            <Sidebar onCollapse={() => setSidebarCollapsed(true)} />
-          </div>
+        {/* Desktop: sidebar fixa 288px, sempre visível */}
+        <div className="hidden h-full w-[288px] shrink-0 md:block">
+          <Sidebar />
         </div>
 
         {/* Mobile: sidebar como drawer */}
@@ -139,8 +112,6 @@ export function DesktopApp() {
 
         <ConversationView
           onOpenMobile={() => setMobileOpen(true)}
-          showExpandSidebar={sidebarCollapsed}
-          onExpandSidebar={() => setSidebarCollapsed(false)}
           onOpenSettings={() => {
             setMobileOpen(false);
             setExtensionsOpen(true);
