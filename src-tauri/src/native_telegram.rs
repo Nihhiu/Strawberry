@@ -28,6 +28,7 @@ const CAPABILITIES: [&str; 7] = [
     "sendText", "media", "reactions", "reply", "edit", "delete", "groups",
 ];
 const DEFAULT_API_BASE: &str = "https://api.telegram.org";
+const SELF_NAME: &str = "Eu";
 
 #[derive(Clone)]
 struct ChatRec {
@@ -778,7 +779,7 @@ fn send_native(state: &Arc<Mutex<BotState>>, params: &Value) -> Result<Value, St
             form = form.part(field, file_part(buffer, filename, mime));
             let sent_one = bot_form(client, &token, method, form)?;
             let (normalized, msg_id) =
-                normalize_telegram_message(&chat_id, &sent_one, "out", "Marina Silva");
+                normalize_telegram_message(&chat_id, &sent_one, "out", SELF_NAME);
             {
                 let mut st = state.lock().map_err(|_| "estado bloqueado".to_string())?;
                 push_message(&mut st, &normalized, msg_id);
@@ -814,7 +815,7 @@ fn send_native(state: &Arc<Mutex<BotState>>, params: &Value) -> Result<Value, St
             Some(now_ms()),
         );
     }
-    let (normalized, msg_id) = normalize_telegram_message(&chat_id, &sent, "out", "Marina Silva");
+    let (normalized, msg_id) = normalize_telegram_message(&chat_id, &sent, "out", SELF_NAME);
     {
         let mut st = state.lock().map_err(|_| "estado bloqueado".to_string())?;
         push_message(&mut st, &normalized, msg_id);

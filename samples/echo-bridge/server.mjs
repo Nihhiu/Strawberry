@@ -136,7 +136,7 @@ const server = createServer(async (req, res) => {
       id: `echo-out-${++outSeq}`,
       conversationId: `${PROVIDER_ID}:${conversationId}`,
       side: "out",
-      authorName: "Marina Silva",
+      authorName: "Eu",
       text,
       atLabel: "Delivered · Echo",
       status: "delivered",

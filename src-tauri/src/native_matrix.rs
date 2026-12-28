@@ -271,14 +271,28 @@ fn ensure_room(st: &mut MatrixState, room_id: &str) -> usize {
 }
 
 fn display_name(st: &MatrixState, room_idx: usize, user_id: &str) -> String {
-    if user_id == st.user_id {
-        return "Marina Silva".to_string();
-    }
     if let Some(name) = st.rooms[room_idx].members.get(user_id) {
-        return name.clone();
+        let name = name.trim();
+        if !name.is_empty() && name != "Marina Silva" {
+            return name.to_string();
+        }
+    }
+    if user_id == st.user_id {
+        return "Eu".to_string();
     }
     let first = user_id.split(':').next().unwrap_or(user_id);
     first.strip_prefix('@').unwrap_or(first).to_string()
+}
+
+fn self_display_name(st: &MatrixState, room_id: &str) -> String {
+    st.rooms
+        .iter()
+        .find(|r| r.room_id == room_id)
+        .and_then(|r| r.members.get(&st.user_id))
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty() && *n != "Marina Silva")
+        .unwrap_or("Eu")
+        .to_string()
 }
 
 fn build_message(
@@ -956,11 +970,15 @@ fn send_native(state: &Arc<Mutex<MatrixState>>, params: &Value) -> Result<Value,
     let client = http_client();
 
     let record = |state: &Arc<Mutex<MatrixState>>, event_id: &str, msg_text: &str, atts: Option<Value>| -> Result<Value, String> {
+        let own_name = {
+            let st = state.lock().map_err(|_| "estado bloqueado".to_string())?;
+            self_display_name(&st, &room_id)
+        };
         let normalized = build_message(
             &format!("{room_id}:{event_id}"),
             &full_room_id(&room_id),
             "out",
-            "Marina Silva",
+            &own_name,
             msg_text,
             now_ms(),
             false,

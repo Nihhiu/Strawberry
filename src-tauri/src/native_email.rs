@@ -28,7 +28,14 @@ use tauri::{AppHandle, Emitter};
 
 pub const PROVIDER_ID: &str = "com.strawberry.email";
 const CAPABILITIES: [&str; 3] = ["sendText", "media", "reply"];
-const SELF_NAME: &str = "Marina Silva";
+fn self_name(account: &str) -> String {
+    account
+        .split('@')
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Eu")
+        .to_string()
+}
 
 // ------------------------------------------------------------ configuração
 
@@ -618,7 +625,7 @@ fn parse_email(
         .collect();
 
     let author = if outgoing {
-        SELF_NAME.to_string()
+        self_name(&account)
     } else {
         from.map(|f| f.1).unwrap_or_else(|| counterpart_name.clone())
     };
@@ -878,7 +885,7 @@ fn smtp_send(
     }
 
     let mut raw = String::new();
-    raw.push_str(&format!("From: {SELF_NAME} <{}>\r\n", sanitize_header(&cfg.imap_user)));
+    raw.push_str(&format!("From: {} <{}>\r\n", sanitize_header(&self_name(&cfg.imap_user)), sanitize_header(&cfg.imap_user)));
     raw.push_str(&format!("To: {to_clean}\r\n"));
     raw.push_str(&format!("Subject: {}\r\n", encode_header_word(subject)));
     if let Some(irt) = in_reply_to {
@@ -958,7 +965,7 @@ fn send_native(state: &Arc<Mutex<EmailState>>, params: &Value) -> Result<Value, 
         &format!("email-out-{now}"),
         &to,
         "out",
-        SELF_NAME,
+        &self_name(&cfg.imap_user),
         &text,
         now,
         None,
@@ -1107,7 +1114,7 @@ Resposta enviada.\r\n";
         let p = parse_email(raw.as_bytes(), 9, true, "maria@exemplo.pt").unwrap();
         assert_eq!(p.side, "out");
         assert_eq!(p.external_id, "joao@exemplo.pt");
-        assert_eq!(p.message["authorName"], "Marina Silva");
+        assert_eq!(p.message["authorName"], "maria");
         assert_eq!(p.message["status"], "delivered");
     }
 

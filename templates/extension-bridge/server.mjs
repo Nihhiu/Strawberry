@@ -122,7 +122,7 @@ const server = createServer(async (req, res) => {
         id: `${PROVIDER_ID}:${externalId}:${Date.now()}`,
         conversationId: `${PROVIDER_ID}:${externalId}`,
         side: "out",
-        authorName: "Marina Silva",
+        authorName: "Eu",
         text: String(body.text ?? ""),
         atLabel: "agora · Delivered",
         status: "delivered",
