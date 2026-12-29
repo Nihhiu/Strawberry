@@ -166,11 +166,39 @@ export interface CatalogParseResult {
   errors: string[];
 }
 
-type FetchLike = (input: string, init?: { method?: string }) => Promise<{
+type FetchLike = (
+  input: string,
+  init?: { method?: string; cache?: RequestCache },
+) => Promise<{
   ok: boolean;
   status: number;
   json(): Promise<unknown>;
 }>;
+
+/**
+ * Fetch por omissão do catálogo: nunca reutiliza a cache HTTP do WebView.
+ * O GitHub Raw responde com `Cache-Control: max-age=300`; sem isto, abrir a
+ * lista de extensões pouco depois de um lançamento mostra versões antigas
+ * durante minutos. O parâmetro `_sb` também evita caches locais que ignorem
+ * o `cache: "no-store"`; o fetch injetado (testes) recebe os URLs intactos.
+ */
+const noStoreFetch: FetchLike = (input, init) =>
+  fetch(input, { ...init, cache: "no-store" }) as Promise<{
+    ok: boolean;
+    status: number;
+    json(): Promise<unknown>;
+  }>;
+
+function freshCatalogUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return url;
+    parsed.searchParams.set("_sb", Date.now().toString(36));
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
 
 function str(obj: Record<string, unknown>, key: string): string {
   const v = obj[key];
@@ -333,10 +361,15 @@ export function parseCatalog(raw: unknown, sourceUrl = ""): CatalogParseResult {
  */
 export async function fetchCatalog(
   url: string,
-  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  fetchImpl: FetchLike = noStoreFetch,
 ): Promise<CatalogParseResult> {
+  const fresh = fetchImpl === noStoreFetch;
+  const get = (target: string) =>
+    fresh
+      ? fetchImpl(freshCatalogUrl(target), { cache: "no-store" })
+      : fetchImpl(target);
   const clean = url.trim();
-  const res = await fetchImpl(clean);
+  const res = await get(clean);
   if (!res.ok) throw new Error(`http-${res.status}`);
   const raw = await res.json();
   const { entries, errors } = parseCatalog(raw, clean);
@@ -348,7 +381,7 @@ export async function fetchCatalog(
       continue;
     }
     try {
-      const mres = await fetchImpl(entry.manifestUrl);
+      const mres = await get(entry.manifestUrl);
       if (!mres.ok) throw new Error(`http-${mres.status}`);
       const mraw = await mres.json();
       const { manifest, errors: mErrors } = validateManifest(mraw);

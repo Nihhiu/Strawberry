@@ -191,6 +191,42 @@ const sidecarManifest = {
   }
   ok(threw === "http-404", "catálogo 404 → Error http-404");
 }
+{
+  // fetch real (por omissão): nunca servir o catálogo da cache HTTP do WebView.
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    calls.push({ url, cache: init?.cache });
+    const pathname = new URL(url).pathname;
+    if (pathname === "/cat.json") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          extensions: [{ manifest: "m/local.json", packages: { "linux-x64": { url: "p/local.zip" } } }],
+        }),
+      };
+    }
+    if (pathname === "/m/local.json") {
+      return { ok: true, status: 200, json: async () => sidecarManifest };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  try {
+    const r = await fetchCatalog("https://cat.exemplo/cat.json");
+    ok(
+      r.entries.length === 1 && r.entries[0].manifest?.version === sidecarManifest.version,
+      "fetchCatalog real resolve catálogo e manifesto",
+    );
+    ok(
+      calls.length === 2 && calls.every((c) => c.cache === "no-store" && /[?&]_sb=/.test(c.url)),
+      "fetchCatalog real usa no-store e URL sem cache em catálogo e manifesto",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
 
 // ---------- zip ----------
 function crc32(data) {
