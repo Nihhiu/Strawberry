@@ -1,17 +1,11 @@
-import { t, type TranslationKey } from "../i18n";
-import type { Language } from "../profile";
-import type { ExtensionManifest } from "./manifest";
+import type { ExtensionManifest } from "./manifest.ts";
 
-/** Descrições localizadas das extensões embutidas; as restantes usam o manifesto. */
-const DESCRIPTION_KEYS: Record<string, TranslationKey> = {
-  "com.strawberry.whatsapp": "onboarding.ext.whatsappDesc",
-  "com.strawberry.signal": "onboarding.ext.signalDesc",
-  "com.strawberry.instagram": "onboarding.ext.instagramDesc",
-  "com.strawberry.messenger": "onboarding.ext.messengerDesc",
-  "com.strawberry.telegram-mtproto": "onboarding.ext.telegramDesc",
-};
-
-export function extensionDescription(manifest: ExtensionManifest, language: Language): string {
-  const key = DESCRIPTION_KEYS[manifest.id];
-  return key ? t(language, key) : (manifest.description ?? "");
+/**
+ * Descrição mostrada na app: vem sempre do manifesto da extensão, nunca de
+ * textos embutidos no núcleo. Assim, atualizar uma descrição exige apenas uma
+ * nova versão da extensão/catálogo, não uma atualização da app.
+ * O segundo parâmetro mantém-se por compatibilidade com os chamadores.
+ */
+export function extensionDescription(manifest: ExtensionManifest, _language?: string): string {
+  return manifest.description ?? "";
 }
