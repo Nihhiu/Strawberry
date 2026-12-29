@@ -9,7 +9,8 @@ import {
   type RefObject,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowDown, Loader2 } from "lucide-react";
+import { ArrowDown, Ban, Loader2, Lock, ShieldAlert } from "lucide-react";
+import { toast } from "sonner";
 import { displayMessageText } from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
 import {
@@ -32,12 +33,14 @@ import {
   SELF_AVATAR_TONE,
   useProfileStore,
 } from "../../../lib/profile";
+import { effectiveCapabilities } from "../../../lib/extensions/conversationCapabilities";
 import { useAppStore } from "../../../lib/store";
 import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import { MOTION, messageMotionKey } from "../../../lib/messageMotion";
 import type { LightboxImage } from "../chat/BubbleImage";
 import { MessageRow } from "../chat/MessageRow";
 import { MemberProfilePopover, type ProfileAnchor } from "../chat/MemberProfilePopover";
+import { Button } from "../../ui/Button";
 import { TypingBubble } from "../chat/TypingBubble";
 import { ChatLoading } from "./ChatLoading";
 import { MessageInspectorDrawer, type MessageInspectorMode } from "./MessageInspectorDrawer";
@@ -77,6 +80,88 @@ function pinToBottom(el: HTMLDivElement) {
   el.scrollTop = el.scrollHeight;
 }
 
+export type ConversationReadOnlyKind = "blocked" | "channel" | "permissions" | "fallback";
+
+/**
+ * Barra no lugar do composer quando a conversa não aceita escrita (Bridge
+ * v1.8): bloqueada pelo utilizador, canal só de leitura, sem permissão no
+ * grupo, ou sem a capability `sendText`. As ações que continuam nas
+ * capacidades da conversa (reações, pesquisa, pins) ficam nas mensagens e
+ * no header; só a área de escrita é substituída.
+ */
+function ConversationReadOnlyBar({
+  kind,
+  columnClass,
+  canUnblock,
+  unblocking,
+  onUnblock,
+}: {
+  kind: ConversationReadOnlyKind;
+  columnClass: string;
+  canUnblock: boolean;
+  unblocking: boolean;
+  onUnblock: () => void;
+}) {
+  const { t } = useI18n();
+  const Icon = kind === "blocked" ? Ban : kind === "permissions" ? ShieldAlert : Lock;
+  const title =
+    kind === "blocked"
+      ? t("chat.blockedTitle")
+      : kind === "channel"
+        ? t("chat.channelReadOnlyTitle")
+        : kind === "permissions"
+          ? t("chat.permissionsReadOnlyTitle")
+          : t("chat.readOnlyTitle");
+  const description =
+    kind === "blocked"
+      ? t("chat.blockedDesc")
+      : kind === "channel"
+        ? t("chat.channelReadOnlyDesc")
+        : kind === "permissions"
+          ? t("chat.permissionsReadOnlyDesc")
+          : t("chat.readOnlyDesc");
+  return (
+    <div className="shrink-0">
+      <div className={cn(columnClass, "pb-3")}>
+        <div
+          role="status"
+          className="flex items-center gap-3 rounded-[22px] border border-line-soft bg-panel px-4 py-3.5 shadow-card sm:px-5"
+        >
+          <span
+            aria-hidden
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-inset text-ink-muted"
+          >
+            <Icon className="size-4" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-semibold leading-tight text-ink">
+              {title}
+            </span>
+            <span className="mt-0.5 block text-[12px] leading-snug text-ink-muted">
+              {description}
+            </span>
+          </span>
+          {kind === "blocked" && canUnblock && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={unblocking}
+              onClick={onUnblock}
+              aria-label={t("chat.unblock")}
+              className="shrink-0"
+            >
+              {unblocking && (
+                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+              )}
+              {t("chat.unblock")}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface ConversationPaneProps {
   conversation: Conversation;
   /** Ref do composer elevada ao ConversationView: é ela que recebe os
@@ -112,8 +197,10 @@ export function ConversationPane({
   const { t } = useI18n();
   const chatLayout = useChatLayoutSettings((s) => s.chatLayout);
   const disableBackdropBlur = usePerformanceSettings((s) => s.disableBackdropBlur);
-  // O manifesto da extensão é a fonte atual das capacidades: o snapshot em
-  // `conversation.capabilities` pode vir persistido de uma versão antiga.
+  // O manifesto da extensão é o teto das capacidades: o snapshot em
+  // `conversation.capabilities` pode vir persistido de uma versão antiga e,
+  // desde a Bridge v1.8, pode declarar um subconjunto por conversa (ex.: um
+  // canal só de leitura omite `sendText`). As efetivas são a interseção.
   const extensionCaps = useAppStore((s) =>
     s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.capabilities,
   );
@@ -232,6 +319,7 @@ export function ConversationPane({
   const reactToMessage = useAppStore((s) => s.reactToMessage);
   const deleteMessage = useAppStore((s) => s.deleteMessage);
   const deleteMessageRemote = useAppStore((s) => s.deleteMessageRemote);
+  const setConversationBlocked = useAppStore((s) => s.setConversationBlocked);
 
   const reduceMotion = useReducedMotion();
   // Seq de motion no momento em que esta conversa monta: só eventos live
@@ -251,7 +339,43 @@ export function ConversationPane({
   const lastAuthorMessagesSeqRef = useRef<number | null>(null);
 
   const conversationId = conversation.id;
-  const caps = extensionCaps ?? conversation.capabilities;
+  // Capacidades efetivas desta conversa (Bridge v1.8): manifesto ∩ declarado
+  // pela bridge para esta conversa; sem manifesto instalado valem as da
+  // conversa. Memoizadas: o header bridge depende desta referência.
+  const caps = useMemo(
+    () =>
+      extensionCaps
+        ? effectiveCapabilities(extensionCaps, conversation.capabilities)
+        : conversation.capabilities,
+    [extensionCaps, conversation.capabilities],
+  );
+  const isBlockedConversation =
+    Boolean(conversation.blocked) || conversation.sendRestriction === "blocked";
+  const canWriteConversation =
+    !isBlockedConversation && !conversation.sendRestriction && caps.includes("sendText");
+  const readOnlyKind: ConversationReadOnlyKind = isBlockedConversation
+    ? "blocked"
+    : conversation.sendRestriction === "channel"
+      ? "channel"
+      : conversation.sendRestriction === "permissions"
+        ? "permissions"
+        : "fallback";
+  const [unblocking, setUnblocking] = useState(false);
+
+  async function handleUnblock() {
+    if (unblocking) return;
+    setUnblocking(true);
+    try {
+      await setConversationBlocked(conversationId, false);
+      toast.success(t("chat.unblockedToast"));
+    } catch (error) {
+      toast.error(t("chat.unblockError"), {
+        description: error instanceof Error && error.message ? error.message : undefined,
+      });
+    } finally {
+      setUnblocking(false);
+    }
+  }
 
   // «Info do contacto» no menu de contexto da sidebar: abre o drawer uma vez
   // por pedido (seq) e consome o pedido para não reabrir ao voltar à conversa.
@@ -449,7 +573,7 @@ export function ConversationPane({
   }, [typing, reduceMotion]);
 
   const pinsRef = useRef<{ closePins: (restoreFocus?: boolean) => void } | null>(null);
-  const canSearchExtension = extensionCaps?.includes("search") ?? false;
+  const canSearchExtension = caps.includes("search");
   const search = useConversationSearch({
     messages,
     conversationId,
@@ -1019,7 +1143,8 @@ export function ConversationPane({
         </div>
       </div>
 
-      {!showChatLoader && (
+      {!showChatLoader &&
+        (canWriteConversation ? (
         <ConversationComposer
           ref={composerRef}
           conversation={conversation}
@@ -1038,7 +1163,15 @@ export function ConversationPane({
           }}
           onEditSaved={handleEditSaved}
         />
-      )}
+        ) : (
+          <ConversationReadOnlyBar
+            kind={readOnlyKind}
+            columnClass={columnClass}
+            canUnblock={caps.includes("block") || isBlockedConversation}
+            unblocking={unblocking}
+            onUnblock={() => void handleUnblock()}
+          />
+        ))}
 
       <MemberProfilePopover
         open={mentionDetails !== null}

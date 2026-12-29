@@ -53,7 +53,9 @@ export type Capability =
   /** Bridge v1.3 (opcional): pesquisa de mensagens no histórico do provider. */
   | "search"
   /** Bridge v1.6 (aditivo): envio de notas de voz — distinto de `media`. */
-  | "voiceNotes";
+  | "voiceNotes"
+  /** Bridge v1.8 (aditivo): bloquear/desbloquear um contacto em DMs. */
+  | "block";
 
 export const ALL_CAPABILITIES: Capability[] = [
   "sendText",
@@ -70,6 +72,7 @@ export const ALL_CAPABILITIES: Capability[] = [
   "schedule",
   "search",
   "voiceNotes",
+  "block",
 ];
 
 export type AvatarTone = "peach" | "berry" | "plum" | "mint" | "sky";
@@ -126,6 +129,9 @@ export interface SpaceRef {
   avatarUrl?: string;
 }
 
+/** Porque é que a conversa não aceita escrita (Bridge v1.8, aditivo). */
+export type ConversationSendRestriction = "channel" | "permissions" | "blocked";
+
 export interface Conversation {
   /** `${accountId}:${externalId}` — único entre contas/providers. */
   id: string;
@@ -152,7 +158,15 @@ export interface Conversation {
   /** Ordenação decrescente na sidebar. */
   sortKey: number;
   encryptionNote?: string;
+  /** Capacidades efetivas desta conversa (já intersectadas com o manifesto
+   *  pela bridge; Bridge v1.8). Ausentes em bridges antigas. */
   capabilities: Capability[];
+  /** Motivo pelo qual a escrita está indisponível (Bridge v1.8, aditivo).
+   *  `channel` = canal só de leitura; `permissions` = sem permissão no grupo;
+   *  `blocked` = contacto bloqueado pelo utilizador. */
+  sendRestriction?: ConversationSendRestriction;
+  /** DM bloqueada pelo utilizador (Bridge v1.8, aditivo). */
+  blocked?: boolean;
   /** Membros do grupo (só `kind === "group"`; opcional). */
   members?: ConversationMember[];
   /** Descrição do grupo, quando o provider a fornece. */
@@ -291,8 +305,27 @@ export interface MessagePage {
   total?: number;
 }
 
-/** Estado de login de uma extensão com sessão pessoal (Bridge v1.1). */
-export type AuthState = "logged_out" | "waiting_qr" | "logged_in" | "error";
+/** Estado de login de uma extensão com sessão pessoal (Bridge v1.1).
+ *  `waiting_step` (Bridge v1.8): o provider pediu um passo adicional (ex.:
+ *  password 2FA do Telegram) descrito em `AuthStatus.challenge`. */
+export type AuthState = "logged_out" | "waiting_qr" | "waiting_step" | "logged_in" | "error";
+
+/** Campo de um desafio de autenticação em vários passos (Bridge v1.8). */
+export interface AuthChallengeField {
+  key: string;
+  label: string;
+  kind?: "text" | "password" | "code";
+  secret?: boolean;
+  placeholder?: string;
+}
+
+/** Desafio pendente devolvido em `AuthStatus.challenge` (Bridge v1.8). */
+export interface AuthChallenge {
+  id: string;
+  title?: string;
+  detail?: string;
+  fields: AuthChallengeField[];
+}
 
 /** Arquivo que a extensão precisa de descarregar para o computador (Bridge v1.5). */
 export interface SetupArtifact {
@@ -336,6 +369,8 @@ export interface AuthStatus {
   accountLabel?: string;
   /** Presente só enquanto faltarem dependências ou a instalação falhou. */
   setup?: SetupInfo;
+  /** Presente em `waiting_step`: passo de autenticação a submeter (Bridge v1.8). */
+  challenge?: AuthChallenge;
 }
 
 /** Eventos normalizados vindos de um provider (push). */
@@ -366,7 +401,13 @@ export type ProviderEvent =
       authorName?: string;
       avatarUrl?: string;
     }
-  | { type: "login.updated"; state: AuthState; detail?: string };
+  | {
+      type: "login.updated";
+      state: AuthState;
+      detail?: string;
+      /** Bridge v1.8: passo pendente quando `state === "waiting_step"`. */
+      challenge?: AuthChallenge;
+    };
 
 export interface ProviderAdapter {
   readonly providerId: string;
@@ -403,6 +444,9 @@ export interface ProviderAdapter {
    *  localmente — bridges com recibo cumulativo (Matrix) podem usar só o
    *  último. Sem reenvio retroativo: só leituras novas contam. */
   markConversationRead?(conversationId: string, messageIds: string[]): Promise<void>;
+  /** Bridge v1.8 (opcional): bloqueia/desbloqueia uma DM (capability `block`).
+   *  O estado fresco chega pelo sync seguinte (`blocked`/capacidades). */
+  setConversationBlocked?(conversationId: string, blocked: boolean): Promise<void>;
   /** `onReconnect`: a ligação de eventos caiu e voltou (SSE) — eventos
    *  emitidos nesse intervalo perderam-se, por isso quem chama deve
    *  ressincronizar. Na primeira ligação não dispara (o connect já sincroniza). */

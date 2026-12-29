@@ -9,6 +9,8 @@ import {
   isNewerVersion,
   normalizeSha256,
   sha256Hex,
+  selectCatalogPackage,
+  normalizeHostTarget,
   OFFICIAL_CATALOG_URL,
 } from "./catalog.ts";
 import { parseZip, normalizeExtensionPackage, ZipPackageError } from "./zip.ts";
@@ -117,6 +119,56 @@ const sidecarManifest = {
     digest === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     "sha256Hex('abc') coincide com o vetor conhecido",
   );
+}
+
+// ---------- packages por plataforma ----------
+{
+  const sha = "B".repeat(64);
+  const r = parseCatalog(
+    [{
+      manifest: sidecarManifest,
+      packages: {
+        "windows-x64": { url: "p/win.zip", sha256: `sha256:${sha}` },
+        "macos-arm64": { packageUrl: "https://cdn.exemplo/mac.zip", packageSha256: sha },
+      },
+    }],
+    "https://cat.exemplo/catalog.json",
+  );
+  const e = r.entries[0];
+  ok(e.kind === "package" && r.errors.length === 0, "packages por plataforma → package");
+  ok(
+    e.packages?.["windows-x64"]?.url === "https://cat.exemplo/p/win.zip" &&
+      e.packages?.["windows-x64"]?.sha256 === "b".repeat(64) &&
+      e.packages?.["macos-arm64"]?.url === "https://cdn.exemplo/mac.zip",
+    "packages: URLs relativas resolvidas e sha256 normalizado",
+  );
+  ok(selectCatalogPackage(e, "windows-x64")?.url === "https://cat.exemplo/p/win.zip", "selectCatalogPackage escolhe o alvo certo");
+  ok(selectCatalogPackage(e, "linux-x64") === undefined, "selectCatalogPackage não escolhe pacote de outra plataforma");
+  ok(selectCatalogPackage(e, undefined) === undefined, "selectCatalogPackage sem alvo não adivinha");
+  ok(
+    selectCatalogPackage({ packageUrl: "https://x/legacy.zip", packageSha256: sha }, "linux-x64")?.url === "https://x/legacy.zip",
+    "entrada antiga packageUrl continua válida em qualquer plataforma",
+  );
+  const badTarget = parseCatalog(
+    [{ manifest: sidecarManifest, packages: { "plan9-x64": { url: "p.zip" } } }],
+    "https://cat.exemplo/catalog.json",
+  );
+  ok(badTarget.entries.length === 0 && badTarget.errors.length === 1, "plataforma desconhecida em packages rejeita a entrada");
+  const badSha = parseCatalog(
+    [{ manifest: sidecarManifest, packages: { "windows-x64": { url: "p.zip", sha256: "não-é-hash" } } }],
+    "https://cat.exemplo/catalog.json",
+  );
+  ok(badSha.entries.length === 0 && badSha.errors.length === 1, "sha256 inválido dentro de packages rejeita a entrada");
+  ok(normalizeHostTarget("Windows_X64") === "windows-x64" && normalizeHostTarget("beos") === undefined, "normalizeHostTarget normaliza e rejeita");
+}
+{
+  const routes = new Map([
+    ["https://cat.exemplo/cat.json", { ok: true, status: 200, json: async () => ({ extensions: [{ manifest: "m/local.json", packages: { "linux-x64": { url: "p/local.zip" } } }] }) }],
+    ["https://cat.exemplo/m/local.json", { ok: true, status: 200, json: async () => sidecarManifest }],
+  ]);
+  const fake = async (url) => routes.get(url) ?? { ok: false, status: 404, json: async () => ({}) };
+  const r = await fetchCatalog("https://cat.exemplo/cat.json", fake);
+  ok(r.entries.length === 1 && r.entries[0].kind === "package" && Boolean(r.entries[0].packages?.["linux-x64"]), "fetchCatalog classifica manifesto remoto com packages como package");
 }
 
 // ---------- fetchCatalog (fetch falso) ----------

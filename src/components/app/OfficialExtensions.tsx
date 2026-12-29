@@ -14,6 +14,7 @@ const OFFICIAL_ORDER = [
   "com.strawberry.signal",
   "com.strawberry.instagram",
   "com.strawberry.messenger",
+  "com.strawberry.telegram-mtproto",
 ];
 
 function sortOfficial(entries: CatalogEntry[]): CatalogEntry[] {

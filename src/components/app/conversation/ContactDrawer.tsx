@@ -16,8 +16,10 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  Ban,
   ChevronRight,
   Link2,
+  LoaderCircle,
   Pencil,
   Search,
   Unlink,
@@ -57,6 +59,7 @@ import {
   type Person,
 } from "../../../lib/people";
 import type { Conversation } from "../../../lib/providers/types";
+import { effectiveCapabilities } from "../../../lib/extensions/conversationCapabilities";
 import { useAppStore } from "../../../lib/store";
 import type { LightboxImage } from "../chat/BubbleImage";
 import { ChosenNameIcon, MemberRoleIcon } from "../chat/MemberRoleIcon";
@@ -332,6 +335,11 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
   const setPersonNote = useAppStore((s) => s.setPersonNote);
   const setPersonAvatar = useAppStore((s) => s.setPersonAvatar);
   const requestAuthorMessages = useAppStore((s) => s.requestAuthorMessages);
+  const setConversationBlocked = useAppStore((s) => s.setConversationBlocked);
+  const extensionCaps = useAppStore(
+    (s) =>
+      s.extensions.find((e) => e.manifest.id === conversation.providerId)?.manifest.capabilities,
+  );
 
   const [tab, setTab] = useState<"info" | "files">("info");
   const [memberQuery, setMemberQuery] = useState("");
@@ -345,6 +353,9 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
   // Desassociar exige 2 cliques (estilo apagar mensagem): o 1.º arma, o 2.º
   // confirma; o tempo expira ao fim de 3 s.
   const [unlinkArmedId, setUnlinkArmedId] = useState<string | null>(null);
+  // Bloquear segue o mesmo gesto de 2 cliques de desassociar (arma 3 s).
+  const [blockArmed, setBlockArmed] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
   // Modo comunidade: o painel mostra os detalhe da comunidade (lista de
   // grupos) em vez dos detalhes do grupo ativo. Volta a grupo ao trocar de
   // conversa (efeito de reset por conversation.id) ou pelo botão "voltar".
@@ -358,6 +369,15 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
   const pendingFocusRef = useRef<"back" | "space-card" | null>(null);
   const unlinkArmedRef = useRef<string | null>(null);
   const unlinkTimerRef = useRef<number | null>(null);
+  const blockTimerRef = useRef<number | null>(null);
+
+  const disarmBlock = () => {
+    if (blockTimerRef.current !== null) {
+      window.clearTimeout(blockTimerRef.current);
+      blockTimerRef.current = null;
+    }
+    setBlockArmed(false);
+  };
 
   const disarmUnlink = () => {
     if (unlinkTimerRef.current !== null) {
@@ -370,7 +390,10 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
 
   // Limpa o temporizador ao fechar o painel ou desmontar.
   useEffect(() => {
-    if (!open) disarmUnlink();
+    if (!open) {
+      disarmUnlink();
+      disarmBlock();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   // Fechar o drawer a meio de um voo não pode deixar a identidade escondida
@@ -381,6 +404,7 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
   useEffect(
     () => () => {
       if (unlinkTimerRef.current !== null) window.clearTimeout(unlinkTimerRef.current);
+      if (blockTimerRef.current !== null) window.clearTimeout(blockTimerRef.current);
     },
     [],
   );
@@ -524,6 +548,7 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
     setProfileAnchor(null);
     setSpaceMode(false);
     disarmUnlink();
+    disarmBlock();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation.id]);
   // Com poucos membros a pesquisa desaparece — limpa o filtro para não esconder linhas.
@@ -728,6 +753,55 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
       unlinkTimerRef.current = null;
       unlinkArmedRef.current = null;
       setUnlinkArmedId(null);
+    }, 3000);
+  }
+
+  // Bloquear/desbloquear (Bridge v1.8): só em DMs e só quando a capability
+  // `block` está nas efetivas desta conversa (manifesto ∩ declarado).
+  const conversationIsBlocked =
+    Boolean(conversation.blocked) || conversation.sendRestriction === "blocked";
+  // Uma conversa já bloqueada pode sempre ser desbloqueada (o store permite),
+  // mesmo que a bridge omita `block` nas capabilities dessa conversa.
+  const canBlockConversation =
+    conversation.kind === "dm" &&
+    (conversationIsBlocked ||
+      (extensionCaps
+        ? effectiveCapabilities(extensionCaps, conversation.capabilities)
+        : conversation.capabilities
+      ).includes("block"));
+
+  async function handleSetBlocked(next: boolean) {
+    if (blockBusy) return;
+    disarmBlock();
+    setBlockBusy(true);
+    try {
+      await setConversationBlocked(conversation.id, next);
+      toast.success(next ? t("chat.blockedToast") : t("chat.unblockedToast"));
+    } catch (error) {
+      toast.error(next ? t("chat.blockError") : t("chat.unblockError"), {
+        description: error instanceof Error && error.message ? error.message : undefined,
+      });
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
+  /** 1.º clique arma a confirmação; 2.º clique (≤ 3 s) bloqueia. Desbloquear é direto. */
+  function handleBlockClick() {
+    if (blockBusy) return;
+    if (conversationIsBlocked) {
+      void handleSetBlocked(false);
+      return;
+    }
+    if (blockArmed) {
+      void handleSetBlocked(true);
+      return;
+    }
+    if (blockTimerRef.current !== null) window.clearTimeout(blockTimerRef.current);
+    setBlockArmed(true);
+    blockTimerRef.current = window.setTimeout(() => {
+      blockTimerRef.current = null;
+      setBlockArmed(false);
     }, 3000);
   }
 
@@ -1484,6 +1558,74 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                           className="w-full resize-none bg-transparent px-3 py-2 text-[12.5px] leading-snug text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none"
                         />
                       </label>
+                    </section>
+                  )}
+
+                  {/* Bloquear contacto (só DMs com capability `block`):
+                      bloquear pede confirmação em 2 cliques (como
+                      desassociar); desbloquear é direto. */}
+                  {canBlockConversation && !inSpaceMode && (
+                    <section aria-label={t("chat.blockSection")}>
+                      <h3 className="text-[12px] font-semibold text-ink-secondary">
+                        {t("chat.blockSection")}
+                      </h3>
+                      <div className="mt-2 flex items-center justify-between gap-3 rounded-[12px] border border-line-soft bg-inset/40 px-3 py-2.5">
+                        <span className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-ink">
+                          <Ban
+                            className={cn(
+                              "size-3.5 shrink-0",
+                              conversationIsBlocked ? "text-error" : "text-ink-muted",
+                            )}
+                            aria-hidden
+                          />
+                          <span className="truncate">
+                            {conversationIsBlocked
+                              ? t("chat.blockedTitle")
+                              : t("chat.blockUser")}
+                          </span>
+                        </span>
+                        <Button
+                          size="sm"
+                          variant={conversationIsBlocked ? "secondary" : "destructive"}
+                          disabled={blockBusy}
+                          onClick={handleBlockClick}
+                          aria-label={
+                            blockArmed && !conversationIsBlocked
+                              ? t("chat.confirmBlock")
+                              : conversationIsBlocked
+                                ? t("chat.unblock")
+                                : t("chat.blockUser")
+                          }
+                          className={cn(
+                            "relative shrink-0 overflow-hidden",
+                            blockArmed &&
+                              !conversationIsBlocked &&
+                              "delete-confirm-armed bg-[var(--accent-berry)] text-white hover:bg-[var(--accent-berry)] hover:text-white",
+                          )}
+                        >
+                          {blockBusy && (
+                            <LoaderCircle
+                              className="size-3.5 animate-spin motion-reduce:animate-none"
+                              aria-hidden
+                            />
+                          )}
+                          {conversationIsBlocked
+                            ? t("chat.unblock")
+                            : blockArmed
+                              ? t("chat.confirmBlock")
+                              : t("chat.blockUser")}
+                          {blockArmed && !conversationIsBlocked && (
+                            <span
+                              aria-hidden
+                              className="delete-confirm-bar pointer-events-none absolute bottom-0 left-0 z-[2] h-[2px] w-full origin-left rounded-full bg-white/90"
+                              style={{ animationDuration: "3000ms" }}
+                            />
+                          )}
+                        </Button>
+                      </div>
+                      <p className="mt-1.5 text-[11.5px] leading-snug text-ink-muted">
+                        {conversationIsBlocked ? t("chat.blockedDesc") : t("chat.blockHint")}
+                      </p>
                     </section>
                   )}
 

@@ -31,7 +31,7 @@ function firstLetter(token: string): string {
 
 /**
  * Iniciais de uma plataforma para o avatar de fallback, em maiúsculas (até 2).
- * "WhatsApp" → "WA", "Signal" → "SI", "Telegram (bot)" → "TB".
+ * "WhatsApp" → "WA", "Signal" → "SI", "Telegram (canal)" → "TC".
  */
 export function extensionInitials(name: string): string {
   const tokens = name

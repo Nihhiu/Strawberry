@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useI18n } from "../../lib/i18n";
-import { isNewerVersion, type CatalogEntry } from "../../lib/extensions/catalog";
+import {
+  isNewerVersion,
+  selectCatalogPackage,
+  type CatalogEntry,
+} from "../../lib/extensions/catalog";
+import { detectHostTarget } from "../../lib/extensions/hostTarget";
 import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
 import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
 import type { ExtensionManifest, InstalledExtension } from "../../lib/extensions/manifest";
@@ -97,15 +102,20 @@ export function useExtensionInstall(onInstalled?: (name: string) => void) {
         onInstalled?.(manifest.name);
         return;
       }
-      if (entry.kind === "package" && entry.packageUrl) {
+      if (entry.kind === "package") {
         if (!isTauriRuntime()) {
           setStatus({ kind: "error", text: t("catalog.zipDesktopOnly") });
           return;
         }
-        await installFromBytes(await downloadPackageBytes(entry.packageUrl), {
+        const pkg = selectCatalogPackage(entry, await detectHostTarget());
+        if (!pkg) {
+          setStatus({ kind: "error", text: t("catalog.noPackageForPlatform") });
+          return;
+        }
+        await installFromBytes(await downloadPackageBytes(pkg.url), {
           id: manifest.id,
           version: manifest.version,
-          sha256: entry.packageSha256,
+          sha256: pkg.sha256,
         });
         return;
       }

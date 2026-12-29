@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { BridgeAdapter, clearBridgeMediaCache, createBridgeAdapter } from "./extensions/bridge";
+import { effectiveCapabilities } from "./extensions/conversationCapabilities";
 import { isLocalEndpoint } from "./extensions/pairing";
 import {
   accountSessionDir,
@@ -21,6 +22,7 @@ import {
 import type {
   AttachmentRef,
   AuthStatus,
+  Capability,
   Conversation,
   Message,
   MessagePage,
@@ -272,6 +274,9 @@ interface AppState {
   /** Pesquisa na conversa: usa a bridge quando declara `search`, com fallback
    *  honesto para pesquisa local sobre as mensagens carregadas. */
   searchConversation: (conversationId: string, query: string) => Promise<ConversationSearchOutcome>;
+  /** Bloqueia/desbloqueia uma DM (Bridge v1.8, capability `block`). Otimista
+   *  com rollback em erro; lança em falha para a UI poder mostrar toast. */
+  setConversationBlocked: (conversationId: string, blocked: boolean) => Promise<void>;
   /** Carrega a página mais recente da conversa (lazy; só ao abrir). */
   loadConversationMessages: (conversationId: string) => Promise<void>;
   /** Carrega a página anterior usando o cursor da bridge (Bridge v1.7+). */
@@ -338,6 +343,12 @@ interface AppState {
   /** Bridge v1.5: cancela uma instalação de dependências em curso. */
   cancelAccountSetup: (accountId: string) => Promise<void>;
   submitAccountCookie: (accountId: string, value: string) => Promise<void>;
+  /** Bridge v1.8: submete um passo de autenticação (ex.: password 2FA). */
+  submitAccountAuthStep: (
+    accountId: string,
+    challengeId: string,
+    values: Record<string, string>,
+  ) => Promise<void>;
   logoutAccount: (accountId: string) => Promise<void>;
 }
 
@@ -1133,7 +1144,8 @@ function applyInboundTyping(
 function sendOutboundTyping(get: () => AppState, conversationId: string, typing: boolean) {
   if (typing && !useTypingSettings.getState().sendTypingIndicator) return;
   const conversation = get().conversations.find((c) => c.id === conversationId);
-  if (!conversation?.capabilities.includes("typing")) return;
+  if (!conversation || conversation.blocked) return;
+  if (!conversationCapabilities(get(), conversation).includes("typing")) return;
   if (conversation.providerId === SIMULATOR_PROVIDER_ID) return;
   const adapter = bridgeAdapters.get(conversation.accountId ?? conversation.providerId);
   if (!adapter?.setTyping) return;
@@ -1168,7 +1180,8 @@ function sendReadReceipt(get: () => AppState, conversationId: string, messageIds
   if (!messageIds.length) return;
   if (!useReadReceiptsSettings.getState().sendReadReceipts) return;
   const conversation = get().conversations.find((c) => c.id === conversationId);
-  if (!conversation?.capabilities.includes("readReceipts")) return;
+  if (!conversation || conversation.blocked) return;
+  if (!conversationCapabilities(get(), conversation).includes("readReceipts")) return;
   if (conversation.providerId === SIMULATOR_PROVIDER_ID) return;
   const adapter = bridgeAdapters.get(conversation.accountId ?? conversation.providerId);
   if (!adapter?.markConversationRead) return;
@@ -1389,6 +1402,18 @@ function useStdioTransport(ext: InstalledExtension, account: Account): boolean {
     !!ext.manifest.localBridgeDir &&
     ext.manifest.transport === "sidecar"
   );
+}
+
+/** Capacidades efetivas de uma conversa: nunca excedem o manifesto instalado,
+ *  mesmo que o snapshot persistido seja de uma versão anterior da extensão. */
+function conversationCapabilities(
+  state: Pick<AppState, "extensions">,
+  conversation: Conversation,
+): Capability[] {
+  const ext = state.extensions.find((e) => e.manifest.id === conversation.providerId);
+  return ext
+    ? effectiveCapabilities(ext.manifest.capabilities, conversation.capabilities)
+    : conversation.capabilities;
 }
 
 export function adapterFor(ext: InstalledExtension, account: Account): BridgeAdapter {
@@ -1822,10 +1847,18 @@ function wireBridge(
       set({
         authByAccount: {
           ...state.authByAccount,
-          [accountId]: { state: event.state, detail: event.detail },
+          [accountId]: {
+            state: event.state,
+            detail: event.detail,
+            ...(event.challenge ? { challenge: event.challenge } : {}),
+          },
         },
       });
-      if (event.state === "logged_in") void get().refreshAccountAuth(accountId);
+      // Sem desafio no evento, busca o /auth/status completo (setup,
+      // challenge, accountLabel) em vez de esperar pelo polling da UI.
+      if (event.state === "logged_in" || event.state === "waiting_step") {
+        void get().refreshAccountAuth(accountId);
+      }
     }
   }, {
     // Ligação de eventos recuperada (SSE) ou estabelecida (stdio): os
@@ -2246,6 +2279,18 @@ export const useAppStore = create<AppState>()((set, get) => {
        */
       const deliverScheduled = async (entry: ScheduledMessage): Promise<boolean> => {
         if (get().scheduledInFlight[entry.id]) return false;
+        // Conversa bloqueada ou só de leitura (Bridge v1.8): não consumir o
+        // agendado em silêncio; fica na lista até a conversa voltar a aceitar
+        // envio (desbloquear / recuperar permissão).
+        const scheduledConv = get().conversations.find((c) => c.id === entry.conversationId);
+        if (
+          scheduledConv &&
+          (scheduledConv.blocked ||
+            scheduledConv.sendRestriction === "blocked" ||
+            !conversationCapabilities(get(), scheduledConv).includes("sendText"))
+        ) {
+          return false;
+        }
         set((s) => ({
           scheduledInFlight: { ...s.scheduledInFlight, [entry.id]: true },
         }));
@@ -2593,6 +2638,18 @@ export const useAppStore = create<AppState>()((set, get) => {
           const state = get();
           const conversation = state.conversations.find((c) => c.id === conversationId);
           if (!conversation || (!input.text.trim() && !input.attachments?.length)) return false;
+          // Bridge v1.8: nunca enviar para conversas restritas/bloqueadas nem
+          // usar capacidades que a conversa não tem (defesa para além da UI).
+          if (conversation.blocked || conversation.sendRestriction === "blocked") return false;
+          const caps = conversationCapabilities(state, conversation);
+          if (!caps.includes("sendText")) return false;
+          if (
+            input.attachments?.length &&
+            !caps.includes("media") &&
+            !caps.includes("voiceNotes")
+          ) {
+            return false;
+          }
           // Auto-Ligar ao enviar: após um reload a extensão fica desligada
           // (nada corre entre sessões) e sem adapter o envio falhava com
           // "Extensão não ligada". Se houver manifesto para este provider,
@@ -2799,9 +2856,17 @@ export const useAppStore = create<AppState>()((set, get) => {
         editMessage: async (conversationId, messageId, text) => {
           const before = get().messages[conversationId]?.find((m) => m.id === messageId);
           if (!before) return { ok: false, error: "Mensagem não encontrada" };
+          const currentConv = get().conversations.find((c) => c.id === conversationId);
+          if (
+            currentConv &&
+            (currentConv.blocked ||
+              (!conversationCapabilities(get(), currentConv).includes("edit") &&
+                currentConv.providerId !== SIMULATOR_PROVIDER_ID))
+          ) {
+            return { ok: false, error: "Não é possível editar mensagens nesta conversa." };
+          }
           // Auto-Ligar também ao editar: após reload/HMR o adapter pode não
           // estar registado; sem isto a edição falhava com "Extensão não ligada".
-          const currentConv = get().conversations.find((c) => c.id === conversationId);
           const currentAccountId = currentConv
             ? (currentConv.accountId ?? currentConv.providerId)
             : undefined;
@@ -2889,6 +2954,14 @@ export const useAppStore = create<AppState>()((set, get) => {
         reactToMessage: (conversationId, messageId, reaction) => {
           const before = get().messages[conversationId]?.find((m) => m.id === messageId);
           if (!before) return;
+          const conv = get().conversations.find((c) => c.id === conversationId);
+          if (
+            conv &&
+            conv.providerId !== SIMULATOR_PROVIDER_ID &&
+            (!conversationCapabilities(get(), conv).includes("reactions") || conv.blocked)
+          ) {
+            return;
+          }
           const removed = before.reactions?.includes(reaction) ?? false;
           const reactionEvents = [
             ...(before.reactionEvents ?? []),
@@ -2910,7 +2983,6 @@ export const useAppStore = create<AppState>()((set, get) => {
               ),
             },
           }));
-          const conv = get().conversations.find((c) => c.id === conversationId);
           const convAccountId = conv ? (conv.accountId ?? conv.providerId) : undefined;
           const adapter = convAccountId ? bridgeAdapters.get(convAccountId) : undefined;
           if (!adapter) return;
@@ -3021,6 +3093,14 @@ export const useAppStore = create<AppState>()((set, get) => {
           // (pill de apagada / mensagem falhada).
           if (before.side !== "out") return;
           const conv = get().conversations.find((c) => c.id === conversationId);
+          if (
+            conv &&
+            conv.providerId !== SIMULATOR_PROVIDER_ID &&
+            !conversationCapabilities(get(), conv).includes("delete")
+          ) {
+            get().deleteMessage(conversationId, messageId);
+            return;
+          }
           const providerId = conv?.providerId;
           const accountId = conv ? (conv.accountId ?? conv.providerId) : undefined;
           const ext = providerId
@@ -3107,7 +3187,12 @@ export const useAppStore = create<AppState>()((set, get) => {
           const account = accountId
             ? get().accounts.find((a) => a.id === accountId && a.enabled && a.connected)
             : undefined;
-          const canSearchRemote = Boolean(ext && account && ext.manifest.capabilities.includes("search"));
+          const canSearchRemote = Boolean(
+            conv &&
+              ext &&
+              account &&
+              conversationCapabilities(get(), conv).includes("search"),
+          );
           const registered = accountId ? bridgeAdapters.get(accountId) : undefined;
           const adapter = canSearchRemote
             ? (registered ?? (ext && account ? adapterFor(ext, account) : undefined))
@@ -3144,6 +3229,68 @@ export const useAppStore = create<AppState>()((set, get) => {
             // 501 / 404 / bridge offline: pesquisa local sobre o que já temos,
             // sem fingir que o histórico remoto foi pesquisado.
             return { source: "local", fallback: true };
+          }
+        },
+
+        setConversationBlocked: async (conversationId, blocked) => {
+          const state = get();
+          const conversation = state.conversations.find((c) => c.id === conversationId);
+          if (!conversation) throw new Error("Conversa não encontrada.");
+          if (conversation.kind !== "dm") {
+            throw new Error("Só é possível bloquear contactos em conversas diretas.");
+          }
+          const caps = conversationCapabilities(state, conversation);
+          // Desbloquear é sempre permitido quando a bridge reporta `blocked`,
+          // mesmo que tenha omitido `block` das capacidades da conversa.
+          if (!caps.includes("block") && !(conversation.blocked && !blocked)) {
+            throw new Error("Esta extensão não permite bloquear contactos.");
+          }
+          const accountId = conversation.accountId ?? conversation.providerId;
+          const ext = state.extensions.find((e) => e.manifest.id === conversation.providerId);
+          const account = state.accounts.find((a) => a.id === accountId);
+          const adapter =
+            bridgeAdapters.get(accountId) ??
+            (ext && account ? adapterFor(ext, account) : undefined);
+          if (!adapter?.setConversationBlocked) {
+            throw new Error("A extensão não está ligada.");
+          }
+          const before = {
+            blocked: conversation.blocked,
+            sendRestriction: conversation.sendRestriction,
+          };
+          set((s) => ({
+            conversations: s.conversations.map((c) =>
+              c.id === conversationId
+                ? {
+                    ...c,
+                    ...(blocked
+                      ? { blocked: true, sendRestriction: "blocked" as const }
+                      : { blocked: undefined, sendRestriction: undefined }),
+                  }
+                : c,
+            ),
+            ...(blocked
+              ? {
+                  typingByConversation: { ...s.typingByConversation, [conversationId]: false },
+                  typingActorsByConversation: {
+                    ...s.typingActorsByConversation,
+                    [conversationId]: [],
+                  },
+                }
+              : {}),
+          }));
+          try {
+            await adapter.setConversationBlocked(conversationId, blocked);
+            scheduleAccountSync(accountId, get, set);
+          } catch (err) {
+            set((s) => ({
+              conversations: s.conversations.map((c) =>
+                c.id === conversationId
+                  ? { ...c, blocked: before.blocked, sendRestriction: before.sendRestriction }
+                  : c,
+              ),
+            }));
+            throw err;
           }
         },
 
@@ -3963,6 +4110,18 @@ export const useAppStore = create<AppState>()((set, get) => {
           if (status.state === "logged_in") await get().connectAccount(accountId);
         },
 
+        submitAccountAuthStep: async (accountId, challengeId, values) => {
+          const account = get().accounts.find((a) => a.id === accountId);
+          const ext = account
+            ? get().extensions.find((e) => e.manifest.id === account.extensionId)
+            : undefined;
+          if (!account || !ext || !challengeId) return;
+          const adapter = bridgeAdapters.get(accountId) ?? adapterFor(ext, account);
+          const status = await adapter.submitAuthStep(challengeId, values);
+          set((s) => ({ authByAccount: { ...s.authByAccount, [accountId]: status } }));
+          if (status.state === "logged_in") await get().refreshAccountAuth(accountId);
+        },
+
         logoutAccount: async (accountId) => {
           const account = get().accounts.find((a) => a.id === accountId);
           const ext = account
@@ -4181,8 +4340,9 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           }
           if (clean.length > 0) pinnedMessageIds[cid] = clean;
         }
-        // Extensões removidas do produto (Telegram, Matrix, Email, Echo): não
-        // voltam mesmo que existam no estado persistido antigo.
+        // IDs de extensões antigas removidas do produto (o Telegram atual usa
+        // `com.strawberry.telegram-mtproto`): não voltam mesmo que existam no
+        // estado persistido antigo.
         const REMOVED_IDS = new Set([
           "com.strawberry.telegram",
           "com.strawberry.matrix",
@@ -4291,11 +4451,15 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           new Map(accountConversations.map((c) => [c.id, c] as const)),
         );
         // As conversas também guardam um snapshot de capabilities da altura
-        // da sincronização: refresca a partir dos manifestos já refrescados.
+        // da sincronização: refresca a partir dos manifestos já refrescados,
+        // SEM perder as restrições por conversa (Bridge v1.8: canal só de
+        // leitura, DM bloqueada). O snapshot persistido nunca pode ganhar
+        // capacidades novas só porque o manifesto mudou.
         const capsByProvider = new Map(savedExtensions.map((e) => [e.manifest.id, e.manifest.capabilities]));
         const refreshedConversations = accountConversations.map((rawConv) => {
           const c = stripPersistedConversation(rawConv);
-          const caps = capsByProvider.get(c.providerId);
+          const manifestCaps = capsByProvider.get(c.providerId);
+          const caps = manifestCaps ? effectiveCapabilities(manifestCaps, c.capabilities) : undefined;
           // O preview guardado pode referir uma mensagem depois apagada/escondida.
           // Sem mensagens persistidas (conversa não carregada) mantém o preview
           // guardado da conversa.

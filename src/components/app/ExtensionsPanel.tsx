@@ -30,8 +30,10 @@ import {
   fetchCatalog,
   findCatalogUpdates,
   OFFICIAL_CATALOG_URL,
+  selectCatalogPackage,
   type CatalogEntry,
 } from "../../lib/extensions/catalog";
+import { detectHostTarget } from "../../lib/extensions/hostTarget";
 import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
 import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
 import {
@@ -1231,11 +1233,16 @@ export function SettingsDialog() {
     try {
       if (entry.kind === "remote" && manifest.endpoint) {
         installExtension({ manifest: { ...manifest, endpoint: manifest.endpoint } });
-      } else if (entry.kind === "package" && entry.packageUrl) {
-        await installExtensionPackage(await downloadPackageBytes(entry.packageUrl), {
+      } else if (entry.kind === "package") {
+        const pkg = selectCatalogPackage(entry, await detectHostTarget());
+        if (!pkg) {
+          setUpdateMessage({ kind: "error", text: t("catalog.noPackageForPlatform") });
+          return;
+        }
+        await installExtensionPackage(await downloadPackageBytes(pkg.url), {
           expectedId: manifest.id,
           expectedVersion: manifest.version,
-          expectedSha256: entry.packageSha256,
+          expectedSha256: pkg.sha256,
           beforeReplace: async () => {
             await disconnectExtensionAccounts(manifest.id);
           },

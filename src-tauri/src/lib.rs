@@ -16,7 +16,6 @@ mod app_badge;
 mod background;
 mod native_email;
 mod native_matrix;
-mod native_telegram;
 
 /// Supervisor central das bridges locais (Fase 3, arranques automáticos).
 ///
@@ -33,11 +32,9 @@ mod native_telegram;
 /// (NDJSON sobre stdin/stdout, zero portas — ver `bridge_rpc`); HTTP
 /// localhost continua disponível para bridges externas e para dev/browser.
 ///
-/// M5a: o Telegram corre NATIVO em Rust in-process (thread de polling +
-/// dispatch síncrono no `bridge_rpc`, sem processo filho nem runtime Node)
-/// — ver `native_telegram`. Kill-switch STRAWBERRY_NATIVE=0 volta ao Node.
-/// M5b: o mesmo para o Matrix (`native_matrix`, thread de /sync) e o
-/// Email (`native_email`, thread de polling IMAP + SMTP lettre).
+/// M5b: Matrix (`native_matrix`, thread de /sync) e Email (`native_email`,
+/// thread de polling IMAP + SMTP lettre) correm nativos em Rust in-process.
+/// Kill-switch STRAWBERRY_NATIVE=0 volta ao Node.
 enum BridgeProc {
     Process {
         child: Child,
@@ -46,10 +43,6 @@ enum BridgeProc {
         /// Respostas por preencher, correlacionadas por id do pedido.
         pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>>,
         next_id: Arc<AtomicU64>,
-    },
-    NativeTelegram {
-        stop: Arc<AtomicBool>,
-        state: Arc<Mutex<native_telegram::BotState>>,
     },
     NativeMatrix {
         stop: Arc<AtomicBool>,
@@ -615,8 +608,7 @@ fn stop_all_bridges(bridges: &Bridges) {
         for (_, proc_) in map.drain() {
             match proc_ {
                 BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-                BridgeProc::NativeTelegram { stop, .. }
-                | BridgeProc::NativeMatrix { stop, .. }
+                BridgeProc::NativeMatrix { stop, .. }
                 | BridgeProc::NativeEmail { stop, .. } => {
                     stop.store(true, Ordering::SeqCst);
                 }
@@ -690,7 +682,7 @@ fn start_bridge_locked(
             Ok(None) => Some(format!("{id} já estava a correr (pid {})", child.id())),
             _ => None, // morreu entretanto: rearrancar abaixo
         },
-        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+        Some(BridgeProc::NativeMatrix { stop, .. }
                         | BridgeProc::NativeEmail { stop, .. }) => {
             if stop.load(Ordering::SeqCst) {
                 None
@@ -708,8 +700,7 @@ fn start_bridge_locked(
         // garante que a árvore inteira (ex.: signal-cli neto) não fica órfã.
         match old {
             BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-            BridgeProc::NativeTelegram { stop, .. }
-            | BridgeProc::NativeMatrix { stop, .. }
+            BridgeProc::NativeMatrix { stop, .. }
             | BridgeProc::NativeEmail { stop, .. } => {
                 stop.store(true, Ordering::SeqCst);
             }
@@ -725,28 +716,12 @@ fn start_bridge_locked(
         }
     };
 
-    // M5a: Telegram nativo Rust in-process (sem processo Node). O frontend
-    // pede stdio como para as outras bridges do harness; aqui intercetamos
-    // antes do spawn. STRAWBERRY_NATIVE=0 força o caminho Node (fallback).
+    // M5b: Matrix e Email nativos em Rust in-process. O frontend pede stdio
+    // como para as outras bridges do harness; aqui intercetamos antes do
+    // spawn. STRAWBERRY_NATIVE=0 força o caminho Node (fallback).
     let native_enabled = std::env::var("STRAWBERRY_NATIVE")
         .map(|v| v != "0")
         .unwrap_or(true);
-    if spec.stdio && id == native_telegram::PROVIDER_ID && native_enabled {
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(native_telegram::BotState::default()));
-        {
-            let app2 = app.clone();
-            let st2 = Arc::clone(&state);
-            let stop2 = Arc::clone(&stop);
-            std::thread::spawn(move || native_telegram::poll_loop(app2, st2, stop2));
-        }
-        map.insert(
-            id.clone(),
-            BridgeProc::NativeTelegram { stop, state },
-        );
-        remember_spec(spec);
-        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
-    }
 
     // M5b: Matrix nativo Rust in-process (thread de /sync, sem processo Node).
     if spec.stdio && id == native_matrix::PROVIDER_ID && native_enabled {
@@ -793,8 +768,7 @@ fn start_bridge_locked(
     };
     let (pid, modo) = match &proc_ {
         BridgeProc::Process { child, .. } => (child.id(), if spec.stdio { "stdio" } else { "http" }),
-        BridgeProc::NativeTelegram { .. } | BridgeProc::NativeMatrix { .. }
-            | BridgeProc::NativeEmail { .. } => (0, "nativo"),
+        BridgeProc::NativeMatrix { .. } | BridgeProc::NativeEmail { .. } => (0, "nativo"),
     };
     map.insert(id.clone(), proc_);
     remember_spec(spec);
@@ -836,8 +810,7 @@ fn set_bridges_suspended(
             }
             match proc_ {
                 BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-                BridgeProc::NativeTelegram { stop, .. }
-                | BridgeProc::NativeMatrix { stop, .. }
+                BridgeProc::NativeMatrix { stop, .. }
                 | BridgeProc::NativeEmail { stop, .. } => {
                     stop.store(true, Ordering::SeqCst);
                 }
@@ -889,22 +862,6 @@ async fn bridge_rpc(
     params: Option<Value>,
     bridges: State<'_, Bridges>,
 ) -> Result<Value, String> {
-    // M5a: provider nativo despacha em memória (spawn_blocking), sem canal.
-    let native_state = {
-        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
-        match map.get(&id) {
-            Some(BridgeProc::NativeTelegram { state, .. }) => Some(Arc::clone(state)),
-            _ => None,
-        }
-    };
-    if let Some(state) = native_state {
-        let params = params.unwrap_or(Value::Null);
-        return tauri::async_runtime::spawn_blocking(move || {
-            native_telegram::dispatch(&state, &method, params)
-        })
-        .await
-        .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
-    }
     // M5b: provider Matrix nativo despacha em memória (spawn_blocking), sem canal.
     let matrix_state = {
         let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
@@ -1024,7 +981,7 @@ fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String
             kill_child_tree(&mut child);
             Ok(format!("{id} parado"))
         }
-        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+        Some(BridgeProc::NativeMatrix { stop, .. }
                         | BridgeProc::NativeEmail { stop, .. }) => {
             stop.store(true, Ordering::SeqCst);
             Ok(format!("{id} parado (nativo Rust)"))
@@ -1039,12 +996,31 @@ fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String
     let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
     match map.get_mut(&id) {
         Some(BridgeProc::Process { child, .. }) => Ok(matches!(child.try_wait(), Ok(None))),
-        Some(BridgeProc::NativeTelegram { stop, .. } | BridgeProc::NativeMatrix { stop, .. }
+        Some(BridgeProc::NativeMatrix { stop, .. }
                         | BridgeProc::NativeEmail { stop, .. }) => {
             Ok(!stop.load(Ordering::SeqCst))
         }
         None => Ok(false),
     }
+}
+
+/// Plataforma do anfitrião para escolher o pacote nativo do catálogo
+/// (`windows-x64`, `macos-arm64`, `linux-x64`, …). Vem do Rust porque o
+/// user-agent não distingue Apple Silicon de Intel.
+#[tauri::command]
+fn host_target() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        "linux" => "linux",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}-{arch}")
 }
 
 /// Cauda do log da bridge (mostrada na app quando o arranque falha).
@@ -1682,6 +1658,7 @@ pub fn run() {
             start_bridge,
             stop_bridge,
             bridge_status,
+            host_target,
             bridge_logs,
             bridge_rpc,
             download_extension_package,

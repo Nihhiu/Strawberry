@@ -1,7 +1,8 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Paperclip } from "lucide-react";
 import { toast } from "sonner";
+import { effectiveCapabilities } from "../../lib/extensions/conversationCapabilities";
 import { useI18n } from "../../lib/i18n";
 import { spaceKeyOf } from "../../lib/spaces";
 import { personOfConversation } from "../../lib/people";
@@ -93,6 +94,16 @@ export function ConversationView({
       ? headerBridge
       : null;
   const people = useAppStore((s) => s.people);
+  const extensions = useAppStore((s) => s.extensions);
+  // Fallback do header antes de a pane publicar o bridge: mesmas caps
+  // efetivas da pane (manifesto ∩ declarado para esta conversa, Bridge v1.8).
+  const displayedCaps = useMemo(() => {
+    if (!displayedConversation) return [];
+    const ext = extensions.find((e) => e.manifest.id === displayedConversation.providerId);
+    return ext
+      ? effectiveCapabilities(ext.manifest.capabilities, displayedConversation.capabilities)
+      : displayedConversation.capabilities;
+  }, [displayedConversation, extensions]);
   const dragCounterRef = useRef(0);
 
   const handleOpenImage = useCallback((image: LightboxImage) => {
@@ -145,7 +156,26 @@ export function ConversationView({
       if (composerRef.current) {
         void composerRef.current.addFiles(files);
       } else {
-        toast(t("chat.attachments"), { description: t("chat.dropNoConversationDesc") });
+        // Sem composer montado: conversa só de leitura (Bridge v1.8) explica-se
+        // como tal em vez de parecer que falta selecionar uma conversa.
+        const state = useAppStore.getState();
+        const active = state.conversations.find((c) => c.id === state.selectedId);
+        const ext = active
+          ? state.extensions.find((e) => e.manifest.id === active.providerId)
+          : undefined;
+        const caps = active
+          ? ext
+            ? effectiveCapabilities(ext.manifest.capabilities, active.capabilities)
+            : active.capabilities
+          : [];
+        if (
+          active &&
+          (active.blocked || Boolean(active.sendRestriction) || !caps.includes("sendText"))
+        ) {
+          toast(t("chat.readOnlyTitle"), { description: t("chat.readOnlyDesc") });
+        } else {
+          toast(t("chat.attachments"), { description: t("chat.dropNoConversationDesc") });
+        }
       }
     };
     window.addEventListener("dragenter", onDragEnter);
@@ -190,7 +220,7 @@ export function ConversationView({
             <>
               <ConversationHeader
                 conversation={displayedConversation}
-                caps={activeHeaderBridge?.caps ?? displayedConversation.capabilities}
+                caps={activeHeaderBridge?.caps ?? displayedCaps}
                 typing={activeHeaderBridge?.typing ?? false}
                 typingLabel={activeHeaderBridge?.typingLabel}
                 columnClass={CONVERSATION_COLUMN_CLASS}

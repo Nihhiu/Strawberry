@@ -1,21 +1,26 @@
-# Bridges reais — Fase 2 (Email · Telegram · Matrix)
+# Bridges reais — extensões oficiais e legado
 
-As três bridges da Fase 2 falam o protocolo Bridge v1 + v1.2 aditivo (`docs/EXTENSIONS.md`)
+As extensões oficiais falam o protocolo Bridge v1 + aditivo (`docs/EXTENSIONS.md`)
 e correm **como processos separados do utilizador**, com as credenciais apenas
 no ambiente do processo — nunca no manifesto nem no `localStorage` da app.
 Na app: **Extensões** (puzzle na sidebar) → Ligar. O endpoint é editável em
 cada cartão (útil se correres a bridge noutra porta/host).
 
 > **Atualização:** o diretório `bridges/` foi removido do monorepo. As
-> extensões oficiais WhatsApp, Signal, Instagram e Messenger vivem em repos
-> públicos próprios (`Nihhiu/strawberry-extension-*`) e são instaladas pelo
-> catálogo `Nihhiu/strawberry-extensions`. O Telegram/Matrix/Email saíram do
-> produto; os respetivos módulos Rust (`native_*.rs`) ficam só como legado.
-> O protocolo descrito abaixo continua a ser o contrato das extensões.
+> extensões oficiais WhatsApp, Signal, Instagram, Messenger e Telegram vivem
+> em repos públicos próprios (`Nihhiu/strawberry-extension-*`) e são
+> instaladas pelo catálogo `Nihhiu/strawberry-extensions`. O **Telegram** é
+> apenas a extensão oficial de conta pessoal (`strawberry-extension-telegram`):
+> conta pessoal via MTProto, login por QR + password 2FA (como o Beeper),
+> canais só de leitura, bloqueio de DMs, pesquisa no servidor e limite de
+> escrita por permissões. O id antigo `com.strawberry.telegram` é reservado e
+> purgado pelo núcleo para que instalações antigas não voltem. Matrix e Email
+> saíram do produto; os respetivos módulos Rust (`native_matrix.rs`,
+> `native_email.rs`) ficam só como legado. O protocolo descrito abaixo
+> continua a ser o contrato das extensões.
 
-| Extensão legada | Porta | API real |
+| Módulo legado | Porta | API real |
 |---|---|---|
-| Telegram | 8788 | Bot API oficial |
 | Matrix | 8789 | Client-Server API v3 |
 | Email | 8790 | IMAP (ler) + SMTP (enviar) |
 
@@ -24,7 +29,7 @@ oficial (ex.: `strawberry-extension-signal/common/bridge-server.mjs`). Cada
 extensão tem o seu `manifest.json` + pacote `.zip` publicado em Releases.
 
 **Bridge v1.2 (M1):** `POST /messages/delete` apaga na plataforma real —
-Telegram via `deleteMessage`, Matrix via redact (`PUT …/redact/…`), WhatsApp
+Matrix via redact (`PUT …/redact/…`), WhatsApp
 via `sendMessage(jid, { delete: waKey })` do Baileys (handler já existia,
 passou a ser roteado pelo harness), Signal via `remoteDelete` do signal-cli.
 Email/Instagram/Messenger continuam sem handler: o harness responde 501 e a
@@ -37,9 +42,8 @@ confirma no provider que as mensagens foram lidas na app. Handlers reais:
 WhatsApp via `readMessages(keys)` do Baileys, Signal via `sendReceipt` do
 signal-cli (recibo ao autor de cada mensagem; em grupo, uma chamada por
 autor), Matrix via recibo cumulativo `m.read` (só o último id). Email,
-Telegram (Node e o nativo Rust), Instagram e Messenger continuam **sem**
-handler: 501 honesto do harness e capability `readReceipts` **não**
-declarada. A app só chama com a definição ligada (por omissão) e só com ids
+Instagram e Messenger continuam **sem** handler: 501 honesto do harness e
+capability `readReceipts` **não** declarada. A app só chama com a definição ligada (por omissão) e só com ids
 recém-lidos — sem reenvio retroativo.
 
 **Typing remoto (indicador de entrada):** WhatsApp e Signal declaram a
@@ -63,9 +67,8 @@ autor vem do `source*` do envelope, canonicalizado por aliases e com nome dos
 contactos. A app mostra avatares + “Ana está a escrever” e ignora o próprio
 utilizador; bridges antigas sem `authorId` continuam a mostrar a pill genérica.
 
-**Envio de media (M1b) + stdio (M2):** Telegram envia media por multipart
-(`sendPhoto`/`sendAudio`/`sendVoice`/`sendVideo`/`sendDocument`) e o Matrix
-faz upload `mxc://` + eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
+**Envio de media (M1b) + stdio (M2):** o Matrix faz upload `mxc://` +
+eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
 sem `dataBase64` respondem 501. O Signal ganhou `edit` + `delete` reais
 (verificado na fonte do signal-cli, `client/src/jsonrpc.rs`): editar é
 `send` com `editTimestamp` = ts da mensagem original; apagar é o método
@@ -115,12 +118,6 @@ e a bridge corre em stdio como as built-ins; remotas do catálogo
 (endpoint) não precisam de ficheiros. No browser, zip não corre código —
 só bridges remotas. Detalhe do formato em `docs/EXTENSIONS.md`.
 
-**Telegram nativo Rust (M5a):** no desktop a bridge do Telegram corre
-in-process no núcleo Rust (mesmo contrato, mesmos eventos, zero
-processo Node — o bridge Node idle mede ~71,5 MB). `STRAWBERRY_NATIVE=0`
-volta ao bridge Node em stdio. As restantes built-ins continuam Node
-em stdio (WhatsApp/Signal/Instagram/Messenger).
-
 **Matrix e Email nativos Rust (M5b):** o mesmo para o Matrix
 (`/sync`, login, mxc, redact — Node idle ~70,2 MB) e o Email (IMAP
 `imap`+`mailparse`, envio SMTP `lettre` com threading — Node idle
@@ -128,19 +125,21 @@ em stdio (WhatsApp/Signal/Instagram/Messenger).
 `src-tauri/src/native_email.rs`. Sem config, poller inativo com log
 (o Node sairia com erro). Delete no Email continua 501 sem capability.
 
-## Telegram (Bot API)
+## Telegram (extensão oficial MTProto — conta pessoal)
 
-- **Como ligar**: cria um bot com o [@BotFather](https://t.me/BotFather),
-  copia o token e exporta `TELEGRAM_BOT_TOKEN`. Fala com o teu bot no
-  Telegram (ou adiciona-o a grupos) — as conversas aparecem na sidebar.
-- **Honestidade de âmbito**: a Bot API é oficial, mas fala **como bot, não
-  como a tua conta pessoal**. Telegram pessoal (MTProto, sessão de
-  utilizador) é uma fase posterior e exigiria sessão gerida pelo core.
-- **Capabilities**: `sendText media reactions reply edit delete groups`. Long-polling de
-  `getUpdates` (25 s) com dedupe por `chat_id:message_id`; reações via
-  `setMessageReaction`; typing não existe para bots, por isso não anunciado.
-- **Estado**: chats/mensagens em memória da bridge (limitado às últimas 100
-  por conversa). Reiniciar a bridge repopula a partir do polling seguinte.
+- **Como ligar**: instala a extensão `com.strawberry.telegram-mtproto`
+  (pacote do catálogo) e adiciona uma conta. Faz login como no Beeper: mostra o QR code
+  no Strawberry e aprova-o no Telegram (Definições → Dispositivos → Ligar
+  dispositivo). Se a conta tiver password de dois fatores, a app pede-a no
+  passo seguinte (`waiting_step` + `authStep`, Bridge v1.8). As credenciais
+  da API Telegram são embutidas na build da extensão; o utilizador não cola
+  `api_id`/`api_hash`. A sessão fica só na pasta de sessão da bridge.
+- **Capabilities**: `sendText media reactions reply edit delete typing
+  readReceipts groups search block` (notas de voz só se a build as suportar).
+  Canais de transmissão sem permissão de publicação e grupos restritos
+  declaram capacidades reduzidas por conversa (`sendRestriction: "channel" |
+  "permissions"`); DMs bloqueadas usam `blocked: true`. Chamadas, agendamento
+  e chats secretos ficam fora do âmbito.
 
 ## Matrix (Client-Server API v3)
 

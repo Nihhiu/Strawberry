@@ -18,7 +18,9 @@ export const SIMULATOR_PROVIDER_ID = "simulator";
 
 // Demo (kitchen sink): declara tudo, incluindo calls/videoCalls — os botões
 // de chamada só aparecem quando o provider declara a capability.
-const BASE_CAPS = ALL_CAPABILITIES;
+// `block` (Bridge v1.8) exige um provider real: o simulador não bloqueia
+// contactos, por isso não anuncia a capability (evita ação morta na ficha).
+const BASE_CAPS = ALL_CAPABILITIES.filter((cap) => cap !== "block");
 
 type ConvSeed = Partial<Conversation> &
   Pick<

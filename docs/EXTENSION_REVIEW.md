@@ -24,13 +24,22 @@ plataforma muda ou parte.
       respondem no contrato (`docs/EXTENSIONS.md`).
 - [ ] Eventos SSE em tempo real para mensagens novas/alteradas e typing.
 - [ ] Login (se aplicável) via `/auth/status|qr|cookie|logout` com estados
-      verdadeiros — "a correr" ≠ "conta ligada".
+      verdadeiros — "a correr" ≠ "conta ligada". Autenticação em vários passos
+      (ex.: password 2FA depois do QR) usa `state: "waiting_step"` +
+      `challenge` e `POST /auth/step` (Bridge v1.8).
+- [ ] Restrições por conversa são honestas (Bridge v1.8): canais só de leitura
+      e grupos sem permissão de publicação omitem `sendText` nas
+      `capabilities` da conversa e indicam `sendRestriction`; DMs bloqueadas
+      marcam `blocked: true` e continuam listadas para poderem ser
+      desbloqueadas.
 - [ ] Erros legíveis em PT/EN; falhas de envio propagam para a app marcar a
       mensagem como `failed` com Retry (nunca sucesso fingido).
 
 ## Honestidade de capacidades
 
 - [ ] `/capabilities` declara **só** o que funciona hoje contra a API real.
+      `search` só se pesquisa mesmo no histórico do servidor/provider;
+      `block` só se bloqueia/desbloqueia a conta no provider.
 - [ ] O que não é suportado devolve `501` — incluindo editar/reagir em
       plataformas que não os têm.
 - [ ] Limitações conhecidas (histórico parcial, mídia só listada, E2EE

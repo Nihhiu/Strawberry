@@ -35,6 +35,7 @@ Platforms are installed as extensions. Install them from the official catalog, p
 The official extensions live in [Nihhiu/strawberry-extensions](https://github.com/Nihhiu/strawberry-extensions):
 
 - [WhatsApp](https://github.com/Nihhiu/strawberry-extension-whatsapp) links an account through Linked Devices using Baileys. It relies on an unofficial API and is marked experimental.
+- [Telegram](https://github.com/Nihhiu/strawberry-extension-telegram) connects a personal account over MTProto with QR login and 2FA, read-only channels, per-conversation permissions, blocking and server-side in-chat search. It is unofficial.
 - [Signal](https://github.com/Nihhiu/strawberry-extension-signal) links as a device through signal-cli.
 - [Instagram](https://github.com/Nihhiu/strawberry-extension-instagram) connects with the `sessionid` cookie from a logged-in browser. It uses an unofficial endpoint and may break when Instagram changes.
 - [Messenger](https://github.com/Nihhiu/strawberry-extension-messenger) is a work in progress; chats and sending are not available yet.
@@ -108,7 +109,7 @@ The documentation is currently written in Portuguese.
 | [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) | Bridge protocol, manifest fields, endpoints, capabilities, media, formatting and a walkthrough for building an extension |
 | [`docs/THEME.md`](docs/THEME.md) | Theme tokens, runtime persistence, Tailwind CSS v4 usage, glass materials and custom accents |
 | [`docs/COMPONENTS.md`](docs/COMPONENTS.md) | Component inventory and interaction behavior |
-| [`docs/BRIDGES.md`](docs/BRIDGES.md) | Protocol notes from the real WhatsApp, Signal, Instagram and Messenger bridges, with legacy bridge context |
+| [`docs/BRIDGES.md`](docs/BRIDGES.md) | Protocol notes from the real WhatsApp, Telegram, Signal, Instagram and Messenger bridges, with legacy bridge context |
 | [`docs/EXTENSION_REVIEW.md`](docs/EXTENSION_REVIEW.md) | Security, protocol and UX checklist for extensions entering the official catalog |
 
 The [sample echo bridge](samples/echo-bridge/) is a minimal reference implementation. Validate a manifest with:

@@ -5,19 +5,26 @@
  * 1. REMOTA (transport "bridge" com endpoint): instala já — a bridge corre
  *    onde o endpoint diz (PC/VPS/LAN) e a app fala HTTP+token (M3). Nenhum
  *    ficheiro local é preciso.
- * 2. PACOTE (transport "sidecar" com packageUrl .zip): o zip traz
- *    manifest.json + server.mjs; no desktop o núcleo extrai para
- *    `.strawberry-extensions/<id>/` e a extensão corre via stdio (M2).
- *    Sem packageUrl, uma entrada sidecar é listada mas não instalável daqui
- *    (mostrada com o motivo — nunca finge que instala).
+ * 2. PACOTE (transport "sidecar" com packageUrl .zip ou packages por
+ *    plataforma): o zip traz manifest.json + server.mjs/binário nativo; no
+ *    desktop o núcleo extrai para `.strawberry-extensions/<id>/` e a extensão
+ *    corre via stdio (M2). Sem pacote instalável, uma entrada sidecar é
+ *    listada mas não instalável daqui (mostrada com o motivo — nunca finge
+ *    que instala).
  *
  * Formato do catálogo (aceitamos os dois):
  *   - array de manifestos, ou
  *   - { "extensions": [ entrada, … ] }  (também aceita a chave "catalog")
  * Entrada = manifesto direto, ou invólucro:
  *   { "manifest": {…} | "<url do manifesto>", "packageUrl": "<url do .zip>" }
- * (packageUrl também aceita o alias "zip". URLs relativas são resolvidas
- * contra a URL do catálogo.)
+ * ou, para pacotes por plataforma (sidecars nativos):
+ *   { "manifest": {…} | "<url>", "packages": {
+ *       "windows-x64": { "url": "<url do .zip>", "sha256": "<hex>" }, … } }
+ * (packageUrl também aceita o alias "zip"; packages aceita url/packageUrl/zip
+ * e sha256/packageSha256. URLs relativas são resolvidas contra a URL do
+ * catálogo.) A entrada antiga packageUrl continua válida para todas as
+ * plataformas; quando existe `packages`, só se usa o pacote da plataforma
+ * atual — nunca se instala um binário de outra arquitetura.
  *
  * Sem segredos: o catálogo/manifesto nunca carrega tokens (política de
  * manifest.ts) — tokens de bridges remotas continuam só em memória (M3a).
@@ -96,19 +103,62 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 
 export type CatalogInstallKind = "remote" | "package" | "unavailable";
 
+/** Plataformas suportadas pelas chaves de `packages` do catálogo. */
+export const HOST_TARGETS = [
+  "windows-x64",
+  "windows-arm64",
+  "linux-x64",
+  "linux-arm64",
+  "macos-x64",
+  "macos-arm64",
+] as const;
+export type HostTarget = (typeof HOST_TARGETS)[number];
+
+/** Normaliza "Windows_X64", "macos-arm64", etc.; undefined se desconhecida. */
+export function normalizeHostTarget(raw: string): HostTarget | undefined {
+  const clean = raw.trim().toLowerCase().replace(/[_\s]+/g, "-");
+  return (HOST_TARGETS as readonly string[]).includes(clean) ? (clean as HostTarget) : undefined;
+}
+
+export interface CatalogPackage {
+  /** URL absoluta do pacote .zip da plataforma. */
+  url: string;
+  /** SHA-256 esperado (hex minúsculo), quando declarado. */
+  sha256?: string;
+}
+
 export interface CatalogEntry {
   manifest?: ExtensionManifest;
   /** URL do manifesto por resolver (fetchCatalog resolve; parseCatalog não). */
   manifestUrl?: string;
-  /** URL (absoluta, já resolvida) do pacote .zip — só para sidecars. */
+  /** URL (absoluta, já resolvida) do pacote .zip — formato antigo, todas as plataformas. */
   packageUrl?: string;
   /** SHA-256 esperado do pacote .zip (hex minúsculo), quando o catálogo o declara. */
   packageSha256?: string;
+  /** Pacotes nativos por plataforma (catálogo multi-target). */
+  packages?: Partial<Record<HostTarget, CatalogPackage>>;
   /** URL do catálogo de origem (para resolver relativos e mensagens). */
   sourceUrl: string;
   kind: CatalogInstallKind;
   /** Motivo honesto quando kind === "unavailable". */
   unavailableReason?: "sem-endpoint" | "requer-pacote";
+}
+
+/**
+ * Escolhe o pacote instalável para `target`. Entradas antigas (só packageUrl)
+ * funcionam em qualquer plataforma; entradas com `packages` nunca caem no
+ * packageUrl antigo nem noutra arquitetura.
+ */
+export function selectCatalogPackage(
+  entry: Pick<CatalogEntry, "packageUrl" | "packageSha256" | "packages">,
+  target: HostTarget | undefined,
+): CatalogPackage | undefined {
+  const packages = entry.packages;
+  if (packages && Object.keys(packages).length > 0) {
+    return target ? packages[target] : undefined;
+  }
+  if (entry.packageUrl) return { url: entry.packageUrl, sha256: entry.packageSha256 };
+  return undefined;
 }
 
 export interface CatalogParseResult {
@@ -127,9 +177,9 @@ function str(obj: Record<string, unknown>, key: string): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-function classify(manifest: ExtensionManifest, packageUrl?: string): CatalogInstallKind {
+function classify(manifest: ExtensionManifest, hasPackage: boolean): CatalogInstallKind {
   if (manifest.transport === "bridge") return manifest.endpoint ? "remote" : "unavailable";
-  return packageUrl ? "package" : "unavailable";
+  return hasPackage ? "package" : "unavailable";
 }
 
 function unavailableReason(manifest: ExtensionManifest): CatalogEntry["unavailableReason"] {
@@ -145,13 +195,59 @@ export function resolveAgainst(url: string, base: string): string {
   }
 }
 
+function parsePackages(
+  raw: unknown,
+  index: number,
+  sourceUrl: string,
+  errors: string[],
+): Partial<Record<HostTarget, CatalogPackage>> | null | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    errors.push(`Entrada ${index + 1}: packages tem de ser um objeto por plataforma.`);
+    return null;
+  }
+  const packages: Partial<Record<HostTarget, CatalogPackage>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const target = normalizeHostTarget(key);
+    if (!target) {
+      errors.push(`Entrada ${index + 1}: plataforma desconhecida em packages: "${key}".`);
+      return null;
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      errors.push(`Entrada ${index + 1}: packages.${key} tem de ser um objeto { url, sha256? }.`);
+      return null;
+    }
+    const pkg = value as Record<string, unknown>;
+    const urlRaw = str(pkg, "url") || str(pkg, "packageUrl") || str(pkg, "zip");
+    if (!urlRaw) {
+      errors.push(`Entrada ${index + 1}: packages.${key} sem url do pacote.`);
+      return null;
+    }
+    const shaRaw = str(pkg, "sha256") || str(pkg, "packageSha256");
+    let sha256: string | undefined;
+    if (shaRaw) {
+      sha256 = normalizeSha256(shaRaw);
+      if (!sha256) {
+        errors.push(`Entrada ${index + 1}: packages.${key}.sha256 inválido (esperado hex SHA-256 de 64 caracteres).`);
+        return null;
+      }
+    }
+    packages[target] = { url: resolveAgainst(urlRaw, sourceUrl), sha256 };
+  }
+  if (Object.keys(packages).length === 0) {
+    errors.push(`Entrada ${index + 1}: packages vazio.`);
+    return null;
+  }
+  return packages;
+}
+
 function parseEntry(item: unknown, index: number, sourceUrl: string, errors: string[]): CatalogEntry | null {
   if (typeof item !== "object" || item === null) {
     errors.push(`Entrada ${index + 1} do catálogo não é um objeto.`);
     return null;
   }
   const obj = item as Record<string, unknown>;
-  const hasWrapper = "manifest" in obj || "packageUrl" in obj || "zip" in obj;
+  const hasWrapper = "manifest" in obj || "packageUrl" in obj || "zip" in obj || "packages" in obj;
   const packageRaw = str(obj, "packageUrl") || str(obj, "zip");
   const packageUrl = packageRaw ? resolveAgainst(packageRaw, sourceUrl) : undefined;
   const shaRaw = str(obj, "packageSha256") || str(obj, "sha256");
@@ -163,6 +259,10 @@ function parseEntry(item: unknown, index: number, sourceUrl: string, errors: str
       return null;
     }
   }
+  const parsedPackages = parsePackages(obj.packages, index, sourceUrl, errors);
+  if (parsedPackages === null) return null;
+  const packages = parsedPackages;
+  const hasPackage = Boolean(packageUrl) || Boolean(packages && Object.keys(packages).length > 0);
 
   if (hasWrapper && typeof obj.manifest === "string") {
     const manifestUrl = resolveAgainst(str(obj, "manifest"), sourceUrl);
@@ -170,6 +270,7 @@ function parseEntry(item: unknown, index: number, sourceUrl: string, errors: str
       manifestUrl,
       packageUrl,
       packageSha256,
+      packages,
       sourceUrl,
       kind: "package",
       unavailableReason: undefined,
@@ -182,11 +283,12 @@ function parseEntry(item: unknown, index: number, sourceUrl: string, errors: str
     errors.push(`Entrada ${index + 1}: ${manifestErrors.join(" ")}`);
     return null;
   }
-  const kind = classify(manifest, packageUrl);
+  const kind = classify(manifest, hasPackage);
   return {
     manifest,
     packageUrl,
     packageSha256,
+    packages,
     sourceUrl,
     kind,
     unavailableReason: kind === "unavailable" ? unavailableReason(manifest) : undefined,
@@ -254,11 +356,14 @@ export async function fetchCatalog(
         errors.push(`Manifesto ${entry.manifestUrl}: ${mErrors.join(" ")}`);
         continue;
       }
-      const kind = classify(manifest, entry.packageUrl);
+      const hasPackage =
+        Boolean(entry.packageUrl) ||
+        Boolean(entry.packages && Object.keys(entry.packages).length > 0);
+      const kind = classify(manifest, hasPackage);
       resolved.push({
         ...entry,
         manifest,
-        kind: kind === "unavailable" && entry.packageUrl ? "package" : kind,
+        kind,
         unavailableReason: kind === "unavailable" ? unavailableReason(manifest) : undefined,
       });
     } catch (err) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Plug } from "lucide-react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
@@ -59,6 +59,7 @@ export function AccountSetup({
   const connecting = useAppStore((s) => Boolean(s.connectingByAccount[account.id]));
   const refreshAccountAuth = useAppStore((s) => s.refreshAccountAuth);
   const submitAccountCookie = useAppStore((s) => s.submitAccountCookie);
+  const submitAccountAuthStep = useAppStore((s) => s.submitAccountAuthStep);
   const logoutAccount = useAppStore((s) => s.logoutAccount);
   const connectAccount = useAppStore((s) => s.connectAccount);
   const disconnectAccount = useAppStore((s) => s.disconnectAccount);
@@ -67,6 +68,8 @@ export function AccountSetup({
   const [qr, setQr] = useState<string | null>(null);
   const [qrImage, setQrImage] = useState<string | null>(null);
   const [cookie, setCookie] = useState("");
+  const [challengeValues, setChallengeValues] = useState<Record<string, string>>({});
+  const [challengeBusy, setChallengeBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const authType = ext.manifest.auth.type;
@@ -75,6 +78,20 @@ export function AccountSetup({
   const needsLogin = isQr || isCookies;
   const loggedIn = auth?.state === "logged_in";
   const setup: SetupInfo | undefined = auth?.setup;
+  // Bridge v1.8: passo adicional pendente (ex.: password 2FA do Telegram).
+  // Só enquanto não houver sessão nem setup de dependências a correr.
+  const challenge = !loggedIn && !setup ? auth?.challenge : undefined;
+  const challengeId = challenge?.id;
+  const prevChallengeIdRef = useRef<string | undefined>(undefined);
+  // Limpa os valores só quando o desafio muda ou desaparece (ex.: sessão
+  // iniciada) — o polling de 3 s devolve o mesmo desafio e não pode apagar
+  // o que está a ser escrito.
+  useEffect(() => {
+    if (prevChallengeIdRef.current !== challengeId) {
+      prevChallengeIdRef.current = challengeId;
+      setChallengeValues({});
+    }
+  }, [challengeId]);
   const setupRunning = setup?.status === "downloading" || setup?.status === "extracting";
   const polling = account.enabled && account.connected;
 
@@ -91,7 +108,8 @@ export function AccountSetup({
     let alive = true;
     const tick = async () => {
       const status = await refreshAccountAuth(account.id);
-      if (!alive || !isQr || status?.state === "logged_in" || status?.setup) return;
+      if (!alive || !isQr || status?.state === "logged_in" || status?.setup || status?.challenge)
+        return;
       const adapter = adapterFor(ext, account);
       const value = await adapter.getAuthQr();
       if (alive) setQr(value);
@@ -171,7 +189,9 @@ export function AccountSetup({
         : setupRunning
           ? "info"
           : "warning"
-      : "soft";
+      : challenge
+        ? "warning"
+        : "soft";
   const badgeLabel = setup
     ? setup.status === "error"
       ? t("ext.setupBadgeError")
@@ -179,10 +199,33 @@ export function AccountSetup({
         ? t("ext.setupBadgeRunning")
         : t("ext.setupBadgeNeeded")
     : auth
-      ? t(`ext.${auth.state}`)
+      ? challenge
+        ? t("ext.waiting_step")
+        : t(`ext.${auth.state}`)
       : connecting
         ? t("ext.connecting")
         : t("ext.pending");
+
+  const onSubmitChallenge = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!challenge || challengeBusy) return;
+    const values: Record<string, string> = {};
+    for (const field of challenge.fields) {
+      values[field.key] = challengeValues[field.key] ?? "";
+    }
+    if (Object.values(values).some((value) => !value.trim())) return;
+    setChallengeBusy(true);
+    try {
+      await submitAccountAuthStep(account.id, challenge.id, values);
+      setChallengeValues({});
+    } catch (error) {
+      toast.error(t("ext.authStepError"), {
+        description: error instanceof Error && error.message ? error.message : undefined,
+      });
+    } finally {
+      setChallengeBusy(false);
+    }
+  };
 
   const onInstallSetup = () => {
     setSetupBusy(true);
@@ -210,7 +253,7 @@ export function AccountSetup({
         </p>
         <Badge variant={badgeVariant}>{badgeLabel}</Badge>
       </div>
-      {auth?.detail && !loggedIn && !setup && (
+      {auth?.detail && !loggedIn && !setup && !challenge && (
         <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">{auth.detail}</p>
       )}
       {setup && (
@@ -347,7 +390,72 @@ export function AccountSetup({
           </div>
         </div>
       )}
-      {!account.enabled && !connecting && !loggedIn && !setup && (
+      {challenge && (
+        <form onSubmit={onSubmitChallenge} className="mt-2 space-y-2">
+          <div>
+            <p className="text-[12px] font-semibold text-ink-secondary">
+              {challenge.title?.trim() ? challenge.title : t("ext.authStepTitle")}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+              {challenge.detail?.trim() ? challenge.detail : t("ext.authStepHint")}
+            </p>
+          </div>
+          {challenge.fields.map((field) => {
+            const inputId = `auth-challenge-${account.id}-${challenge.id}-${field.key}`;
+            const isSecret = field.secret === true || field.kind === "password";
+            const isCode = field.kind === "code";
+            return (
+              <div key={field.key} className="space-y-1">
+                <label
+                  htmlFor={inputId}
+                  className="block text-[11px] font-medium text-ink-secondary"
+                >
+                  {field.label}
+                </label>
+                <Input
+                  id={inputId}
+                  type={isSecret ? "password" : "text"}
+                  inputMode={
+                    isCode
+                      ? "numeric"
+                      : isSecret
+                        ? undefined
+                        : field.key.toLowerCase().includes("phone")
+                          ? "tel"
+                          : undefined
+                  }
+                  autoComplete={isSecret ? "current-password" : isCode ? "one-time-code" : "off"}
+                  value={challengeValues[field.key] ?? ""}
+                  onChange={(e) =>
+                    setChallengeValues((prev) => ({
+                      ...prev,
+                      [field.key]: e.currentTarget.value,
+                    }))
+                  }
+                  placeholder={field.placeholder}
+                  aria-label={field.label}
+                  disabled={challengeBusy}
+                  inputSize="sm"
+                />
+              </div>
+            );
+          })}
+          <Button
+            type="submit"
+            size="sm"
+            variant="secondary"
+            disabled={
+              challengeBusy ||
+              !challenge.fields.every(
+                (field) => (challengeValues[field.key] ?? "").trim().length > 0,
+              )
+            }
+          >
+            {challengeBusy ? t("ext.authStepSubmitting") : t("ext.authStepSubmit")}
+          </Button>
+        </form>
+      )}
+      {!account.enabled && !connecting && !loggedIn && !setup && !challenge && (
         <Button
           size="sm"
           variant="secondary"
@@ -358,7 +466,7 @@ export function AccountSetup({
           {t("ext.connect")}
         </Button>
       )}
-      {isQr && !loggedIn && !setup && account.enabled && (
+      {isQr && !loggedIn && !setup && !challenge && account.enabled && (
         <div className="mt-2">
           {qrImgSrc ? (
             <div>
@@ -379,7 +487,7 @@ export function AccountSetup({
           <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-muted">{t("ext.qrHelp")}</p>
         </div>
       )}
-      {isCookies && !loggedIn && !setup && account.enabled && (
+      {isCookies && !loggedIn && !setup && !challenge && account.enabled && (
         <div className="mt-2 space-y-1.5">
           <Input
             type="password"

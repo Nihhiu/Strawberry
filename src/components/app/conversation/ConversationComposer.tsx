@@ -451,6 +451,13 @@ export function ConversationComposer({
   const voiceFinalizingRef = useRef(false);
   const voiceConversationRef = useRef(conversation.id);
   const voiceSupported = caps.includes("voiceNotes");
+  const mediaSupported = caps.includes("media");
+  const canSendTextCapability =
+    caps.includes("sendText") && !conversation.blocked && !conversation.sendRestriction;
+  // Sem `media` a aba Stickers nem existe (são anexos): volta a Emoji.
+  useEffect(() => {
+    if (!mediaSupported && emojiTab === "stickers") setEmojiTab("emoji");
+  }, [mediaSupported, emojiTab]);
   const showVoiceUI = voiceStarting || voiceState !== "idle";
   const editorHostRef = useRef<HTMLDivElement>(null);
   const [editorExpanded, setEditorExpanded] = useState(false);
@@ -568,7 +575,7 @@ export function ConversationComposer({
     // the mic button is not rendered at all (see the left cluster below).
     // During a pending (undo/join) send the composer snapshot is closed,
     // like addFiles; the recording bar itself takes over while recording.
-    if (pending || voiceStarting || voiceState !== "idle") return;
+    if (!voiceSupported || pending || voiceStarting || voiceState !== "idle") return;
     setTrayOpen(false);
     setEmojiOpen(false);
     setFormatMenu(null);
@@ -718,8 +725,18 @@ export function ConversationComposer({
     (a) => Boolean(a.error) || (a.kind === "image" && (isCompressionBusy(a) || (a.sizeBytes ?? 0) > imageLimitBytes)),
   );
   const scheduleExpired = draftSendAt != null && draftSendAt <= now;
+  // Bridge v1.8: defesa para além da pane (que já troca o composer pela barra
+  // de só-leitura) — sem `sendText` nada sai, e cada anexo pendente pede a sua
+  // capacidade (`media`, ou `voiceNotes` para notas de voz).
+  const attachmentsAllowed = attachments.every((a) =>
+    a.kind === "voice" ? caps.includes("voiceNotes") : caps.includes("media"),
+  );
   const canSend =
-    !hasPendingError && !scheduleExpired && (draft.trim().length > 0 || attachments.length > 0);
+    canSendTextCapability &&
+    attachmentsAllowed &&
+    !hasPendingError &&
+    !scheduleExpired &&
+    (draft.trim().length > 0 || attachments.length > 0);
   // O lightbox deriva do anexo atual: se a compressão terminar com o preview
   // aberto, mostra logo o resultado que vai ser enviado; se o anexo sair, fecha.
   const lightboxItem = lightboxId ? attachments.find((a) => a.id === lightboxId) : undefined;
@@ -844,8 +861,11 @@ export function ConversationComposer({
   }
 
   async function handleSend(forceNow = false) {
+    if (!canSendTextCapability) return;
     const canSendNow =
-      !hasPendingError && (draft.trim().length > 0 || attachments.length > 0);
+      attachmentsAllowed &&
+      !hasPendingError &&
+      (draft.trim().length > 0 || attachments.length > 0);
     if ((!canSend && !(forceNow && canSendNow)) || sendInFlightRef.current) return;
     clearFormatPromptTimer();
     setFormatPrompt(null);
@@ -1474,7 +1494,7 @@ export function ConversationComposer({
   );
 
   function handleAppendJoinDraft() {
-    if (pendingInFlight) return;
+    if (!canSendTextCapability || pendingInFlight) return;
     const line = textForSend(draft.trim());
     if (!line) return;
     const updated = appendJoinPending(conversation.id, line);
@@ -1484,7 +1504,7 @@ export function ConversationComposer({
   }
 
   async function handleSendPendingNow() {
-    if (pendingInFlight) return;
+    if (!canSendTextCapability || pendingInFlight) return;
     const ok = await sendPendingNow(conversation.id);
     if (ok) {
       toast(t("chat.pendingSent"), {
@@ -1585,6 +1605,7 @@ export function ConversationComposer({
   /** Picker, arrastar-e-largar e colar convergem aqui: viram chips pendentes
    *  acima do input — nada é enviado até premir Send. */
   async function addFiles(input: Iterable<File>) {
+    if (!canSendTextCapability) return;
     // Durante um envio pendente não se anexam ficheiros: o snapshot já está fechado.
     if (useAppStore.getState().pendingSends[conversation.id]) return;
     if (!mediaGate()) return;
@@ -1621,6 +1642,7 @@ export function ConversationComposer({
    * agendamento. O popover fica aberto para poder juntar mais stickers.
    */
   async function insertSticker(sticker: StoredStickerMeta) {
+    if (!canSendTextCapability) return;
     if (useAppStore.getState().pendingSends[conversation.id]) return;
     if (!mediaGate()) return;
     const blob = await useStickerLibrary.getState().getBlob(sticker.id);
@@ -2506,6 +2528,7 @@ export function ConversationComposer({
                   )}
                   inert={pending ? true : undefined}
                 >
+                  {mediaSupported && (
                   <Dropdown
                     open={trayOpen}
                     // Não-modal como o popover de emojis: um clique fora (ex.: Emoji,
@@ -2550,6 +2573,7 @@ export function ConversationComposer({
                       </div>
                     </DropdownContent>
                   </Dropdown>
+                  )}
                   <Popover.Root open={emojiOpen} onOpenChange={setEmojiOpen}>
                     <Tooltip content={t("chat.emoji")} side="top" align="center">
                       <Popover.Trigger asChild>
@@ -2583,7 +2607,10 @@ export function ConversationComposer({
                           <div
                             role="tablist"
                             aria-label={t("chat.emojiTabsAria")}
-                            className="grid w-[324px] max-w-[calc(100vw-24px)] grid-cols-2 gap-0.5 rounded-[11px] border border-line-soft bg-inset p-0.5"
+                            className={cn(
+                              "grid w-[324px] max-w-[calc(100vw-24px)] gap-0.5 rounded-[11px] border border-line-soft bg-inset p-0.5",
+                              mediaSupported ? "grid-cols-2" : "grid-cols-1",
+                            )}
                           >
                             <button
                               ref={(node) => {
@@ -2606,6 +2633,7 @@ export function ConversationComposer({
                             >
                               {t("chat.emojiTabEmoji")}
                             </button>
+                            {mediaSupported && (
                             <button
                               ref={(node) => {
                                 emojiTabRefs.current.stickers = node;
@@ -2627,6 +2655,7 @@ export function ConversationComposer({
                             >
                               {t("chat.emojiTabStickers")}
                             </button>
+                            )}
                           </div>
                           <motion.div
                             initial={false}
@@ -2985,7 +3014,7 @@ export function ConversationComposer({
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  {caps.includes("sendText") && !editingId && !editingTarget && !pending && (
+                  {canSendTextCapability && !editingId && !editingTarget && !pending && (
                     <>
                       {draftSendAt != null && (
                         <div

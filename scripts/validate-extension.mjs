@@ -11,7 +11,8 @@ import { readFileSync } from "node:fs";
 
 const KNOWN_CAPABILITIES = new Set([
   "sendText", "media", "reactions", "reply", "edit", "delete",
-  "typing", "readReceipts", "groups", "calls", "schedule",
+  "typing", "readReceipts", "groups", "calls", "videoCalls", "schedule",
+  "search", "voiceNotes", "block",
 ]);
 const AUTH_TYPES = new Set(["none", "apiKey", "oauth2", "qr", "usernamePassword", "cookies"]);
 const TEXT_FORMATS = ["bold", "italic", "strikethrough", "code", "quote"];

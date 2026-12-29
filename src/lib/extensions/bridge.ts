@@ -17,6 +17,7 @@ import {
   mediaProxyUrl,
   rewriteMessageMediaUrls,
 } from "../media/attachmentMedia";
+import { effectiveCapabilities, normalizeSendRestriction } from "./conversationCapabilities";
 
 /** Nome de evento Tauri para eventos de uma bridge. O Tauri só aceita
  *  alfanuméricos, `-`, `/`, `:` e `_`; ids como `com.strawberry.signal` têm
@@ -438,6 +439,10 @@ export class BridgeAdapter implements ProviderAdapter {
       const legacyAnnounce = base.isCommunityAnnounce === true;
       delete base.community;
       delete base.isCommunityAnnounce;
+      // Campos v1.8 são normalizados abaixo; nunca deixar passar um valor cru
+      // inválido vindo do wire.
+      delete base.blocked;
+      delete base.sendRestriction;
       const spaceRaw = rawSpace?.id ?? "";
       const spaceColon = spaceRaw.indexOf(":");
       const spaceExternal =
@@ -452,6 +457,12 @@ export class BridgeAdapter implements ProviderAdapter {
           }
         : undefined;
       const isSpaceAnnounce = c.isSpaceAnnounce === true || legacyAnnounce;
+      // Bridge v1.8: a conversa pode restringir as capacidades do manifesto
+      // (ex.: canal só de leitura). Sem declaração, herda o manifesto inteiro.
+      const declaredCaps = Array.isArray(c.capabilities) ? c.capabilities : undefined;
+      const capabilities = effectiveCapabilities(this.capabilities, declaredCaps);
+      const blocked = c.blocked === true;
+      const sendRestriction = normalizeSendRestriction(c.sendRestriction, blocked);
       const members = c.members
         ? await Promise.all(
             c.members.map(async (m) => {
@@ -466,8 +477,10 @@ export class BridgeAdapter implements ProviderAdapter {
         externalId: c.externalId || external,
         accountId: this.runtimeId,
         providerId: this.providerId,
-        capabilities: this.capabilities,
+        capabilities,
         avatarUrl,
+        ...(blocked ? { blocked: true } : {}),
+        ...(sendRestriction ? { sendRestriction } : {}),
         ...(members ? { members } : {}),
         ...(space ? { space } : {}),
         ...(isSpaceAnnounce ? { isSpaceAnnounce: true } : {}),
@@ -590,6 +603,18 @@ export class BridgeAdapter implements ProviderAdapter {
     await this.post("/messages/react", { messageId, reaction });
   }
 
+  /** Bridge v1.8: bloqueia/desbloqueia uma DM (capability `block`). O estado
+   *  fresco (`blocked`, `sendRestriction`, capacidades) chega no sync seguinte
+   *  ou por `conversation.updated`. */
+  async setConversationBlocked(conversationId: string, blocked: boolean): Promise<void> {
+    const externalId = this.externalId(conversationId);
+    if (this.stdio) {
+      await this.rpc("block", { conversationId: externalId, blocked });
+      return;
+    }
+    await this.post(`/conversations/${encodeURIComponent(externalId)}/block`, { blocked });
+  }
+
   /** Typing de saída (opcional): rejeita com 501/404 em bridges sem handler —
    *  quem chama (store) engole a falha, é fire-and-forget. */
   async setTyping(conversationId: string, typing: boolean): Promise<void> {
@@ -652,6 +677,14 @@ export class BridgeAdapter implements ProviderAdapter {
     return this.stdio
       ? this.rpc<AuthStatus>("authCookie", { value })
       : this.post<AuthStatus>("/auth/cookie", { value });
+  }
+
+  /** Bridge v1.8: submete um passo de autenticação (ex.: password 2FA do
+   *  Telegram) descrito em `AuthStatus.challenge`. */
+  async submitAuthStep(challengeId: string, values: Record<string, string>): Promise<AuthStatus> {
+    return this.stdio
+      ? this.rpc<AuthStatus>("authStep", { challengeId, values })
+      : this.post<AuthStatus>("/auth/step", { challengeId, values });
   }
 
   /** Bridge v1.1: termina a sessão remota e apaga a sessão local da bridge. */
