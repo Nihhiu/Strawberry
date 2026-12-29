@@ -8,6 +8,7 @@ const DESCRIPTION_KEYS: Record<string, TranslationKey> = {
   "com.strawberry.signal": "onboarding.ext.signalDesc",
   "com.strawberry.instagram": "onboarding.ext.instagramDesc",
   "com.strawberry.messenger": "onboarding.ext.messengerDesc",
+  "com.strawberry.telegram-mtproto": "onboarding.ext.telegramDesc",
 };
 
 export function extensionDescription(manifest: ExtensionManifest, language: Language): string {

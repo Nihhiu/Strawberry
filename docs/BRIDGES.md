@@ -189,39 +189,29 @@ Todas são extensões instaláveis/removíveis pelo catálogo oficial: remover n
 painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
 `.strawberry-bridges/sessions/` (pasta de dados da app) e apaga-se à mão.
 
-- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys, v0.3.5):
-  QR de dispositivo ligado, chats/grupos, backfill do que o WhatsApp
-  sincroniza no login, enviar texto, editar/apagar/reagir/typing/read-receipts
-  onde o protocolo permite; envio de mídia 501. Bridge v1.7: paginação
-  `messages` (`limit`/`before`) sobre a janela em memória e media lazy por
-  `getMediaFile` (sem base64 no RPC). Teste no repo da extensão: `npm test`
-  (normalização + boot offline; **login real por QR ainda não foi testado** —
-  precisa do telemóvel).
-- **Signal** (`strawberry-extension-signal`, 8792, signal-cli ≥0.14 em modo `jsonRpc`):
-  experimental. A app arranca a bridge ao ligar. Se faltar signal-cli 0.14.11
-  ou Temurin JRE 25, `/auth/status` traz um bloco `setup` e o cartão da app
-  pede autorização antes de descarregar (SHA-256 fixo, staging + rename) para
-  `~/.strawberry-tools` em Windows x64, macOS x64/arm64 ou Linux x64/arm64;
-  sem instalação automática (ou com `SIGNAL_CLI_BIN`/`JAVA_HOME`) continua a
-  aceitar as ferramentas manuais. Sem conta, `/auth/qr` faz `startLink` uma vez
-  (o URI fica em cache) e `finishLink` bloqueia até aprovares no telemóvel.
-  Estado `logged_in` só após RPC real. **Imagens enviam/recebem** (capability
-  `media`, v0.3.0): envio como data URIs ao signal-cli, receção com bytes
-  servidos em `GET /media/:id` (cache em `session/media/`); Bridge v1.7:
-  paginação `messages` sobre a janela local e media lazy por `getMediaFile`;
-  vídeo/outros ficheiros ainda só metadados. Teste com RPC falso e setup local:
-  `npm test` no repo da extensão. Instalação e limites:
-  `strawberry-extension-signal/README.md`.
-- **Instagram** (`strawberry-extension-instagram`, 8793, cookie de sessão): API web
-  não-oficial; só `sendText` de verdade, resto 501. v0.2.0 (Bridge v1.7):
-  `messages` aceita `limit`/`before` sobre a janela em memória (100/conversa;
-  sem histórico remoto — `hasMore: false` no fim). Sem media. Cookies de sessão
-  guardados só na pasta de sessão da app. Teste: `npm test` no repo da extensão.
-- **Messenger** (`strawberry-extension-messenger`, 8794): **spike honesto** — prova o fluxo
-  de extensão (cookie `c_user`+`xs`, sessão local, logout) mas o upstream não
-  está validado: `/capabilities` devolve `[]` e enviar responde 501. v0.2.0
-  (Bridge v1.7): harness comum com paginação, mas sem mensagens nem media.
-  Teste: `npm test` no repo da extensão.
+- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, sidecar Rust `whatsapp-rust`, v0.4.1):
+  QR de dispositivo ligado (o telemóvel mostra "Strawberry" nos dispositivos
+  ligados), chats/grupos, backfill do que o WhatsApp sincroniza no login,
+  texto, media, respostas, reações, edição, apagar, typing e confirmações de
+  leitura. Bridge v1.7, sem Node em runtime. O nome do dispositivo só se aplica
+  a novos emparelhamentos. Testes: `cargo test --locked --features whatsapp` em
+  `sidecar/`.
+- **Signal** (`strawberry-extension-signal`, 8792, sidecar Rust `presage`, v0.4.0):
+  QR em Dispositivos associados; **não precisa de Node, Java nem signal-cli**
+  desde a 0.4.0. Texto, media, respostas, reações, edição, apagar, typing,
+  confirmações de leitura e grupos. O histórico local é importado de
+  `bridge-store.json`; a sessão nova usa a store do presage (atualizar de 0.3.x
+  obriga a relinkar). Testes: `cargo test --locked --features presage` em
+  `sidecar/`. Instalação e limites: `strawberry-extension-signal/README.md`.
+- **Instagram** (`strawberry-extension-instagram`, 8793, sidecar Rust, v0.3.0):
+  cookie de sessão (`sessionid`) da API web não-oficial; só `sendText` de
+  verdade, o resto responde 501. Bridge v1.7, `messages` com `limit`/`before`
+  sobre a janela local, sem media. Cookies guardados só na pasta de sessão da
+  app. Testes: `cargo test` no repo da extensão.
+- **Messenger** (`strawberry-extension-messenger`, 8794, sidecar Rust, v0.3.0):
+  **spike honesto** — cookie `c_user`+`xs`, sessão local e logout, mas o
+  upstream não está validado: `/capabilities` devolve `[]` e enviar responde
+  501; sem mensagens nem media. Testes: `cargo test` no repo da extensão.
 
 Para construir uma extensão própria a partir destes moldes:
 `templates/extension-bridge/` + `scripts/validate-extension.mjs` +

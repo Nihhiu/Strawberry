@@ -315,10 +315,11 @@ Sem sessão ligada, `/conversations` devolve `[]` — estado, não erro. Evento 
 `{ "type": "login.updated", "state": ..., "detail?" }` avisa a app das transições.
 
 Bridge v1.5 — setup de dependências (opcional, aditivo): uma bridge pode
-precisar de ferramentas que não vêm dentro da extensão (ex.: Signal precisa de
-`signal-cli` e Java 25). Em vez de falhar só com um erro, `/auth/status` (e o
-método stdio `authStatus`) pode trazer um bloco `setup` **enquanto faltar
-algo**; ausente = requisitos satisfeitos.
+precisar de ferramentas externas que não vêm dentro da extensão (por exemplo,
+um binário auxiliar de uma plataforma). Em vez de falhar só com um erro,
+`/auth/status` (e o método stdio `authStatus`) pode trazer um bloco `setup`
+**enquanto faltar algo**; ausente = requisitos satisfeitos. As extensões
+oficiais atuais não usam este mecanismo: os sidecars Rust são autónomos.
 
 ```jsonc
 // GET /auth/status → { state: "error", detail?, setup?: SetupInfo }

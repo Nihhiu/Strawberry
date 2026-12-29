@@ -34,9 +34,9 @@ Platforms are installed as extensions. Install them from the official catalog, p
 
 The official extensions live in [Nihhiu/strawberry-extensions](https://github.com/Nihhiu/strawberry-extensions):
 
-- [WhatsApp](https://github.com/Nihhiu/strawberry-extension-whatsapp) links an account through Linked Devices using Baileys. It relies on an unofficial API and is marked experimental.
+- [WhatsApp](https://github.com/Nihhiu/strawberry-extension-whatsapp) links an account through Linked Devices with a Rust sidecar (no Node). It relies on an unofficial API and is marked experimental.
 - [Telegram](https://github.com/Nihhiu/strawberry-extension-telegram) connects a personal account over MTProto with QR login and 2FA, read-only channels, per-conversation permissions, blocking and server-side in-chat search. It is unofficial.
-- [Signal](https://github.com/Nihhiu/strawberry-extension-signal) links as a device through signal-cli.
+- [Signal](https://github.com/Nihhiu/strawberry-extension-signal) links as a device with a Rust sidecar. Nothing else to install — no signal-cli or Java.
 - [Instagram](https://github.com/Nihhiu/strawberry-extension-instagram) connects with the `sessionid` cookie from a logged-in browser. It uses an unofficial endpoint and may break when Instagram changes.
 - [Messenger](https://github.com/Nihhiu/strawberry-extension-messenger) is a work in progress; chats and sending are not available yet.
 
