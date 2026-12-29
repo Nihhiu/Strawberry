@@ -76,15 +76,20 @@ export type AvatarTone = "peach" | "berry" | "plum" | "mint" | "sky";
 
 export type ConversationMemberRole = "owner" | "admin" | "member";
 
+/** Origem do nome resolvido da extensão: contacto guardado, nome escolhido
+ *  no WhatsApp (perfil) ou fallback (sem nome). */
+export type ConversationMemberNameSource = "contact" | "profile" | "fallback";
+
 /**
  * Membro de um grupo (Bridge v1.x, aditivo). Opcional: bridges antigas não o
  * enviam e a UI mostra o grupo sem lista de membros.
  */
 export interface ConversationMember {
-  /** Id estável do membro no provider. É o mesmo `id` usado em
+  /** Id canónico estável do membro no provider. É o mesmo `id` usado em
    *  `Message.authorId`/`Message.readBy` e, quando existe DM com a pessoa,
    *  o `externalId` dessa DM. */
   id: string;
+  /** Nome já resolvido pela bridge (contacto > nome escolhido > fallback). */
   name: string;
   initials?: string;
   tone?: AvatarTone;
@@ -92,6 +97,15 @@ export interface ConversationMember {
   role?: ConversationMemberRole;
   /** Verdadeiro no membro que representa o utilizador local nesta conta. */
   isSelf?: boolean;
+  /** De onde veio `name`; `profile` = nome escolhido no WhatsApp, não é
+   *  contacto guardado (a UI mostra um ícone com tooltip). */
+  nameSource?: ConversationMemberNameSource;
+  /** Ids/JIDs alternativos conhecidos (PN/LID) que representam o mesmo
+   *  membro — usados para resolver menções `@handle` e autores. */
+  aliases?: string[];
+  /** Descrição/estado público do perfil no provider (ex.: «Sobre» no
+   *  WhatsApp), quando conhecido. Opcional e aditivo. */
+  about?: string;
 }
 
 /** Quem está a escrever numa conversa (aditivo no evento `typing`). Em DMs
@@ -99,6 +113,16 @@ export interface ConversationMember {
 export interface TypingParticipant {
   id: string;
   name?: string;
+  avatarUrl?: string;
+}
+
+/** Snapshots do espaço-mãe de um grupo (ex.: comunidade WhatsApp, servidor
+ *  Discord; desnormalizado pela bridge em cada subgrupo). O espaço em si não é
+ *  uma conversa aberta. `id` já vem prefixado pela conta (`acc:externalId`). */
+export interface SpaceRef {
+  id: string;
+  title: string;
+  description?: string;
   avatarUrl?: string;
 }
 
@@ -133,6 +157,11 @@ export interface Conversation {
   members?: ConversationMember[];
   /** Descrição do grupo, quando o provider a fornece. */
   description?: string;
+  /** Espaço (ex.: comunidade WhatsApp, servidor Discord) a que este grupo
+   *  pertence, se algum. */
+  space?: SpaceRef;
+  /** Grupo de comunicados do espaço (só admins publicam). */
+  isSpaceAnnounce?: boolean;
 }
 
 export type MessageStatus =

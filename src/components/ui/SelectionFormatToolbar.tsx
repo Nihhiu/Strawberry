@@ -18,11 +18,19 @@ const FORMAT_ICONS: Record<TextFormat, LucideIcon> = {
   quote: TextQuote,
 };
 
+export interface SelectionFormatAnchor {
+  x: number;
+  y: number;
+  /** Caixa da seleção (viewport); se ausente ancora só no ponto. */
+  width?: number;
+  height?: number;
+}
+
 export type SelectionFormatToolbarProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Ponto do ecrã (clique direito) onde o popover é ancorado. */
-  anchorPoint: { x: number; y: number } | null;
+  /** Retângulo da seleção no ecrã; o popover fica centrado por cima. */
+  anchorRect: SelectionFormatAnchor | null;
   formatting: TextFormatting;
   /** Formatos ativos na seleção atual (para `aria-pressed`). */
   activeFormats: TextFormat[];
@@ -35,13 +43,13 @@ export type SelectionFormatToolbarProps = {
 
 /**
  * Pequeno popover de formatação para texto selecionado no composer.
- * Usa a mesma bandeja escura do `MessageToolbar`, mas é ancorado ao ponto do
- * clique direito e mantém-se aberto para combinar formatos.
+ * Usa a mesma bandeja escura do `MessageToolbar`, ancorado por cima da
+ * seleção e mantém-se aberto para combinar formatos.
  */
 export function SelectionFormatToolbar({
   open,
   onOpenChange,
-  anchorPoint,
+  anchorRect,
   formatting,
   activeFormats,
   onFormat,
@@ -54,22 +62,24 @@ export function SelectionFormatToolbar({
     return TEXT_FORMATS.filter((format) => rules[format] !== undefined);
   }, [formatting]);
   const virtualRef = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null);
-  const lastAnchorRef = useRef<{ x: number; y: number } | null>(null);
-  if (anchorPoint) lastAnchorRef.current = anchorPoint;
-  const point = anchorPoint ?? lastAnchorRef.current;
+  const lastAnchorRef = useRef<SelectionFormatAnchor | null>(null);
+  if (anchorRect) lastAnchorRef.current = anchorRect;
+  const anchor = anchorRect ?? lastAnchorRef.current;
   virtualRef.current = {
     getBoundingClientRect: () => {
-      const x = point?.x ?? 0;
-      const y = point?.y ?? 0;
+      const x = anchor?.x ?? 0;
+      const y = anchor?.y ?? 0;
+      const width = anchor?.width ?? 0;
+      const height = anchor?.height ?? 0;
       return {
         x,
         y,
-        width: 0,
-        height: 0,
+        width,
+        height,
         top: y,
         left: x,
-        right: x,
-        bottom: y,
+        right: x + width,
+        bottom: y + height,
         toJSON: () => ({}),
       } as DOMRect;
     },
@@ -83,7 +93,7 @@ export function SelectionFormatToolbar({
       <Popover.Portal>
         <Popover.Content
           side="top"
-          align="start"
+          align="center"
           sideOffset={10}
           collisionPadding={12}
           role="dialog"

@@ -10,6 +10,7 @@ import type {
   SearchResult,
   SendInput,
   SetupInfo,
+  SpaceRef,
 } from "../providers/types";
 import {
   clearResolvedMediaUrls,
@@ -427,6 +428,30 @@ export class BridgeAdapter implements ProviderAdapter {
       // stdio com media.file: avatar fica como URL sintética e só é
       // descarregado quando visível; bridges antigas mantêm data URL.
       const avatarUrl = await mapMedia(c.avatarUrl);
+      // Bridges antigas ainda mandam `community`/`isCommunityAnnounce`; a
+      // partir da v0.3.6 o contrato é `space`/`isSpaceAnnounce`.
+      const base = { ...c } as Conversation & {
+        community?: SpaceRef;
+        isCommunityAnnounce?: boolean;
+      };
+      const rawSpace = c.space ?? base.community;
+      const legacyAnnounce = base.isCommunityAnnounce === true;
+      delete base.community;
+      delete base.isCommunityAnnounce;
+      const spaceRaw = rawSpace?.id ?? "";
+      const spaceColon = spaceRaw.indexOf(":");
+      const spaceExternal =
+        spaceColon >= 0 && !spaceRaw.slice(0, spaceColon).includes("@")
+          ? spaceRaw.slice(spaceColon + 1)
+          : spaceRaw;
+      const space = rawSpace
+        ? {
+            ...rawSpace,
+            id: `${this.runtimeId}:${spaceExternal}`,
+            avatarUrl: await mapMedia(rawSpace.avatarUrl),
+          }
+        : undefined;
+      const isSpaceAnnounce = c.isSpaceAnnounce === true || legacyAnnounce;
       const members = c.members
         ? await Promise.all(
             c.members.map(async (m) => {
@@ -436,7 +461,7 @@ export class BridgeAdapter implements ProviderAdapter {
           )
         : undefined;
       return {
-        ...c,
+        ...base,
         id: `${this.runtimeId}:${external}`,
         externalId: c.externalId || external,
         accountId: this.runtimeId,
@@ -444,6 +469,8 @@ export class BridgeAdapter implements ProviderAdapter {
         capabilities: this.capabilities,
         avatarUrl,
         ...(members ? { members } : {}),
+        ...(space ? { space } : {}),
+        ...(isSpaceAnnounce ? { isSpaceAnnounce: true } : {}),
       };
     };
     return this.stdio && !lazy

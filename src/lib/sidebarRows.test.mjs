@@ -7,6 +7,11 @@ import {
   selectSidebarFilterCounts,
   selectSidebarRows,
 } from "./sidebarRows.ts";
+import {
+  buildSpaceIndex,
+  spaceKeyOf,
+  sortSpaceGroups,
+} from "./spaces.ts";
 
 // NOW pequeno: os sortKeys dos fixtures (1..60) ficam dentro da janela de 30
 // dias; conversas antigas usam `oldKey`.
@@ -50,7 +55,14 @@ const flat = (groups) => [
   ...groups.Yesterday,
   ...groups.Earlier,
 ];
-const ids = (rows) => rows.map((r) => (r.kind === "person" ? `p:${r.personId}` : r.conversation.id));
+const ids = (rows) =>
+  rows.map((r) =>
+    r.kind === "person"
+      ? `p:${r.personId}`
+      : r.kind === "space"
+        ? `c:${r.spaceId}`
+        : r.conversation.id,
+  );
 
 // --- Sem pessoas: igual às conversas, cada uma na sua linha -------------------
 {
@@ -489,6 +501,96 @@ const ids = (rows) => rows.map((r) => (r.kind === "person" ? `p:${r.personId}` :
   assert.equal(
     Object.fromEntries(withSelected.providers.map((p) => [p.id, p.count])).whatsapp,
     2,
+  );
+}
+
+// --- Comunidade: grupos colapsam numa linha, não-lidas somadas ----------------
+{
+  const ref = { id: "acc1:tnb@g.us", title: "TNB", description: "Comunidade TNB" };
+  const g = (id, overrides = {}) =>
+    conv(id, { kind: "group", space: ref, ...overrides });
+  const list = [
+    g("comunicados", { title: "Comunicados", isSpaceAnnounce: true, unread: 1, sortKey: 40 }),
+    g("general", { title: "General", unread: 3, sortKey: 30 }),
+    g("audio", { title: "Audio Tracks", unread: 0, sortKey: 20 }),
+    g("lyrics", { title: "Lyrics", unread: 2, sortKey: 10, description: "Letras das músicas" }),
+    conv("solo-grp", { kind: "group", title: "Solo Group", sortKey: 35, platformId: "telegram", platformName: "Telegram" }),
+    conv("dm1", { title: "Ana", sortKey: 5, platformId: "telegram", platformName: "Telegram" }),
+  ];
+  const { groups, unreadCount } = run({ conversations: list });
+  const rows = flat(groups);
+  // 4 grupos da comunidade → 1 linha; + grupo solto + DM = 3 linhas.
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].kind, "space");
+  assert.equal(rows[0].name, "TNB");
+  assert.equal(rows[0].unread, 6); // soma dos 4 grupos
+  assert.equal(rows[0].primary.id, "comunicados");
+  assert.equal(rows[0].openTarget.id, "comunicados"); // não-lida mais recente
+  assert.equal(rows[0].allMembers.length, 4);
+  assert.deepEqual(
+    rows[0].members.map((m) => m.id),
+    ["comunicados", "general", "audio", "lyrics"],
+  );
+  assert.equal(rows[0].muted, false);
+  assert.equal(unreadCount, 3); // conversas com não-lidas (não muda com o colapso)
+
+  // Silenciada só quando TODOS os grupos estão silenciados.
+  const allMuted = run({
+    conversations: list,
+    mutedIds: ["comunicados", "general", "audio", "lyrics"],
+  });
+  assert.equal(flat(allMuted.groups)[0].muted, true);
+  const halfMuted = run({ conversations: list, mutedIds: ["general"] });
+  assert.equal(flat(halfMuted.groups)[0].muted, false);
+
+  // Pesquisa pelo nome de um grupo ou pelo nome da comunidade encontra a linha.
+  assert.deepEqual(ids(flat(run({ conversations: list, query: "lyrics" }).groups)), [
+    "c:acc1:tnb@g.us",
+  ]);
+  assert.deepEqual(ids(flat(run({ conversations: list, query: "TNB" }).groups)), [
+    "c:acc1:tnb@g.us",
+  ]);
+  assert.deepEqual(ids(flat(run({ conversations: list, query: "comunidade" }).groups)), [
+    "c:acc1:tnb@g.us",
+  ]);
+
+  // Vista Arquivo: os 4 grupos arquivados contam como 1 linha.
+  const archivedList = list.map((c) => ({ ...c, archived: c.space ? true : false }));
+  const archRes = run({ conversations: archivedList, view: "archive" });
+  assert.equal(archRes.groups.Today.length, 1);
+  assert.equal(archRes.groups.Today[0].kind, "space");
+  assert.equal(archRes.groups.Today[0].archived, true);
+  const archCounts = selectSidebarCounts({
+    conversations: archivedList,
+    people: [],
+    scheduledMessages: [],
+  });
+  assert.equal(archCounts.archive, 1);
+
+  // Contagens do filtro: comunidade = 1 linha não-lida (provider whatsapp).
+  const filterCounts = selectSidebarFilterCounts({
+    conversations: list,
+    people: [],
+    now: NOW,
+  });
+  assert.equal(filterCounts.unread, 1);
+  assert.equal(
+    Object.fromEntries(filterCounts.providers.map((p) => [p.id, p.count])).whatsapp,
+    1,
+  );
+
+  // spaceKeyOf / buildSpaceIndex / sortSpaceGroups (unidade).
+  assert.equal(spaceKeyOf(list[0]), "acc1:tnb@g.us");
+  assert.equal(spaceKeyOf(list[4]), null); // grupo solto
+  assert.equal(spaceKeyOf(list[5]), null); // DM
+  const entry = buildSpaceIndex(list).get("acc1:tnb@g.us");
+  assert.equal(entry.announce.id, "comunicados");
+  assert.equal(entry.unread, 6);
+  assert.equal(entry.openTarget.id, "comunicados");
+  const ordered = sortSpaceGroups([list[3], list[1], list[0]]); // lyrics, general, comunicados
+  assert.deepEqual(
+    ordered.map((c) => c.id),
+    ["comunicados", "general", "lyrics"], // announce primeiro, resto por recente
   );
 }
 

@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Pin, PinOff, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import { visibleMessageText } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
 import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import type { Message } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { IconButton } from "../../ui/Button";
+import { PhoneText } from "../../ui/PhoneText";
 import { messageMetaLabel } from "../chat/MessageMeta";
 
 /** Referência estável para conversas sem pins (selector do zustand). */
@@ -255,7 +257,7 @@ export function ConversationPinsDock({
                       const highlighted = highlightedMessageId === message.id;
                       const author = message.side === "out" ? selfLabel : message.authorName;
                       const time = messageMetaLabel(message.atLabel, platformName);
-                      const snippet = message.text.trim() || t("chat.pinNoText");
+                      const snippet = visibleMessageText(message) ?? t("chat.pinNoText");
                       return (
                         <li key={message.id} className="relative">
                           <button
@@ -282,7 +284,7 @@ export function ConversationPinsDock({
                             <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-2">
                               <span className="flex min-w-0 items-baseline gap-1.5 leading-none">
                                 <span className="truncate text-[11.5px] font-medium text-ink">
-                                  {author}
+                                  <PhoneText value={author} />
                                 </span>
                                 <span aria-hidden className="shrink-0 text-[10px] leading-none text-ink-secondary">
                                   ·

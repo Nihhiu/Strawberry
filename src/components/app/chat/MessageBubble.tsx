@@ -5,12 +5,35 @@ import {
   useRef,
   useState,
   type KeyboardEventHandler,
+  type MouseEvent as ReactMouseEvent,
   type MouseEventHandler,
   type PointerEventHandler,
   type Ref,
 } from "react";
 import { motion, useAnimationControls, type TargetAndTransition } from "motion/react";
-import { Paperclip, Pin } from "lucide-react";
+import {
+  CircleAlert,
+  CircleCheck,
+  Download,
+  FileArchive,
+  FileAudio,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  FileVideo,
+  LoaderCircle,
+  Paperclip,
+  Pin,
+  type LucideIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  attachmentCategory,
+  attachmentFriendlyMeta,
+  attachmentTypeLabel,
+  displayMessageText,
+  isAttachmentPlaceholderText,
+} from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
 import { stripFormatting, type TextFormatting } from "../../../lib/formatting";
 import type { GroupMember } from "../../../lib/groupChat";
@@ -18,6 +41,9 @@ import { useI18n } from "../../../lib/i18n";
 import { useInView } from "../../../lib/media/useInView";
 import { useResolvedMediaUrl } from "../../../lib/media/useResolvedMediaUrl";
 import type { AttachmentRef, Message } from "../../../lib/providers/types";
+import { saveAttachmentFromUrl } from "../../../lib/saveAttachment";
+import { PhoneText } from "../../ui/PhoneText";
+import { Tooltip } from "../../ui/Tooltip";
 import {
   MOTION,
   SPRINGS,
@@ -54,6 +80,181 @@ export function isVideoAttachment(a: AttachmentRef) {
 
 export function isStickerAttachment(a: AttachmentRef) {
   return a.kind === "sticker";
+}
+
+function fileIconForAttachment(attachment: AttachmentRef): LucideIcon {
+  switch (attachmentCategory(attachment)) {
+    case "archive":
+      return FileArchive;
+    case "audio":
+      return FileAudio;
+    case "video":
+      return FileVideo;
+    case "spreadsheet":
+      return FileSpreadsheet;
+    case "code":
+      return FileCode;
+    default:
+      return FileText;
+  }
+}
+
+type DownloadState = "idle" | "loading" | "success" | "error";
+
+/** Botão de download do cartão de ficheiro: loading/sucesso/erro/indisponível
+ *  sem nunca rebentar nem propapar o clique para a bolha (toolbar). */
+function FileDownloadButton({
+  attachment,
+  onAccent,
+}: {
+  attachment: AttachmentRef;
+  onAccent: boolean;
+}) {
+  const { t } = useI18n();
+  const [state, setState] = useState<DownloadState>("idle");
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  const url = attachment.url?.trim() ?? "";
+  const available = url.length > 0;
+
+  async function handleDownload(event: ReactMouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!available || state === "loading") return;
+    setState("loading");
+    try {
+      const savedPath = await saveAttachmentFromUrl(url, attachment.name);
+      if (!aliveRef.current) return;
+      setState("success");
+      if (savedPath) {
+        toast(t("chat.download"), {
+          description: t("chat.downloadSavedDesc", { path: savedPath }),
+        });
+      }
+    } catch {
+      if (!aliveRef.current) return;
+      setState("error");
+      toast(t("chat.download"), { description: t("chat.fileDownloadErrorDesc") });
+    }
+  }
+
+  const ariaLabel = !available
+    ? t("chat.downloadUnavailable")
+    : state === "loading"
+      ? t("chat.downloadingAria", { name: attachment.name })
+      : state === "success"
+        ? t("chat.downloadedAria", { name: attachment.name })
+        : state === "error"
+          ? t("chat.downloadRetryAria", { name: attachment.name })
+          : t("chat.downloadAria", { name: attachment.name });
+  const tooltip = !available
+    ? t("chat.downloadUnavailable")
+    : state === "loading"
+      ? t("chat.downloading")
+      : state === "success"
+        ? t("chat.downloaded")
+        : state === "error"
+          ? t("chat.downloadRetry")
+          : t("chat.download");
+  const Icon =
+    state === "loading"
+      ? LoaderCircle
+      : state === "success"
+        ? CircleCheck
+        : state === "error"
+          ? CircleAlert
+          : Download;
+
+  return (
+    <Tooltip content={tooltip}>
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-disabled={!available || undefined}
+        aria-busy={state === "loading" || undefined}
+        onClick={(event) => void handleDownload(event)}
+        className={cn(
+          "focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-colors",
+          onAccent
+            ? "bg-white/[0.14] text-inherit hover:bg-white/[0.22]"
+            : "bg-panel text-ink-secondary shadow-[0_1px_0_var(--glass-highlight)] hover:text-ink",
+          !available && "cursor-not-allowed opacity-45 hover:text-ink-secondary",
+        )}
+      >
+        <Icon
+          className={cn(
+            "size-4",
+            state === "loading" && "animate-spin",
+            !onAccent && state === "success" && "text-success",
+            !onAccent && state === "error" && "text-error",
+          )}
+          aria-hidden
+        />
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Cartão de ficheiro na bolha (substitui o chip minúsculo): tipo/tamanho
+ *  calculados no frontend a partir de name/mimeType/sizeBytes. */
+function AttachmentFileCard({
+  attachment,
+  onAccent,
+  className,
+}: {
+  attachment: AttachmentRef;
+  onAccent: boolean;
+  className?: string;
+}) {
+  const typeLabel = attachmentTypeLabel(attachment);
+  const metaLabel = attachmentFriendlyMeta(attachment);
+  const Icon = fileIconForAttachment(attachment);
+  return (
+    <span
+      className={cn(
+        "flex w-[min(288px,72vw)] max-w-full items-center gap-2.5 rounded-[13px] p-2.5 text-left",
+        onAccent ? "bg-white/[0.12] text-inherit" : "bg-inset text-ink",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "flex size-10 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[10px]",
+          onAccent
+            ? "bg-white/[0.14] text-inherit"
+            : "bg-panel text-ink-secondary shadow-[0_1px_0_var(--glass-highlight)]",
+        )}
+      >
+        <Icon className="size-[17px]" strokeWidth={1.9} />
+        <span className="max-w-[34px] truncate text-[7.5px] font-bold uppercase leading-none tracking-[0.03em]">
+          {typeLabel}
+        </span>
+      </span>
+      <span className="min-w-0 flex-1">
+        <span
+          className="line-clamp-2 block break-words text-[12.5px] font-semibold leading-snug"
+          title={attachment.name}
+        >
+          {attachment.name}
+        </span>
+        <span
+          className={cn(
+            "mt-1 block truncate text-[10.5px] font-medium leading-none",
+            onAccent ? "text-inherit opacity-75" : "text-ink-muted",
+          )}
+        >
+          {metaLabel}
+        </span>
+      </span>
+      <FileDownloadButton attachment={attachment} onAccent={onAccent} />
+    </span>
+  );
 }
 
 /** Áudio genérico (kind !== "voice"): player nativo + seletor de velocidade
@@ -577,13 +778,23 @@ export function MessageBubble({
 
   const isOutgoing = message.side === "out";
   const flat = layout === "discord";
+  const onAccent = isOutgoing && !flat;
   const allAttachments = message.attachments ?? [];
+  // Texto real: placeholders antigos de anexo (`[CIOP.gp]`/`CIOP.gp`) não
+  // contam como texto nem como legenda.
+  const displayText = displayMessageText(message);
+  const hasDisplayText = Boolean(displayText);
+  const replyText = message.replyTo
+    ? isAttachmentPlaceholderText(message.replyTo.text)
+      ? "📎"
+      : message.replyTo.text
+    : "";
   const stickerAttachments = allAttachments.filter((a) => isStickerAttachment(a));
   // Sticker sozinho (sem texto/resposta): sem chrome de bolha, só a mídia.
   const stickerOnly =
     stickerAttachments.length > 0 &&
     stickerAttachments.length === allAttachments.length &&
-    !message.text &&
+    !hasDisplayText &&
     !message.replyTo &&
     !editing;
   const isImage = allAttachments.some((a) => !isStickerAttachment(a) && isImageAttachment(a));
@@ -736,7 +947,7 @@ export function MessageBubble({
       >
         {message.replyTo && flat && (
           <div
-            title={message.replyTo.text}
+            title={replyText}
             className="mb-1 flex max-w-full items-end gap-1.5 text-[12px] leading-tight text-ink-muted"
           >
             <span
@@ -745,15 +956,15 @@ export function MessageBubble({
             />
             <span className="min-w-0 truncate">
               <span className="font-semibold text-ink-secondary">
-                {message.replyTo.authorIsYou ? selfLabel : message.replyTo.author}
+                <PhoneText value={message.replyTo.authorIsYou ? selfLabel : message.replyTo.author} />
               </span>{" "}
-              <span>{formatting ? stripFormatting(message.replyTo.text, formatting) : message.replyTo.text}</span>
+              <span>{formatting ? stripFormatting(replyText, formatting) : replyText}</span>
             </span>
           </div>
         )}
         {message.replyTo && !flat && (
           <div
-            title={message.replyTo.text}
+            title={replyText}
             className={cn(
               "mb-2 flex gap-2 rounded-[10px] px-2.5 py-2",
               isOutgoing ? "bg-white/[0.12]" : "bg-berry/[0.08]",
@@ -773,7 +984,7 @@ export function MessageBubble({
                   isOutgoing ? "text-white" : "text-berry",
                 )}
               >
-                {message.replyTo.authorIsYou ? selfLabel : message.replyTo.author}
+                <PhoneText value={message.replyTo.authorIsYou ? selfLabel : message.replyTo.author} />
               </span>
               <span
                 className={cn(
@@ -781,7 +992,7 @@ export function MessageBubble({
                   isOutgoing ? "text-white/85" : "text-ink-secondary",
                 )}
               >
-                {formatting ? stripFormatting(message.replyTo.text, formatting) : message.replyTo.text}
+                {formatting ? stripFormatting(replyText, formatting) : replyText}
               </span>
             </span>
           </div>
@@ -806,13 +1017,13 @@ export function MessageBubble({
                 <BubbleImage
                   key={`${a.name}-${attachIndex}`}
                   attachment={a}
-                  caption={message.text ? (formatting ? stripFormatting(message.text, formatting) : message.text) : undefined}
+                  caption={displayText ? (formatting ? stripFormatting(displayText, formatting) : displayText) : undefined}
                   onOpen={onOpenImage}
                 />
               ))}
           </div>
         )}
-        {message.text && (
+        {displayText && (
           <div
             className={cn(
               "relative",
@@ -824,7 +1035,7 @@ export function MessageBubble({
               className="block whitespace-pre-wrap break-words"
             >
               <HighlightedMessageText
-                text={message.text}
+                text={displayText}
                 ranges={hits}
                 activeOrdinal={activeOrdinal}
                 clickableLinks
@@ -847,7 +1058,7 @@ export function MessageBubble({
                     "block w-[min(368px,80vw)] max-w-full",
                     // Sem conteúdo antes do player, o mt-2 só desalinhava o
                     // padding vertical da bolha (player fora do centro).
-                    (message.text || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
+                    (hasDisplayText || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
                   )}
                 >
                   <VoiceNotePlayer
@@ -862,42 +1073,37 @@ export function MessageBubble({
             }
             return isAudioAttachment(a) && a.url ? (
               // Áudio recebido ou otimista: player nativo (kind !== "voice");
-              // sem URL (bytes perdidos ao persistir) cai no chip.
+              // sem URL (bytes perdidos ao persistir) cai no cartão de ficheiro.
               <AudioAttachmentPlayer
                 key={`${a.name}-${attachIndex}`}
                 url={a.url}
                 name={a.name}
                 durationMs={a.durationMs}
                 sizeBytes={a.sizeBytes}
-                outgoing={isOutgoing && !flat}
+                outgoing={onAccent}
               />
             ) : isVideoAttachment(a) && a.url ? (
               // Vídeo recebido ou otimista: player nativo; sem URL (bytes
-              // perdidos ao persistir) cai no chip genérico abaixo.
+              // perdidos ao persistir) cai no cartão de ficheiro abaixo.
               <VideoAttachmentPlayer
                 key={`${a.name}-${attachIndex}`}
                 url={a.url}
                 name={a.name}
                 sizeBytes={a.sizeBytes}
-                outgoing={isOutgoing && !flat}
+                outgoing={onAccent}
                 className={cn(
-                  (message.text || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
+                  (hasDisplayText || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
                 )}
               />
             ) : (
-              <span
+              <AttachmentFileCard
                 key={`${a.name}-${attachIndex}`}
+                attachment={a}
+                onAccent={onAccent}
                 className={cn(
-                  "mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]",
-                  flat || !isOutgoing
-                    ? "bg-inset text-ink-secondary"
-                    : "bg-white/[0.12] text-inherit",
+                  (hasDisplayText || message.replyTo || isImage || stickerAttachments.length > 0 || attachIndex > 0) && "mt-2",
                 )}
-              >
-                <Paperclip className="size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
-                <span className="shrink-0 opacity-70">{a.meta}</span>
-              </span>
+              />
             );
           })}
       </motion.div>

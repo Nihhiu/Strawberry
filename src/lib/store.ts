@@ -12,7 +12,12 @@ import type { InstalledExtension } from "./extensions/manifest";
 import { applyRefreshedExtensionManifests } from "./extensions/refresh";
 import { defaultName, useProfileStore } from "./profile";
 import { DEFAULT_EXTENSION_ENDPOINT, isProviderExtension } from "./extensions/manifest";
-import { SIMULATOR_PROVIDER_ID, simulatorAdapter } from "./providers/simulator";
+import {
+  SEED_CONVERSATIONS,
+  SEED_MESSAGES,
+  SIMULATOR_PROVIDER_ID,
+  simulatorAdapter,
+} from "./providers/simulator";
 import type {
   AttachmentRef,
   AuthStatus,
@@ -23,8 +28,17 @@ import type {
   TypingParticipant,
 } from "./providers/types";
 import { isWindowFocused, notifyNewMessage } from "./notifications";
+import { spaceKeyOf } from "./spaces";
+import { mergeAttachmentMetadata } from "./attachments";
+
+// Em dev (Vite), o simulador entra como conta de demonstração — incluindo a
+// comunidade TNB — para testar a UI sem publicar/atualizar a extensão real.
+// Em produção os chats template do simulador nunca aparecem (ver filtro em
+// mergePersistedState). Declarado aqui no topo: o estado inicial da store
+// (create, mais abaixo) já o lê durante a avaliação do módulo.
+const DEV_SIMULATOR = import.meta.env.DEV;
 import { messageTimestamp } from "./messageGrouping";
-import { conversationPreview, groupMembers } from "./groupChat";
+import { conversationPreview, groupMembers, visibleMessageText } from "./groupChat";
 import {
   bumpReadCutoff,
   isAlreadyReadLocally,
@@ -188,9 +202,18 @@ interface AppState {
   /** Conversas marcadas como não-lidas pelo utilizador: o sync força `unread`
    *  a pelo menos 1 mesmo quando o diff de ids lidos dá 0. */
   unreadConversationIds: string[];
+  /** Último grupo aberto por chave de espaço (id do espaço):
+   *  clicar na linha do espaço reabre esse grupo em vez do mais recente. */
+  lastSpaceGroupBySpace: Record<string, string>;
   /** Pedido de abertura da ficha de contacto (efémero; seq distincto para
    *  reaberturas do mesmo contacto não serem engolidas por um effects). */
   contactInfoRequest: { conversationId: string; seq: number } | null;
+  /** Pedido de pesquisa filtrada às mensagens de um membro (efémero). */
+  authorMessagesRequest: {
+    conversationId: string;
+    memberId: string;
+    seq: number;
+  } | null;
   /** Sequência e últimos eventos de motion live (efémeros; nunca persistem). */
   liveSeq: number;
   liveEvents: Record<string, MessageLiveEvent>;
@@ -227,6 +250,8 @@ interface AppState {
   unhideConversation: (id: string) => void;
   requestContactInfo: (conversationId: string) => void;
   clearContactInfoRequest: () => void;
+  requestAuthorMessages: (conversationId: string, memberId: string) => void;
+  clearAuthorMessagesRequest: () => void;
   setExtensionsOpen: (open: boolean) => void;
 
   /** `true` quando a mensagem foi aceite pelo provider (sucesso); falhas ficam na bolha. */
@@ -383,7 +408,7 @@ function stripForPersistence(message: Message): Message {
 
 /** Campos LOCAIS que a bridge não conhece e devem sobreviver a syncs e
  *  atualizações de estado: hora local de envio, histórico de edições,
- *  leitura observada e eventos de reação. */
+ *  leitura observada, eventos de reação e metadados dos anexos. */
 function preserveLocalMessageFields(incoming: Message, previous?: Message): Message {
   const local: Partial<Message> = {};
   const sentAt = messageTimestamp(incoming) ?? previous?.sentAt;
@@ -398,6 +423,10 @@ function preserveLocalMessageFields(incoming: Message, previous?: Message): Mess
     if (previous.editedAt !== undefined) local.editedAt = previous.editedAt;
     if (previous.readAt !== undefined) local.readAt = previous.readAt;
     if (previous.reactionEvents?.length) local.reactionEvents = previous.reactionEvents;
+  }
+  if (incoming.attachments?.length && previous?.attachments?.length) {
+    const attachments = mergeAttachmentMetadata(incoming.attachments, previous.attachments);
+    if (attachments && attachments !== incoming.attachments) local.attachments = attachments;
   }
   // `readBy` vindo da bridge (ex.: quem leu num grupo) ganha ao snapshot
   // local; sem leitores no evento, preserva o que já estava observado.
@@ -1494,17 +1523,17 @@ function applyUpdatedMessage(
     (message.clientId ? list.find((m) => m.clientId === message.clientId) : undefined);
   if (!previous) return;
   // Preserva a identidade estável de motion/clientId durante atualizações e
-  // o preview local (blob:) de anexos quando o provider não devolve URL.
+  // os anexos locais (metadados + preview blob:) quando o provider não os
+  // devolve completos (ver preserveLocalMessageFields/carryAttachmentMetadata).
+  const preserved = preserveLocalMessageFields(clean, previous);
   const attachments = clean.attachments?.length
-    ? clean.attachments.map((a, i) =>
-        a.url ? a : { ...a, url: previous.attachments?.[i]?.url },
-      )
+    ? preserved.attachments
     : previous.attachments;
   const merged: Message = {
-    ...preserveLocalMessageFields(clean, previous),
+    ...preserved,
     id: clean.id || previous.id,
     clientId: previous.clientId ?? clean.clientId,
-    attachments,
+    ...(attachments !== undefined ? { attachments } : {}),
   };
   // Recibo de leitura recebido do provider: o destinatário leu a mensagem.
   const conv = state.conversations.find((c) => c.id === conversationId);
@@ -1726,7 +1755,9 @@ function receiveMessage(
       conversationId,
       messageId: message.id,
       messageTs: sentAt,
-      title: conv?.title ?? options?.titleHint ?? conversationId,
+      title: conv?.space && conv?.title
+        ? `${conv.space.title} · ${conv.title}`
+        : (conv?.title ?? options?.titleHint ?? conversationId),
       preview: conv ? (conversationPreview([message], conv) ?? "") : (options?.previewHint ?? ""),
       muted: state.mutedConversationIds?.includes(conversationId) ?? false,
       isActive,
@@ -1771,7 +1802,7 @@ function wireBridge(
         {
           suppressNotification: initialSyncPending.has(accountId),
           titleHint: event.conversationTitle,
-          previewHint: event.message.text,
+          previewHint: visibleMessageText(event.message) ?? "",
         },
       );
       // Conversa desconhecida (primeira mensagem de um DM/grupo novo, ou
@@ -2305,8 +2336,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       };
 
       return {
-        conversations: [],
-        messages: {},
+        conversations: DEV_SIMULATOR ? SEED_CONVERSATIONS : [],
+        messages: DEV_SIMULATOR ? SEED_MESSAGES : {},
         historyByConversation: {},
         conversationLoading: {},
         selectedId: "",
@@ -2335,7 +2366,9 @@ export const useAppStore = create<AppState>()((set, get) => {
         conversationArchiveOverrides: {},
         people: [],
         unreadConversationIds: [],
+        lastSpaceGroupBySpace: {},
         contactInfoRequest: null,
+        authorMessagesRequest: null,
         liveSeq: 0,
         liveEvents: {},
 
@@ -2351,36 +2384,48 @@ export const useAppStore = create<AppState>()((set, get) => {
           const freshReadIds = incomingVisibleIds(beforeOpen.messages[id], beforeOpen.hiddenMessageIds?.[id]).filter(
             (mid) => !prevRead.has(mid) && !isCoveredByReadCutoff(cutoff, byId.get(mid)),
           );
-          set((s) => ({
-            selectedId: id,
-            conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
-            // Abrir a conversa também limpa a marcação local de não-lida.
-            unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
-            // Abrir a conversa marca todas as recebidas atuais como lidas —
-            // persistido, para o próximo sync não repô-las como não-lidas.
-            readMessageIds: {
-              ...s.readMessageIds,
-              [id]: capIdList(
-                unionIds(
-                  s.readMessageIds?.[id] ?? [],
-                  incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
+          set((s) => {
+            const opened = s.conversations.find((c) => c.id === id);
+            const spaceKey = spaceKeyOf(opened);
+            return {
+              selectedId: id,
+              ...(spaceKey
+                ? {
+                    lastSpaceGroupBySpace: {
+                      ...s.lastSpaceGroupBySpace,
+                      [spaceKey]: id,
+                    },
+                  }
+                : {}),
+              conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
+              // Abrir a conversa também limpa a marcação local de não-lida.
+              unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
+              // Abrir a conversa marca todas as recebidas atuais como lidas —
+              // persistido, para o próximo sync não repô-las como não-lidas.
+              readMessageIds: {
+                ...s.readMessageIds,
+                [id]: capIdList(
+                  unionIds(
+                    s.readMessageIds?.[id] ?? [],
+                    incomingVisibleIds(s.messages[id], s.hiddenMessageIds?.[id]),
+                  ),
+                  MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
                 ),
-                MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+              },
+              readCutoffs: bumpReadCutoff(
+                s.readCutoffs,
+                id,
+                Math.max(Date.now(), maxMessageTs(s.messages[id])),
               ),
-            },
-            readCutoffs: bumpReadCutoff(
-              s.readCutoffs,
-              id,
-              Math.max(Date.now(), maxMessageTs(s.messages[id])),
-            ),
-            ...(stampLocalRead(
-              s.messages,
-              id,
-              freshReadIds,
-              localReaderKey(s.conversations.find((c) => c.id === id)),
-              Date.now(),
-            ) ?? {}),
-          }));
+              ...(stampLocalRead(
+                s.messages,
+                id,
+                freshReadIds,
+                localReaderKey(s.conversations.find((c) => c.id === id)),
+                Date.now(),
+              ) ?? {}),
+            };
+          });
           sendReadReceipt(get, id, freshReadIds);
           const evicted = evictionPatch(get(), id);
           if (evicted) set(evicted);
@@ -2533,6 +2578,15 @@ export const useAppStore = create<AppState>()((set, get) => {
             },
           })),
         clearContactInfoRequest: () => set({ contactInfoRequest: null }),
+        requestAuthorMessages: (conversationId, memberId) =>
+          set((s) => ({
+            authorMessagesRequest: {
+              conversationId,
+              memberId,
+              seq: (s.authorMessagesRequest?.seq ?? 0) + 1,
+            },
+          })),
+        clearAuthorMessagesRequest: () => set({ authorMessagesRequest: null }),
         setExtensionsOpen: (extensionsOpen) => set({ extensionsOpen }),
 
         sendMessage: async (conversationId, input, options) => {
@@ -2586,7 +2640,7 @@ export const useAppStore = create<AppState>()((set, get) => {
               c.id === conversationId
                 ? {
                     ...c,
-                    lastPreview: optimistic.text || (optimistic.attachments?.length ? `📎 ${optimistic.attachments[0].name}` : ""),
+                    lastPreview: visibleMessageText(optimistic) ?? "",
                     lastAtLabel: "now",
                     sortKey: Date.now(),
                   }
@@ -2622,16 +2676,30 @@ export const useAppStore = create<AppState>()((set, get) => {
               );
               let nextList: Message[];
               if (existingSynced) {
+                const localAttachments = optimisticEntry?.attachments ?? optimistic.attachments;
                 nextList = list
-                  .map((m) => (m.id === bridgeId ? { ...m, clientId: m.clientId ?? clientId } : m))
+                  .map((m) => {
+                    if (m.id !== bridgeId) return m;
+                    const attachments = mergeAttachmentMetadata(m.attachments, localAttachments);
+                    return {
+                      ...m,
+                      clientId: m.clientId ?? clientId,
+                      ...(attachments !== undefined && attachments !== m.attachments
+                        ? { attachments }
+                        : {}),
+                    };
+                  })
                   .filter((m) => m.id !== optimistic.id);
               } else if (optimisticEntry) {
                 nextList = list.map((m) => {
                   if (m !== optimisticEntry) return m;
-                  // Bridge sem URL de volta: mantém o preview local (blob:)
-                  // da mensagem otimista para a imagem não desaparecer.
-                  const attachments = (cleanSent.attachments?.length ? cleanSent.attachments : m.attachments)?.map(
-                    (a, i) => (a.url ? a : { ...a, url: m.attachments?.[i]?.url }),
+                  // Mantém os metadados locais (dimensões reais, kind/mime,
+                  // duração, waveform) e o preview local (blob:) quando a
+                  // bridge confirma sem os devolver — a bolha não pode saltar
+                  // da proporção original para a caixa 4/3 ao terminar o envio.
+                  const attachments = mergeAttachmentMetadata(
+                    cleanSent.attachments?.length ? cleanSent.attachments : m.attachments,
+                    m.attachments,
                   );
                   return {
                     ...cleanSent,
@@ -2639,15 +2707,16 @@ export const useAppStore = create<AppState>()((set, get) => {
                     clientId: m.clientId ?? clientId,
                     atLabel: cleanSent.atLabel || m.atLabel || "Sent",
                     ts: cleanSent.ts ?? m.ts ?? optimistic.ts,
-                    attachments,
+                    ...(attachments !== undefined ? { attachments } : {}),
                   };
                 });
               } else {
                 // Um sync pode ter substituído a lista sem a bolha otimista
                 // (ex.: mensagem enviada durante o sync). Reinsere a
                 // confirmada em vez de a perder até ao próximo sync.
-                const attachments = (cleanSent.attachments?.length ? cleanSent.attachments : optimistic.attachments)?.map(
-                  (a, i) => (a.url ? a : { ...a, url: optimistic.attachments?.[i]?.url }),
+                const attachments = mergeAttachmentMetadata(
+                  cleanSent.attachments?.length ? cleanSent.attachments : optimistic.attachments,
+                  optimistic.attachments,
                 );
                 const confirmed: Message = {
                   ...cleanSent,
@@ -2655,7 +2724,7 @@ export const useAppStore = create<AppState>()((set, get) => {
                   clientId,
                   atLabel: cleanSent.atLabel || "Sent",
                   ts: cleanSent.ts ?? optimistic.ts,
-                  attachments,
+                  ...(attachments !== undefined ? { attachments } : {}),
                 };
                 nextList = [
                   ...list.filter((m) => m.clientId !== clientId && m.id !== bridgeId),
@@ -3970,7 +4039,8 @@ function buildPersistedState(s: AppState) {
     // carregado é uma data URL pequena (comprimida antes de guardar).
     people: s.people ?? [],
     unreadConversationIds: s.unreadConversationIds ?? [],
-    // `contactInfoRequest` é efémero: nunca persiste.
+    lastSpaceGroupBySpace: s.lastSpaceGroupBySpace ?? {},
+    // Pedidos efémeros (contactInfo/authorMessages) nunca persistem.
     drafts: s.drafts,
     draftSendAt: s.draftSendAt,
     scheduledMessages: s.scheduledMessages.map(stripScheduledForPersistence),
@@ -3983,8 +4053,29 @@ function buildPersistedState(s: AppState) {
 
 // Estado persistido antigo pode conter conversas/mensagens duplicadas
 // (ou ids de vista antigos como "priority"): normaliza na hidratação.
+/** Migra campos antigos `community`/`isCommunityAnnounce` para `space`/`isSpaceAnnounce`. */
+function migrateSpaceFields(c: Conversation): Conversation {
+  const legacy = c as Conversation & {
+    community?: Conversation["space"];
+    isCommunityAnnounce?: boolean;
+  };
+  if (!("community" in legacy) && !("isCommunityAnnounce" in legacy)) return c;
+  const next = { ...c } as Conversation & {
+    community?: Conversation["space"];
+    isCommunityAnnounce?: boolean;
+  };
+  if (!next.space && legacy.community) next.space = legacy.community;
+  if (next.isSpaceAnnounce === undefined && legacy.isCommunityAnnounce !== undefined) {
+    next.isSpaceAnnounce = legacy.isCommunityAnnounce;
+  }
+  delete next.community;
+  delete next.isCommunityAnnounce;
+  return next;
+}
+
 function mergePersistedState(persisted: unknown, current: AppState): AppState {
-        const saved = (persisted ?? {}) as Partial<AppState>;
+        const saved = (persisted ??
+          {}) as Partial<AppState> & { lastCommunityGroupByCommunity?: Record<string, string> };
         // Remoções locais de conversas: NÃO filtrar por `conversationIds` — o
         // id pode não estar em `saved.conversations` e tem de continuar oculto
         // quando a bridge o devolver num sync.
@@ -3992,12 +4083,28 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           saved.hiddenConversationIds ?? current.hiddenConversationIds ?? [],
         );
         // Chats template do simulador foram removidos do produto: mesmo que
-        // existam no estado persistido antigo, não voltam a aparecer.
-        const conversations = dedupeById(saved.conversations ?? current.conversations).filter(
-          (c) => c.providerId !== SIMULATOR_PROVIDER_ID && !hiddenConversationIds.includes(c.id),
+        // existam no estado persistido antigo, não voltam a aparecer — exceto
+        // em dev, onde o simulador é a conta de demonstração (DEV_SIMULATOR).
+        const conversations = dedupeById([
+          ...(saved.conversations ?? current.conversations ?? []).map(migrateSpaceFields),
+          ...(DEV_SIMULATOR ? SEED_CONVERSATIONS : []),
+        ]).filter(
+          (c) =>
+            (DEV_SIMULATOR || c.providerId !== SIMULATOR_PROVIDER_ID) &&
+            !hiddenConversationIds.includes(c.id),
         );
         const conversationIds = new Set(conversations.map((c) => c.id));
-        const dedupedMessages = dedupeMessages(saved.messages ?? current.messages);
+        const rawMessages: Record<string, Message[]> = {
+          ...(saved.messages ?? current.messages ?? {}),
+        };
+        if (DEV_SIMULATOR) {
+          // Sementes do simulador completam as mensagens guardadas (as
+          // guardadas vêm primeiro e vencem em dedupeMessages).
+          for (const [cid, seedList] of Object.entries(SEED_MESSAGES)) {
+            rawMessages[cid] = [...(rawMessages[cid] ?? []), ...seedList];
+          }
+        }
+        const dedupedMessages = dedupeMessages(rawMessages);
         // Mensagens dispensadas pelo utilizador nunca voltam, nem do disco.
         const allHiddenMessageIds = saved.hiddenMessageIds ?? current.hiddenMessageIds ?? {};
         const hiddenMessageIds = Object.fromEntries(
@@ -4267,7 +4374,23 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           conversationArchiveOverrides,
           people,
           unreadConversationIds,
+          lastSpaceGroupBySpace: Object.fromEntries(
+            Object.entries(
+              saved.lastSpaceGroupBySpace && typeof saved.lastSpaceGroupBySpace === "object"
+                ? saved.lastSpaceGroupBySpace
+                : saved.lastCommunityGroupByCommunity &&
+                    typeof saved.lastCommunityGroupByCommunity === "object"
+                  ? saved.lastCommunityGroupByCommunity
+                  : current.lastSpaceGroupBySpace ?? {},
+            ).flatMap(([, cid]) => {
+              if (typeof cid !== "string") return [];
+              const conv = conversations.find((c) => c.id === cid);
+              const key = conv ? spaceKeyOf(conv) : null;
+              return key ? [[key, cid] as const] : [];
+            }),
+          ),
           contactInfoRequest: null,
+          authorMessagesRequest: null,
           drafts: onlyForConversations(saved.drafts),
           draftSendAt: Object.fromEntries(
             Object.entries(onlyForConversations(saved.draftSendAt)).filter(
@@ -4389,7 +4512,8 @@ function persistedSlicesChanged(a: AppState, b: AppState): boolean {
     a.hiddenConversationIds !== b.hiddenConversationIds ||
     a.conversationArchiveOverrides !== b.conversationArchiveOverrides ||
     a.people !== b.people ||
-    a.unreadConversationIds !== b.unreadConversationIds
+    a.unreadConversationIds !== b.unreadConversationIds ||
+    a.lastSpaceGroupBySpace !== b.lastSpaceGroupBySpace
   );
 }
 

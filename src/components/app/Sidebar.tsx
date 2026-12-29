@@ -4,6 +4,7 @@ import {
   BellOff,
   Calendar,
   ChevronDown,
+  ChevronRight,
   Inbox,
   Plus,
   Search,
@@ -11,6 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { Popover } from "radix-ui";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import type { ConversationFilter } from "../../lib/conversationList";
@@ -26,10 +28,12 @@ import {
   DropdownTrigger,
 } from "../ui/Dropdown";
 import { formatScheduleCompact } from "../../lib/scheduleTime";
+import { sortSpaceGroups } from "../../lib/spaces";
 import {
   selectSidebarCounts,
   selectSidebarFilterCounts,
   selectSidebarRows,
+  type SidebarSpaceRow,
   type SidebarPersonRow,
   type SidebarRow,
 } from "../../lib/sidebarRows";
@@ -41,8 +45,10 @@ import { Button } from "../ui/Button";
 import { ConversationContextMenu, type ConversationMenuLabels } from "../ui/ContextMenu";
 import { Input } from "../ui/Input";
 import { Keycap } from "../ui/Keycap";
+import { PhoneText } from "../ui/PhoneText";
 import { Tooltip } from "../ui/Tooltip";
-import { ConversationAvatar, PersonAvatar } from "./ChatAvatars";
+import { SpaceMosaicAvatar, ConversationAvatar, PersonAvatar } from "./ChatAvatars";
+import { SpaceGroupsPanel } from "./conversation/SpaceGroupsPanel";
 
 /** Plataforma atual: define o modificador mostrado no atalho de pesquisa. */
 const IS_MAC =
@@ -127,7 +133,7 @@ function ConversationRow({
                 active ? "text-sidebar-ink" : "text-sidebar-ink",
               )}
             >
-              {conversation.title}
+              <PhoneText value={conversation.title} />
             </span>
             {/* O espaço do ícone de silenciado (12px + 4px) fica sempre
                 reservado à esquerda do timestamp, mesmo quando o ícone está
@@ -270,6 +276,194 @@ function PersonRow({
   );
 }
 
+/**
+ * Linha de uma comunidade (grupo-pai do provider com vários subgrupos):
+ * mosaico dos avatars dos grupos, nome da comunidade, preview prefixado com
+ * o grupo de origem e não-lidas agregadas. O chevron (e o hover em ponteiros
+ * finos) abre um painel com TODOS os grupos da comunidade; clicar na linha
+ * abre o grupo-alvo (não-lida mais recente, ou o mais recente).
+ */
+function SpaceRow({
+  row,
+  active,
+  activeId,
+  onPick,
+  onPickGroup,
+  timeLabel,
+  muted = false,
+  className,
+  "aria-label": ariaLabel,
+  onPointerEnter: restEnter,
+  onPointerLeave: restLeave,
+  ...rest
+}: {
+  row: SidebarSpaceRow;
+  active: boolean;
+  /** Conversa aberta neste momento (para marcar o grupo ativo no painel). */
+  activeId?: string | null;
+  onPick: () => void;
+  onPickGroup: (c: Conversation) => void;
+  timeLabel?: string;
+  muted?: boolean;
+} & Omit<ComponentProps<"div">, "children">) {
+  const { t } = useI18n();
+  const long = row.unread > 99;
+  const [panelOpen, setPanelOpen] = useState(false);
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearTimers = () => {
+    timers.current.forEach((timer) => clearTimeout(timer));
+    timers.current = [];
+  };
+  useEffect(() => () => clearTimers(), []);
+  const scheduleOpen = () => {
+    clearTimers();
+    if (typeof window !== "undefined" && !window.matchMedia("(pointer: fine)").matches) return;
+    timers.current.push(setTimeout(() => setPanelOpen(true), 350));
+  };
+  const scheduleClose = () => {
+    clearTimers();
+    timers.current.push(setTimeout(() => setPanelOpen(false), 250));
+  };
+
+  const groups = sortSpaceGroups(row.allMembers);
+  const preview = `${row.primary.title} · ${row.primary.lastPreview}`;
+  const groupsLabel = t("sidebar.space.groupsAria", { name: row.name });
+
+  return (
+    <div
+      {...rest}
+      onPointerEnter={(e) => {
+        scheduleOpen();
+        restEnter?.(e);
+      }}
+      onPointerLeave={(e) => {
+        scheduleClose();
+        restLeave?.(e);
+      }}
+      className={cn(
+        "sidebar-chat-row group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
+        active
+          ? ""
+          : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0),inset_0_1px_0_rgba(255,255,255,0)] hover:bg-white/[0.05]",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "aurora-bar absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-[2px] transition-[opacity,transform] duration-250 ease-out",
+          active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0",
+        )}
+      />
+      <button
+        type="button"
+        aria-current={active ? "true" : undefined}
+        aria-label={ariaLabel ?? row.name}
+        onClick={onPick}
+        className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
+      >
+        <SpaceMosaicAvatar
+          groups={row.allMembers}
+          space={row.ref}
+          size="row"
+          ringClassName="border-sidebar"
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              className={cn(
+                "sidebar-chat-title min-w-0 flex-1 truncate text-[12px] font-semibold leading-[1.5] transition-colors duration-250",
+                active ? "text-sidebar-ink" : "text-sidebar-ink",
+              )}
+            >
+              {row.name}
+            </span>
+            <span className="relative flex shrink-0 items-center pl-4">
+              <BellOff
+                className={cn(
+                  "absolute left-0 top-1/2 size-3 -translate-y-1/2 text-sidebar-ink-muted transition-opacity duration-250 ease-out motion-reduce:transition-none",
+                  muted ? "opacity-100" : "opacity-0",
+                )}
+                aria-hidden
+              />
+              {muted && <span className="sr-only">{t("sidebar.menu.mute")}</span>}
+              <span className="font-mono text-[8.8px] font-medium leading-none text-sidebar-ink-muted">
+                {timeLabel ?? row.primary.lastAtLabel}
+              </span>
+            </span>
+          </span>
+          <span className="mt-[5px] flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
+              {preview}
+            </span>
+            {row.unread > 0 && (
+              <Badge
+                variant="count"
+                className={cn(
+                  "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
+                  long ? "w-auto min-w-7 px-1" : "w-7",
+                )}
+              >
+                {long ? "99+" : row.unread}
+              </Badge>
+            )}
+          </span>
+        </span>
+      </button>
+      <Popover.Root open={panelOpen} onOpenChange={setPanelOpen}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            aria-label={groupsLabel}
+            aria-expanded={panelOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              clearTimers();
+              setPanelOpen((v) => !v);
+            }}
+            onFocus={(e) => {
+              // Teclado (Tab) abre o painel; o foco de rato não pode abrir
+              // antes do clique, senão o toggle do clique fechava-o logo.
+              if (e.currentTarget.matches(":focus-visible")) setPanelOpen(true);
+            }}
+            className="sidebar-chat-row-action focus-aura inline-flex size-7 shrink-0 items-center justify-center rounded-full text-sidebar-ink-muted transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"
+          >
+            <ChevronRight
+              className={cn("size-3.5 transition-transform duration-200", panelOpen && "rotate-90")}
+              strokeWidth={2}
+              aria-hidden
+            />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            side="right"
+            align="start"
+            sideOffset={10}
+            collisionPadding={12}
+            aria-label={t("chat.space.groupsTitle")}
+            onPointerEnter={clearTimers}
+            onPointerLeave={scheduleClose}
+            onOpenAutoFocus={(e) => e.preventDefault()}
+            className="sidebar-popover dropdown-popover z-[95] w-[300px] rounded-[16px] border border-sidebar-line bg-sidebar p-2 text-sidebar-ink outline-none"
+          >
+            <SpaceGroupsPanel
+              variant="popover"
+              spaceName={row.name}
+              space={row.ref}
+              allGroups={row.allMembers}
+              groups={groups}
+              activeId={activeId}
+              onSelectGroup={onPickGroup}
+            />
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  );
+}
+
 /** Seleção única: «Todos», «Não lidos» ou um provedor (nunca dois eixos ao mesmo tempo). */
 type FilterChoice =
   | { kind: "all" }
@@ -293,6 +487,8 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const conversationArchiveOverrides = useAppStore((s) => s.conversationArchiveOverrides);
   const people = useAppStore((s) => s.people);
   const unreadConversationIds = useAppStore((s) => s.unreadConversationIds);
+  /** Último grupo aberto por comunidade; clicar na linha reabre-o. */
+  const lastSpaceGroupBySpace = useAppStore((s) => s.lastSpaceGroupBySpace);
   const selectConversation = useAppStore((s) => s.selectConversation);
   const closeConversation = useAppStore((s) => s.closeConversation);
   const setView = useAppStore((s) => s.setView);
@@ -521,13 +717,21 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
     onCloseMobile?.();
   }
 
+  /** Conversa a abrir ao clicar numa linha de comunidade: o último grupo
+   *  aberto nessa comunidade (se ainda existir) em vez do palpite previsível. */
+  function spaceOpenTarget(row: SidebarSpaceRow): Conversation {
+    const lastId = lastSpaceGroupBySpace[row.spaceId];
+    return row.allMembers.find((m) => m.id === lastId) ?? row.openTarget;
+  }
+
   /** Clique numa linha da sidebar: pessoa → conversa a abrir (não-lida mais
-   *  recente, ou a mais recente); se a pessoa já está aberta, fecha. */
+   *  recente, ou a mais recente); comunidade → último grupo aberto; se já
+   *  estiver aberta, fecha. */
   function pickRow(row: SidebarRow) {
-    if (row.kind === "person") {
+    if (row.kind === "person" || row.kind === "space") {
       const isActive = row.allMembers.some((m) => m.id === selectedId);
       if (isActive) closeConversation();
-      else selectConversation(row.openTarget.id);
+      else selectConversation(row.kind === "space" ? spaceOpenTarget(row).id : row.openTarget.id);
     } else if (selectedId === row.conversation.id) {
       closeConversation();
     } else {
@@ -603,6 +807,73 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
     });
   }
 
+  function findSpaceRow(spaceId: string): SidebarSpaceRow | null {
+    for (const items of Object.values(grouped)) {
+      for (const row of items) {
+        if (row.kind === "space" && row.spaceId === spaceId) return row;
+      }
+    }
+    return null;
+  }
+
+  function handleSpaceArchive(spaceId: string, archived: boolean) {
+    const row = findSpaceRow(spaceId);
+    if (!row) return;
+    const ids = row.allMembers.map((m) => m.id);
+    for (const cid of ids) setConversationArchived(cid, archived);
+    toast(archived ? t("sidebar.toast.archived") : t("sidebar.toast.unarchived"), {
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          for (const cid of ids) setConversationArchived(cid, !archived);
+        },
+      },
+    });
+  }
+
+  function handleSpaceUnread(spaceId: string, unread: boolean) {
+    const row = findSpaceRow(spaceId);
+    if (!row) return;
+    if (!unread) {
+      for (const m of row.allMembers) setConversationUnread(m.id, false);
+      return;
+    }
+    setConversationUnread(row.primary.id, true);
+  }
+
+  function handleSpaceMute(spaceId: string, muted: boolean) {
+    const row = findSpaceRow(spaceId);
+    if (!row) return;
+    for (const m of row.allMembers) setConversationMuted(m.id, muted);
+  }
+
+  function handleSpaceInfo(spaceId: string) {
+    const row = findSpaceRow(spaceId);
+    if (!row) return;
+    const targetId = spaceOpenTarget(row).id;
+    selectConversation(targetId);
+    requestContactInfo(targetId);
+    onCloseMobile?.();
+  }
+
+  function handleSpaceRemove(spaceId: string) {
+    const row = findSpaceRow(spaceId);
+    if (!row) return;
+    const ids = row.allMembers.map((m) => m.id);
+    for (const cid of ids) hideConversation(cid);
+    toast(t("sidebar.toast.removedSpace"), {
+      description: t("sidebar.toast.removedDesc"),
+      action: {
+        label: t("sidebar.toast.undo"),
+        onClick: (e) => {
+          e.preventDefault();
+          for (const cid of ids) unhideConversation(cid);
+        },
+      },
+    });
+  }
+
   function handleArchive(id: string, archived: boolean) {
     setConversationArchived(id, archived);
     toast(archived ? t("sidebar.toast.archived") : t("sidebar.toast.unarchived"), {
@@ -663,6 +934,16 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
     archive: t("sidebar.menu.archivePerson"),
     unarchive: t("sidebar.menu.unarchivePerson"),
     remove: t("sidebar.menu.removePerson"),
+  };
+
+  // Menu de contexto das linhas de comunidade: arquivar/desarquivar e remover
+  // são ao nível da comunidade (todos os grupos); as restantes ações seguem
+  // o mesmo rótulo das conversas.
+  const spaceMenuLabels: ConversationMenuLabels = {
+    ...menuLabels,
+    archive: t("sidebar.menu.archiveSpace"),
+    unarchive: t("sidebar.menu.unarchiveSpace"),
+    remove: t("sidebar.menu.removeSpace"),
   };
 
   const emptyMessage = query.trim()
@@ -750,6 +1031,12 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   min-width: 0;
   width: 100%;
   min-height: 40px;
+}
+/* O chevron dos grupos é uma ação auxiliar dentro da mesma linha; não pode
+   herdar a largura total reservada ao botão principal. */
+.strawberry-sidebar .sidebar-chat-row > .sidebar-chat-row-action {
+  width: 1.75rem;
+  min-height: 1.75rem;
 }
 .strawberry-sidebar .sidebar-chat-row > button > :first-child {
   flex-shrink: 0;
@@ -930,7 +1217,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
                     <ConversationAvatar conversation={c} ringClassName="border-sidebar" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12.5px] font-semibold leading-tight text-sidebar-ink">
-                        {c.title}
+                        <PhoneText value={c.title} />
                       </span>
                       <span className="mt-0.5 block truncate text-[10.5px] text-sidebar-ink-muted">
                         {c.archived
@@ -1168,6 +1455,33 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
                             row={row}
                             active={row.allMembers.some((m) => m.id === selectedId)}
                             onPick={() => pickRow(row)}
+                            muted={rowMuted && view !== "archive"}
+                            timeLabel={timeLabel}
+                          />
+                        </ConversationContextMenu>
+                      );
+                    }
+                    if (row.kind === "space") {
+                      return (
+                        <ConversationContextMenu
+                          key={row.key}
+                          conversation={{ id: row.spaceId, title: row.name }}
+                          muted={rowMuted}
+                          archived={rowArchived}
+                          unread={rowUnread}
+                          labels={spaceMenuLabels}
+                          onMarkUnread={handleSpaceUnread}
+                          onMute={handleSpaceMute}
+                          onArchive={handleSpaceArchive}
+                          onInfo={handleSpaceInfo}
+                          onRemove={handleSpaceRemove}
+                        >
+                          <SpaceRow
+                            row={row}
+                            active={row.allMembers.some((m) => m.id === selectedId)}
+                            activeId={selectedId}
+                            onPick={() => pickRow(row)}
+                            onPickGroup={(c) => pick(c)}
                             muted={rowMuted && view !== "archive"}
                             timeLabel={timeLabel}
                           />

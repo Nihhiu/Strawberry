@@ -82,10 +82,20 @@ function handleCandidates(handle: string): string[] {
   return [...out].filter(Boolean);
 }
 
+/** Candidatos de identificação de um membro: id canónico + aliases (PN/LID). */
+function memberCandidates(member: Pick<GroupMember, "id" | "aliases">): string[] {
+  const out = new Set<string>();
+  for (const value of [member.id, ...(member.aliases ?? [])]) {
+    for (const candidate of idCandidates(value)) out.add(candidate);
+  }
+  return [...out];
+}
+
 /**
  * Encontra o membro referido por uma tag: id completo, parte local do JID,
- * só dígitos (número), nome completo ou primeiro nome. Devolve undefined se
- * a tag não corresponder a ninguém conhecido.
+ * só dígitos (número), aliases conhecidos (PN/LID), nome completo ou primeiro
+ * nome. Devolve undefined se a tag não corresponder a ninguém conhecido.
+ * O id canónico tem prioridade sobre aliases, e ambos sobre o nome.
  */
 export function resolveMention(
   handle: string,
@@ -96,6 +106,10 @@ export function resolveMention(
   for (const member of members) {
     const ids = idCandidates(member.id);
     if (wanted.some((w) => ids.includes(w))) return member;
+  }
+  for (const member of members) {
+    const aliases = (member.aliases ?? []).flatMap((alias) => idCandidates(alias));
+    if (aliases.length && wanted.some((w) => aliases.includes(w))) return member;
   }
   const wantedNames = [fold(handle), fold(handle.replace(/^@/, ""))];
   for (const member of members) {
@@ -108,25 +122,32 @@ export function resolveMention(
 
 /** Texto visível da tag: nome próprio do membro conhecido, senão o handle cru. */
 export function mentionLabel(handle: string, member?: GroupMember): string {
-  const name = member ? firstName(member.name) || member.name : "";
-  return `@${name || handle.replace(/^@/, "")}`;
+  const rawName = member ? (firstName(member.name) || member.name).trim() : "";
+  // Nomes escolhidos podem já incluir o @ (ex.: @username): nunca duplicar.
+  const name = rawName.replace(/^@+/, "").trim();
+  const display = name && name !== "?" ? name : handle.replace(/^@+/, "");
+  return `@${display}`;
 }
 
 /**
  * Diretório de menções: membros do grupo (se existirem) + DMs visíveis, para
  * uma tag `@número`/`@id` continuar resolúvel mesmo em DMs ou quando o membro
- * não veio na lista do grupo. DMs cujo id já coincide com um membro não
- * duplicam.
+ * não veio na lista do grupo. Preserva `nameSource`/`aliases` dos membros;
+ * DMs entram com `aliases` vazios. DMs cujo id (ou alias) já coincide com um
+ * membro não duplicam.
  */
 export function mentionDirectory(
   members: readonly GroupMember[],
   conversations: readonly Conversation[],
   hiddenIds?: readonly string[],
 ): GroupMember[] {
-  const out: GroupMember[] = [...members];
+  const out: GroupMember[] = members.map((member) => ({
+    ...member,
+    ...(member.aliases ? { aliases: [...member.aliases] } : {}),
+  }));
   const hidden = new Set(hiddenIds ?? []);
   const seen = new Set<string>();
-  for (const member of out) for (const key of idCandidates(member.id)) seen.add(key);
+  for (const member of out) for (const key of memberCandidates(member)) seen.add(key);
   for (const conversation of conversations) {
     if (conversation.kind !== "dm" || hidden.has(conversation.id)) continue;
     const id = conversation.externalId?.trim();
@@ -142,6 +163,7 @@ export function mentionDirectory(
       tone: conversation.tone ?? memberTone(id),
       ...(conversation.avatarUrl ? { avatarUrl: conversation.avatarUrl } : {}),
       isSelf: false,
+      aliases: [],
     });
   }
   return out;

@@ -119,6 +119,12 @@ function LightboxBody({
   const [dragging, setDragging] = useState(false);
   const imageFailed = resolvedUrl != null && failedUrl === resolvedUrl;
   const usableUrl = resolvedUrl && !imageFailed ? resolvedUrl : undefined;
+  // O <img> fica invisível até haver dimensões naturais E palco medido: sem
+  // isto, enquanto a imagem carrega (ou antes do onLoad fazer commit), o
+  // elemento sem width/height e com `max-w-none` aparecia no tamanho natural
+  // gigante e só depois saltava para o ajuste — o "flash" ao abrir o anexo.
+  const naturalKnown = natural != null && natural.width > 0 && natural.height > 0;
+  const imageReady = Boolean(usableUrl && naturalKnown && stage && stage.width > 0 && stage.height > 0);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
@@ -452,7 +458,7 @@ function LightboxBody({
         )}
       >
         <div className="absolute inset-0 flex items-center justify-center">
-          {usableUrl ? (
+          {usableUrl && (
             <img
               src={upscaled?.url ?? usableUrl}
               alt={image.name}
@@ -461,20 +467,30 @@ function LightboxBody({
                 if (upscaled) return;
                 const el = event.currentTarget;
                 if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                  setNatural({ width: el.naturalWidth, height: el.naturalHeight });
+                  setNatural((prev) =>
+                    prev &&
+                    prev.width === el.naturalWidth &&
+                    prev.height === el.naturalHeight
+                      ? prev
+                      : { width: el.naturalWidth, height: el.naturalHeight },
+                  );
                 }
               }}
               onError={() => setFailedUrl(usableUrl)}
-              className="max-w-none shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
+              className={cn(
+                "max-w-none shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.55)]",
+                !imageReady && "invisible",
+              )}
               style={{
-                width: baseWidth || undefined,
-                height: baseHeight || undefined,
+                width: imageReady ? baseWidth : undefined,
+                height: imageReady ? baseHeight : undefined,
                 transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
                 transition: reduceMotion || dragging ? "none" : "transform 110ms ease-out",
               }}
             />
-          ) : (
-            <span className="flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-white/75">
+          )}
+          {!imageReady && (
+            <span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-white/75">
               <ImageIcon
                 className={cn(
                   "size-6 text-white/60",
@@ -490,7 +506,7 @@ function LightboxBody({
                   <span>{t("people.filesPreviewUnavailable")}</span>
                   <button
                     type="button"
-                    className="focus-aura text-[11.5px] font-semibold text-white/85 underline"
+                    className="focus-aura pointer-events-auto text-[11.5px] font-semibold text-white/85 underline"
                     onClick={retryImage}
                   >
                     {t("chat.tryAgain")}

@@ -13,6 +13,7 @@ import {
   readWatermarks,
   receiptStatusFor,
   resolveAuthor,
+  visibleMessageText,
 } from "./groupChat.ts";
 
 const members = [
@@ -80,6 +81,10 @@ const normalized = groupMembers(group);
 assert.equal(normalized.length, 5);
 assert.equal(normalized[0].isSelf, true);
 assert.equal(normalized[2].initials, "TA");
+const normalizedLocal = groupMembers(group, "Sérgio Gabriel");
+assert.equal(normalizedLocal[0].name, "Sérgio Gabriel", "self usa o nome local");
+assert.equal(normalizedLocal[0].initials, "SG");
+assert.equal(normalizedLocal[1].name, "Sofia Ribeiro", "outros membros ficam iguais");
 assert.ok(normalized.every((m) => typeof m.tone === "string"));
 assert.equal(groupMembers({ members: undefined }).length, 0);
 assert.equal(memberInitials("Sofia Ribeiro"), "SR");
@@ -224,6 +229,98 @@ assert.equal(
 assert.equal(
   conversationSubtitle({ ...group, members: undefined, subtitle: "Slack · group" }, "Grupo", (n) => `${n} membros`),
   "Grupo",
+);
+
+// --- nameSource / aliases (WhatsApp PN/LID) ---------------------------------
+const waMembers = groupMembers({
+  members: [
+    {
+      id: "351900000001@s.whatsapp.net",
+      name: "Ana",
+      nameSource: "profile",
+      aliases: [
+        " 97371337810077@lid ",
+        "",
+        "97371337810077@lid",
+        "351900000001@s.whatsapp.net",
+        42,
+      ],
+    },
+    {
+      id: "351900000002@s.whatsapp.net",
+      name: "Bruno",
+      nameSource: "contact",
+    },
+    {
+      id: "self@s.whatsapp.net",
+      name: "Eu",
+      isSelf: true,
+      nameSource: "turbo",
+      aliases: [],
+    },
+  ],
+});
+assert.equal(waMembers[0].nameSource, "profile");
+assert.deepEqual(waMembers[0].aliases, [
+  "351900000001@s.whatsapp.net",
+  "97371337810077@lid",
+]);
+assert.equal(waMembers[1].nameSource, "contact");
+assert.equal(waMembers[1].aliases, undefined);
+assert.equal(waMembers[2].nameSource, undefined);
+assert.equal(waMembers[2].aliases, undefined);
+
+// Autor por alias LID/JID (com sufixo de dispositivo), nome canónico.
+assert.equal(
+  resolveAuthor({ authorId: "97371337810077@lid", authorName: "?" }, waMembers).name,
+  "Ana",
+);
+assert.equal(
+  resolveAuthor({ authorId: "351900000001:3@s.whatsapp.net", authorName: "?" }, waMembers).name,
+  "Ana",
+);
+assert.equal(
+  resolveAuthor({ authorId: "351900000002@s.whatsapp.net", authorName: "?" }, waMembers).name,
+  "Bruno",
+);
+// Pesquisa de membros encontra pelo alias.
+assert.deepEqual(
+  filterMembers(waMembers, "97371337810077").map((m) => m.id),
+  ["351900000001@s.whatsapp.net"],
+);
+// DM por alias: conversa guardada com o LID encontra o membro canónico PN.
+assert.equal(
+  findDirectConversation(waMembers[0], group, [dm("97371337810077@lid")])?.id,
+  "simulator:97371337810077@lid",
+);
+
+// --- Placeholders antigos de anexo no texto --------------------------------
+assert.equal(
+  visibleMessageText({ text: "CIOP.gp", attachments: [{ name: "CIOP.gp" }] }),
+  "📎 CIOP.gp",
+);
+assert.equal(
+  visibleMessageText({ text: "  [ciop.gp]  ", attachments: [{ name: "CIOP.gp" }] }),
+  "📎 CIOP.gp",
+);
+assert.equal(
+  visibleMessageText({
+    text: "segue em anexo",
+    attachments: [{ name: "CIOP.gp" }],
+  }),
+  "segue em anexo",
+);
+assert.equal(visibleMessageText({ text: "[CIOP.gp]" }), undefined);
+assert.equal(visibleMessageText({ text: "CIOP.gp" }), "CIOP.gp");
+assert.equal(
+  groupPreviewText(
+    msg("d7", "in", {
+      text: "[CIOP.gp]",
+      attachments: [{ name: "CIOP.gp", meta: "ZIP · 80 KB" }],
+    }),
+    normalized,
+  ),
+  "Sofia: 📎 CIOP.gp",
 );
 
 console.log("groupChat: OK");

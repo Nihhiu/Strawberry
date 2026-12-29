@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Image as ImageIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Image as ImageIcon, Loader2 } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
 import { useInView } from "../../../lib/media/useInView";
@@ -145,6 +145,10 @@ export function BubbleImage({
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  // Depois de «Tentar novamente» mostramos o estado a tentar durante alguns
+  // segundos, mesmo que a resolução falhe imediatamente — sem piscar o botão.
+  const [retrying, setRetrying] = useState(false);
+  const retryTimerRef = useRef<number | undefined>(undefined);
   const { t } = useI18n();
   const { ref: viewRef, inView } = useInView<HTMLButtonElement>();
   const media = useResolvedMediaUrl(attachment.url, {
@@ -161,37 +165,63 @@ export function BubbleImage({
   const retry = () => {
     setFailed(false);
     setLoadedSrc(null);
+    setRetrying(true);
     setRetryNonce((n) => n + 1);
     media.retry();
+    window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = undefined;
+      setRetrying(false);
+    }, 2000);
   };
 
-  // Sem URL (bytes perdidos ao persistir) ou preview que falhou: a bolha
-  // mantém a caixa/aspeto da imagem como se tivesse enviado — nunca colapsa
-  // para um chip de texto.
-  const placeholder = (showRetry: boolean, message?: string) => (
+  useEffect(
+    () => () => {
+      window.clearTimeout(retryTimerRef.current);
+    },
+    [],
+  );
+
+  // Sem URL (bytes perdidos ao persistir) ou preview que falhou/tentativa a
+  // decorrer: placeholder compacto, sem herdar a proporção da imagem.
+  const placeholder = (showRetry: boolean, message?: string, trying = false) => (
     <span
       ref={viewRef}
-      className={`relative block ${boxWidth} overflow-hidden rounded-[12px] bg-inset`}
-      style={{ aspectRatio }}
+      className="flex w-[min(248px,62vw)] max-w-full items-center gap-2.5 rounded-[12px] bg-inset px-2.5 py-2"
       role="img"
       aria-label={t("chat.imageAria", { name: attachment.name })}
     >
-      <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center">
-        <ImageIcon className="size-5 text-ink-muted" aria-hidden />
-        <span className="max-w-full truncate text-[11px] font-medium text-ink-secondary">
+      <span
+        className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-panel/70"
+        aria-hidden
+      >
+        {trying ? (
+          <Loader2 className="size-[18px] animate-spin text-ink-muted" />
+        ) : (
+          <ImageIcon className="size-[18px] text-ink-muted" />
+        )}
+      </span>
+      <span className="min-w-0 flex-1 text-left" aria-live={trying ? "polite" : undefined}>
+        <span className="block truncate text-[11.5px] font-medium leading-snug text-ink-secondary">
           {attachment.name}
         </span>
-        {showRetry ? (
+        {trying ? (
+          <span className="mt-0.5 block truncate text-[11px] font-medium leading-snug text-ink-muted">
+            {t("chat.tryingAgain")}
+          </span>
+        ) : showRetry ? (
           <button
             type="button"
-            className="focus-aura text-[11px] font-semibold text-ink-secondary underline"
+            className="focus-aura mt-0.5 inline-block text-[11px] font-semibold leading-snug text-ink-secondary underline decoration-ink-muted/50 underline-offset-2 hover:text-ink"
             aria-label={t("chat.retryImageAria", { name: attachment.name })}
             onClick={retry}
           >
             {t("chat.tryAgain")}
           </button>
         ) : message ? (
-          <span className="max-w-full truncate text-[10.5px] text-ink-muted">{message}</span>
+          <span className="mt-0.5 block truncate text-[10.5px] leading-snug text-ink-muted">
+            {message}
+          </span>
         ) : null}
       </span>
     </span>
@@ -199,7 +229,8 @@ export function BubbleImage({
 
   if (!attachment.url) return placeholder(false);
   if (media.status === "too-large") return placeholder(false, t("people.filesPreviewUnavailable"));
-  if (media.status === "failed" || failed) return placeholder(true);
+  if (retrying && !resolvedUrl) return placeholder(false, undefined, true);
+  if (!retrying && (media.status === "failed" || failed)) return placeholder(true);
   if (!resolvedUrl) {
     // Ainda a resolver (`idle`/`loading`): mesma caixa com shimmer, sem
     // disparar decode nem mostrar imagem partida.

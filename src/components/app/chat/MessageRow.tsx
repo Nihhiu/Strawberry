@@ -24,11 +24,13 @@ import {
 } from "../../../lib/messageMotion";
 import { Avatar } from "../../ui/Avatar";
 import { MessageToolbar, type ToolbarAction } from "../../ui/MessageToolbar";
+import { PhoneText } from "../../ui/PhoneText";
 import type { LightboxImage } from "./BubbleImage";
 import { MAX_LAZY_MEDIA_BYTES } from "../../../lib/media/attachmentMedia";
 import { saveAttachmentAsSticker } from "../../../lib/stickers/saveAsStickerToast";
 import { MessageBubble, isImageAttachment, isStickerAttachment, isVideoAttachment } from "./MessageBubble";
 import { MessageMeta, messageMetaLabel } from "./MessageMeta";
+import { ChosenNameIcon } from "./MemberRoleIcon";
 
 function isDeletedMessage(message: Message) {
   return message.deleted || message.text === "[mensagem apagada]";
@@ -162,6 +164,7 @@ export interface MessageRowProps {
   /** Diretório de menções: membros do grupo + DMs visíveis. */
   mentionMembers?: readonly GroupMember[];
   onMentionClick?: (handle: string, member: GroupMember | undefined, anchor: DOMRect) => void;
+  onAuthorClick?: (member: GroupMember, anchor: DOMRect) => void;
   onReact: (message: Message) => void;
   onReply: (message: Message) => void;
   onTogglePin: (message: Message) => void;
@@ -202,6 +205,7 @@ export const MessageRow = memo(function MessageRow({
   receiptStatus,
   mentionMembers,
   onMentionClick,
+  onAuthorClick,
   onReact,
   onReply,
   onTogglePin,
@@ -547,12 +551,32 @@ export const MessageRow = memo(function MessageRow({
             >
               <div className="flex w-14 shrink-0 justify-center">
                 {discordHeader && discordAuthor ? (
-                  <Avatar
-                    initials={discordAuthor.initials}
-                    size="lg"
-                    tone={discordAuthor.tone}
-                    src={discordAuthor.avatarUrl}
-                  />
+                  onAuthorClick ? (
+                    <button
+                      type="button"
+                      onClick={(event) =>
+                        onAuthorClick(discordAuthor, event.currentTarget.getBoundingClientRect())
+                      }
+                      aria-label={t("chat.openMemberProfileAria", { name: discordAuthor.name })}
+                      aria-haspopup="dialog"
+                      data-profile-trigger={`member:${discordAuthor.id}`}
+                      className="focus-aura rounded-full"
+                    >
+                      <Avatar
+                        initials={discordAuthor.initials}
+                        size="lg"
+                        tone={discordAuthor.tone}
+                        src={discordAuthor.avatarUrl}
+                      />
+                    </button>
+                  ) : (
+                    <Avatar
+                      initials={discordAuthor.initials}
+                      size="lg"
+                      tone={discordAuthor.tone}
+                      src={discordAuthor.avatarUrl}
+                    />
+                  )
                 ) : (
                   <span
                     aria-hidden="true"
@@ -565,8 +589,29 @@ export const MessageRow = memo(function MessageRow({
               <div className="flex min-w-0 flex-1 flex-col items-start">
                 {discordHeader && (
                   <div className="mb-0.5 flex max-w-full flex-wrap items-baseline gap-x-2">
-                    <span className="truncate text-[15px] font-semibold leading-snug text-ink">
-                      {discordName}
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                      {onAuthorClick && discordAuthor ? (
+                        <button
+                          type="button"
+                          onClick={(event) =>
+                            onAuthorClick(discordAuthor, event.currentTarget.getBoundingClientRect())
+                          }
+                          aria-label={t("chat.openMemberProfileAria", { name: discordAuthor.name })}
+                          aria-haspopup="dialog"
+                          data-profile-trigger={`member:${discordAuthor.id}`}
+                          className="focus-aura min-w-0 max-w-full truncate rounded text-left text-[15px] font-semibold leading-snug text-ink"
+                        >
+                          <PhoneText value={discordName ?? ""} />
+                        </button>
+                      ) : (
+                        <span className="min-w-0 max-w-full truncate text-[15px] font-semibold leading-snug text-ink">
+                          <PhoneText value={discordName ?? ""} />
+                        </span>
+                      )}
+                      {discordAuthor &&
+                        !discordAuthor.isSelf &&
+                        (discordAuthor.nameSource === "profile" ||
+                          discordAuthor.nameSource === "fallback") && <ChosenNameIcon />}
                     </span>
                     <span className="whitespace-nowrap text-[11px] leading-none text-ink-muted">
                       {discordDate}
@@ -629,16 +674,36 @@ export const MessageRow = memo(function MessageRow({
             >
               {senderIdentity &&
                 (showSenderAvatar ? (
-                  <span className="flex w-6 shrink-0 justify-center pt-4" aria-hidden="true">
-                    <Avatar
-                      initials={senderIdentity.initials}
-                      size="xs"
-                      tone={senderIdentity.tone}
-                      src={senderIdentity.avatarUrl}
-                    />
-                  </span>
+                  onAuthorClick ? (
+                    <button
+                      type="button"
+                      onClick={(event) =>
+                        onAuthorClick(senderIdentity, event.currentTarget.getBoundingClientRect())
+                      }
+                      aria-label={t("chat.openMemberProfileAria", { name: senderIdentity.name })}
+                      aria-haspopup="dialog"
+                      data-profile-trigger={`member:${senderIdentity.id}`}
+                      className="focus-aura flex w-6 shrink-0 justify-center rounded-full pt-4"
+                    >
+                      <Avatar
+                        initials={senderIdentity.initials}
+                        size="xs"
+                        tone={senderIdentity.tone}
+                        src={senderIdentity.avatarUrl}
+                      />
+                    </button>
+                  ) : (
+                    <span className="flex w-6 shrink-0 justify-center pt-4" aria-hidden="true">
+                      <Avatar
+                        initials={senderIdentity.initials}
+                        size="xs"
+                        tone={senderIdentity.tone}
+                        src={senderIdentity.avatarUrl}
+                      />
+                    </span>
+                  )
                 ) : (
-                  // Mantém a gutter nas bolhas seguradas da mesma série.
+                  // Mantém a gutter nas bolhas seguidas da mesma série.
                   <span className="w-6 shrink-0" aria-hidden="true" />
                 ))}
               <div
@@ -648,8 +713,28 @@ export const MessageRow = memo(function MessageRow({
                 )}
               >
                 {senderIdentity && !groupedWithPrev && (
-                  <span className="mb-1 max-w-full truncate px-1 text-[12px] font-semibold leading-none text-ink-secondary">
-                    {senderIdentity.name}
+                  <span className="mb-1 flex max-w-full items-center gap-1">
+                    {onAuthorClick ? (
+                      <button
+                        type="button"
+                        onClick={(event) =>
+                          onAuthorClick(senderIdentity, event.currentTarget.getBoundingClientRect())
+                        }
+                        aria-label={t("chat.openMemberProfileAria", { name: senderIdentity.name })}
+                        aria-haspopup="dialog"
+                        data-profile-trigger={`member:${senderIdentity.id}`}
+                        className="focus-aura min-w-0 max-w-full truncate rounded px-1 text-left text-[12px] font-semibold leading-none text-ink-secondary transition-colors hover:text-ink"
+                      >
+                        <PhoneText value={senderIdentity.name} />
+                      </button>
+                    ) : (
+                      <span className="min-w-0 max-w-full truncate px-1 text-[12px] font-semibold leading-none text-ink-secondary">
+                        <PhoneText value={senderIdentity.name} />
+                      </span>
+                    )}
+                    {!senderIdentity.isSelf &&
+                      (senderIdentity.nameSource === "profile" ||
+                        senderIdentity.nameSource === "fallback") && <ChosenNameIcon />}
                   </span>
                 )}
                 <MessageToolbar

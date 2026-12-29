@@ -16,6 +16,7 @@ export const MAX_LAZY_MEDIA_BYTES = 256 * 1024 * 1024;
 const RESOLVED_MAX_ENTRIES = 512;
 const resolved = new Map<string, string>();
 const inFlight = new Map<string, Promise<string | undefined>>();
+const warnedFailures = new Set<string>();
 
 export function isMediaProxyUrl(url: string | undefined): boolean {
   return !!url && url.startsWith(MEDIA_PROXY_PREFIX);
@@ -103,7 +104,11 @@ export function resolveMediaProxyUrl(url: string): Promise<string | undefined> {
       const out = staged.version != null ? `${base}${base.includes("?") ? "&" : "?"}v=${staged.version}` : base;
       rememberResolved(url, out);
       return out;
-    } catch {
+    } catch (error) {
+      if (!warnedFailures.has(url)) {
+        warnedFailures.add(url);
+        console.warn(`[media] falha ao resolver ${parsed.mediaId} da conta ${parsed.accountId}`, error);
+      }
       return undefined;
     } finally {
       inFlight.delete(url);
@@ -117,6 +122,7 @@ export function clearResolvedMediaUrls(runtimeId?: string): void {
   if (runtimeId === undefined) {
     resolved.clear();
     inFlight.clear();
+    warnedFailures.clear();
     return;
   }
   const prefix = `${MEDIA_PROXY_PREFIX}${encodeURIComponent(runtimeId)}/`;
@@ -125,5 +131,8 @@ export function clearResolvedMediaUrls(runtimeId?: string): void {
   }
   for (const key of Array.from(inFlight.keys())) {
     if (key.startsWith(prefix)) inFlight.delete(key);
+  }
+  for (const key of Array.from(warnedFailures)) {
+    if (key.startsWith(prefix)) warnedFailures.delete(key);
   }
 }

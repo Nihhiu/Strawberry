@@ -62,6 +62,14 @@ type ThemeState = {
 > tracking largo por cima de títulos, secções ou grupos. Não existe `.eyebrow`
 > nem `--text-eyebrow`; usa texto normal em caixa de frase.
 
+> **Sinais visuais (ícone + tooltip).** Um glifo convencional substitui texto
+> redundante em papéis, estados e ações binárias (coroa de proprietário, escudo
+> de administrador, megafone de comunicados, sino de silenciado). O ícone leva
+> sempre `Tooltip` do DS e nome acessível (`role="img"` + `aria-label` ou
+> `sr-only`); nunca `title` nativo. Ícones interativos têm alvo ≥ 32 px. Ações
+> de navegação, destrutivas, primárias e controlos que precisam de rótulo
+> (voltar, arquivar, silenciar) mantêm o texto visível.
+
 Mapeamento principal (`@theme inline`):
 
 | Utilidade Tailwind | Variável semântica | Light | Dark |
@@ -71,6 +79,7 @@ Mapeamento principal (`@theme inline`):
 | `bg-inset` | `--surface-inset` | `#F2EBE6` | `#191317` |
 | `bg-sidebar` | `--surface-sidebar` | `#1A1418` | `#110C0F` |
 | `bg-sidebar-raised` | `--surface-sidebar-raised` | `#2A1F24` | `#2A1F24` |
+| `border-sidebar-line` | `--sidebar-border` | `#FFFFFF14` | `#FFFFFF0A` |
 | `border-line` | `--border-subtle` | `#EFE5DF` | `#352930` |
 | `border-line-soft` | `--border-soft` | `#E8DCD6` | `#3A2E33` |
 | `text-ink` | `--text-primary` | `#1C1518` | `#FBF7F4` |
@@ -344,6 +353,31 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   pesquisa e pins); dois modos — *Detalhes* (enviada, editada, reações, leitura) e
   *Histórico de edições* (clique em “Edited” no meta). Mostra apenas eventos guardados
   localmente, sem inventar autores nem horas de recibos ausentes. Timestamps em Geist Mono.
+- Detalhes de grupo/comunidade (`ContactDrawer`): cabeçalho com avatar, título,
+  meta, descrição e fecho (X) com tooltip; o cartão da comunidade no modo grupo é
+  compacto (mosaico, nome, contagem e chevron, sem a descrição da comunidade).
+  A vista (grupo/comunidade) faz fade por baixo de um **voo de identidade**
+  (`GroupMorphHero`): o avatar e o título do grupo viajam por cima, sem
+  desaparecer, entre o cabeçalho (avatar 56 px sem badge, título 17 px) e a linha
+  da comunidade (avatar 32 px com badge, título 12.5 px), em 380 ms
+  `cubic-bezier(0.16, 1, 0.3, 1)`. Abrir a comunidade, voltar ao grupo e escolher
+  qualquer grupo da lista usam o mesmo voo; origem/destino são medidos no DOM
+  (`data-hero-avatar`, `data-hero-title`, `data-hero-row`), a identidade real fica
+  `invisible` enquanto o hero está por cima e o conteúdo da nova vista entra
+  140 ms depois (220 ms) para não competir com o voo. A linha ativa é trazida
+  para a área visível por scroll antes de medir o destino. Sem destino (ex.: tab
+  Ficheiros) ou com a origem fora da área visível, cai para o fade simples. O
+  `ContactDrawer` recebe a conversa urgente de `ConversationView` (não a
+  `displayedConversation` adiada) para o cabeçalho do grupo escolhido existir no
+  primeiro frame. As tabs Info/Ficheiros
+  usam um painel único controlado (`role="tabpanel"` com `aria-controls` nos
+  triggers) para ter saída (100 ms) e entrada (280 ms), em vez do `TabsContent`
+  que desmonta de imediato. O rodapé de ações é fixo (fora da zona scrollável):
+  «Arquivar conversa» no modo grupo/pessoa e «Voltar ao grupo» no modo
+  comunidade. Comunicados usam o megafone só com tooltip (`CommunityAnnounceIcon`,
+  partilhado com o painel do sidebar); «Marcar todos como lidos» é um `CheckCheck`
+  com tooltip no cabeçalho da lista. Em reduced motion: drawer com fade curto em
+  vez de mola/`x`, sem voo de identidade, e as vistas/tabs apenas com fade de 0.01 s.
 - Popover do `MessageToolbar`: `Popover.Content` anima com `.overlay-popover`
   (`popover-in` 180 ms / `popover-out` 130 ms, opacity + scale + translate por `data-side`) para
   o Radix Presence esperar a saída; em reduced motion a duração global fica em 0.01 ms.
@@ -382,6 +416,18 @@ e remover os fundos opacos do `html`/`body` ou expor o material nativo como `dat
   partilhado com o `ContextMenu`) limita a altura a
   `--radix-*-menu-content-available-height` com scroll vertical interno: listas longas
   mostram os itens que cabem no ecrã e fazem scroll do resto, sem sair do viewport.
+- Superfície escura opt-in (`surface="sidebar"`): `DropdownContent`/`DropdownItem`/`DropdownLabel`/
+  `DropdownSeparator`/`DropdownItemShell` usam `bg-sidebar`, `border-sidebar-line`,
+  `text-sidebar-ink*` e highlight `bg-sidebar-raised` — nos dois temas a mesma superfície
+  ameixa da sidebar (no claro `#1A1418`), usada pelos menus de comunidades e pelo
+  `PersonChatSwitcher`. O painel de comunidades do sidebar usa `.sidebar-popover` +
+  `.dropdown-popover` (wrapper com `drop-shadow` de `--shadow-float-drop`, sem
+  `shadow-float` no content), `max-height: min(520px, available)`, clip-path/cascata
+  de 240/150 ms e reduced motion. A seleção das linhas dos painéis de chats
+  (comunidades e `PersonChatSwitcher`) replica a linha ativa da sidebar (pill
+  `bg-sidebar-raised` + realce interior + barra Aurora berry à esquerda + título
+  `text-rose`), sem check; trocar de chat mantém o painel/menu aberto.
+  `--color-sidebar-line` mapeia `--sidebar-border`.
 - Popover de emojis do composer: tablist manual igual à do Schedule (324 px,
   igual nos dois separadores) por cima da grelha — troca Emoji<->Stickers com
   altura medida animada (280 ms expo-out) e crossfade scale/blur, como

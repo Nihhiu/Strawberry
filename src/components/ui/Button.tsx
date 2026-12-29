@@ -1,5 +1,5 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ComponentPropsWithRef, ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { Tooltip, type TooltipAlign, type TooltipSide } from "./Tooltip";
 
@@ -37,7 +37,7 @@ const button = cva(
   },
 );
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
+export type ButtonProps = ComponentPropsWithRef<"button"> &
   VariantProps<typeof button> & {
     tooltip?: ReactNode;
     tooltipSide?: TooltipSide;

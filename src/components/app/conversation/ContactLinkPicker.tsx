@@ -5,6 +5,7 @@ import type { Conversation } from "../../../lib/providers/types";
 import { ConversationAvatar } from "../ChatAvatars";
 import { IconButton } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { PhoneText, WithPhoneFlags } from "../../ui/PhoneText";
 
 /**
  * Seletor pesquisável para «Associar conversa»: lista as outras conversas DM
@@ -85,11 +86,15 @@ export function ContactLinkPicker({
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-medium leading-tight text-ink">
-                      {c.title}
+                      <PhoneText value={c.title} />
                     </span>
                     <span className="mt-0.5 block truncate text-[10.5px] leading-tight text-ink-muted">
                       {c.platformName}
-                      {personName ? ` · ${t("people.pickerInPerson", { name: personName })}` : ""}
+                      {personName ? (
+                        <WithPhoneFlags text={` · ${t("people.pickerInPerson", { name: personName })}`} />
+                      ) : (
+                        ""
+                      )}
                     </span>
                   </span>
                 </button>

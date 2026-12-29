@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 import { cn } from "../../lib/cn";
 import { providerIconSrc } from "../../lib/extensions/icons";
 import type { PersonAvatarView } from "../../lib/people";
-import { PLATFORMS, type Conversation } from "../../lib/providers/types";
+import { PLATFORMS, type SpaceRef, type Conversation } from "../../lib/providers/types";
 import { useAppStore } from "../../lib/store";
 import { Avatar, type AvatarSize } from "../ui/Avatar";
 import { ProviderIcon } from "../ui/ProviderIcon";
@@ -164,6 +164,104 @@ export function ConversationAvatar({
           className={cn("absolute -bottom-px -right-px border-[1.6px]", ringClassName, badgeClassName)}
         />
       )}
+    </span>
+  );
+}
+
+const AVATAR_PX: Record<AvatarSize, number> = {
+  xs: 24,
+  sm: 28,
+  row: 32,
+  md: 36,
+  lg: 40,
+  header: 44,
+  xl: 56,
+  "2xl": 80,
+};
+
+function spaceInitials(title: string): string {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0]?.slice(0, 2) ?? "?").toUpperCase();
+}
+
+/**
+ * Avatar da comunidade: foto da comunidade quando existe; senão mosaico 2×2
+ * com os avatares dos primeiros subgrupos (azulejos vazios quando faltam).
+ * Um só badge de plataforma (todos partilham a mesma).
+ */
+export function SpaceMosaicAvatar({
+  groups,
+  space,
+  size = "row",
+  badgeSize = 14,
+  ringClassName = "border-panel",
+  className,
+  showPlatformBadge = true,
+}: {
+  groups: readonly Conversation[];
+  space?: SpaceRef;
+  size?: AvatarSize;
+  badgeSize?: number;
+  ringClassName?: string;
+  className?: string;
+  showPlatformBadge?: boolean;
+}) {
+  const source = groups[0];
+  const px = AVATAR_PX[size];
+  const badge = showPlatformBadge && source && (
+    <PlatformBadge
+      conversation={source}
+      size={badgeSize}
+      className={cn("absolute -bottom-px -right-px border-[1.6px]", ringClassName)}
+    />
+  );
+  if (space?.avatarUrl) {
+    return (
+      <span className={cn("relative inline-flex shrink-0", className)}>
+        <Avatar initials={spaceInitials(space.title)} size={size} src={space.avatarUrl} />
+        {badge}
+      </span>
+    );
+  }
+  if (groups.length === 1) {
+    return (
+      <span className={cn("relative inline-flex shrink-0", className)}>
+        <Avatar
+          initials={groups[0].initials}
+          size={size}
+          tone={groups[0].tone}
+          src={groups[0].avatarUrl}
+        />
+        {badge}
+      </span>
+    );
+  }
+  const tiles = groups.slice(0, 4);
+  const empty = Math.max(0, 4 - tiles.length);
+  return (
+    <span className={cn("relative inline-flex shrink-0", className)}>
+      <span
+        aria-hidden
+        className="grid grid-cols-2 gap-px overflow-hidden rounded-full bg-line"
+        style={{ width: px, height: px }}
+      >
+        {tiles.map((g) => (
+          <Avatar
+            key={g.id}
+            initials={g.initials}
+            size="xs"
+            tone={g.tone}
+            src={g.avatarUrl}
+            className="size-full min-w-0"
+            style={{ width: "100%", height: "100%", borderRadius: 0, fontSize: Math.max(6, px * 0.16) }}
+          />
+        ))}
+        {Array.from({ length: empty }).map((_, i) => (
+          <span key={`empty-${i}`} className="size-full bg-inset" />
+        ))}
+      </span>
+      {badge}
     </span>
   );
 }

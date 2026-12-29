@@ -34,6 +34,12 @@ export function htmlLang(language: Language): string {
 }
 
 /** Iniciais dinâmicas a partir do nome definido no onboarding/Settings. */
+/** Nome local do utilizador, quando definido (ignora os pronomes por omissão). */
+export function resolvedSelfName(name: string | undefined): string {
+  const trimmed = name?.trim() ?? "";
+  return trimmed && !["You", "Você", "Eu"].includes(trimmed) ? trimmed : "";
+}
+
 export function nameInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";

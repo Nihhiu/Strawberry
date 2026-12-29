@@ -76,6 +76,14 @@ export function HighlightedMessageText({
           type="button"
           className="message-mention"
           aria-label={member ? `@${member.name}` : label}
+          aria-haspopup={onMentionClick ? "dialog" : undefined}
+          data-profile-trigger={
+            onMentionClick
+              ? member
+                ? `member:${member.id}`
+                : `handle:${handle}`
+              : undefined
+          }
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();

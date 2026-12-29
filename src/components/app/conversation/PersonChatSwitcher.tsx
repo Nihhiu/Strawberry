@@ -4,30 +4,40 @@ import { isConversationArchived } from "../../../lib/people";
 import type { Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { Badge } from "../../ui/Badge";
+import { cn } from "../../../lib/cn";
 import {
   Dropdown,
   DropdownContent,
-  DropdownItem,
+  DropdownItemShell,
   DropdownLabel,
   DropdownTrigger,
 } from "../../ui/Dropdown";
+import { PhoneText } from "../../ui/PhoneText";
 import { ConversationAvatar } from "../ChatAvatars";
+import { SIDEBAR_CHAT_ROW_BAR_CLASS, sidebarChatRowClass } from "./sidebarChatRow";
 
 /**
  * Seletor compacto de conversas da pessoa no header da conversa ativa (só
  * quando a pessoa tem 2+ conversas ligadas). Cada item mostra o avatar e a
  * plataforma da própria conversa e as não-lidas; escolher troca de conversa
- * sem perder o contexto da pessoa.
+ * sem perder o contexto da pessoa e mantém o menu aberto. Usa a mesma
+ * superfície escura e a mesma seleção-padrão de chat da sidebar que o painel
+ * de comunidades, para os dois switchers do header serem visualmente irmãos.
  */
 export function PersonChatSwitcher({
   conversation,
   linked,
   personName,
+  switcherOpen,
+  onSwitcherOpenChange,
 }: {
   conversation: Conversation;
   /** Conversas ligadas da pessoa (2+), por ordem de ligação. */
   linked: Conversation[];
   personName: string;
+  /** Estado controlado elevado ao ConversationView para sobreviver à troca de chat. */
+  switcherOpen: boolean;
+  onSwitcherOpenChange: (open: boolean) => void;
 }) {
   const { t } = useI18n();
   const selectConversation = useAppStore((s) => s.selectConversation);
@@ -35,14 +45,15 @@ export function PersonChatSwitcher({
   if (linked.length < 2) return null;
 
   const otherUnread = linked.some((c) => c.id !== conversation.id && c.unread > 0);
+  const ariaLabel = t("people.switcherAria", { count: linked.length });
 
   return (
-    <Dropdown>
+    <Dropdown open={switcherOpen} onOpenChange={onSwitcherOpenChange}>
       <DropdownTrigger asChild>
         <button
           type="button"
-          aria-label={t("people.switcherAria", { count: linked.length })}
-          className="focus-aura group relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line bg-panel/70 pl-2 pr-1.5 text-ink-secondary shadow-[0_1px_0_var(--glass-highlight)] transition-colors hover:border-line-soft hover:bg-inset hover:text-ink data-[state=open]:border-berry/30 data-[state=open]:bg-inset data-[state=open]:text-ink"
+          aria-label={ariaLabel}
+          className="focus-aura group relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-line bg-panel/70 pl-2 pr-1.5 text-ink-secondary shadow-[0_1px_0_var(--glass-highlight)] transition-colors hover:border-line-soft hover:bg-inset hover:text-ink data-[state=open]:border-berry/30 data-[state=open]:bg-inset data-[state=open]:text-ink sm:h-7"
         >
           <Users className="size-3.5" strokeWidth={1.9} aria-hidden />
           <span className="font-mono text-[10px] font-semibold leading-none tabular-nums">
@@ -61,32 +72,48 @@ export function PersonChatSwitcher({
           />
         </button>
       </DropdownTrigger>
-      <DropdownContent align="start" sideOffset={8} className="w-[276px]">
-        <DropdownLabel>{personName}</DropdownLabel>
+      <DropdownContent surface="sidebar" align="start" sideOffset={8} className="w-[276px]">
+        <DropdownLabel surface="sidebar">
+          <PhoneText value={personName} />
+        </DropdownLabel>
         {linked.map((c) => {
           const archived = isConversationArchived(c, overrides);
+          const selected = c.id === conversation.id;
           return (
-            <DropdownItem
+            <DropdownItemShell
               key={c.id}
-              selected={c.id === conversation.id}
-              onSelect={() => selectConversation(c.id)}
+              surface="sidebar"
+              data-selected={selected || undefined}
+              aria-current={selected ? "true" : undefined}
+              onSelect={(event) => {
+                // Trocar de conversa mantém o menu aberto, como nos painéis de chats.
+                event.preventDefault();
+                selectConversation(c.id);
+              }}
+              className={sidebarChatRowClass(selected)}
             >
-              <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                <ConversationAvatar
-                  conversation={c}
-                  size="sm"
-                  badgeSize={12}
-                  ringClassName="border-panel"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-semibold leading-tight">
-                    {c.title}
-                  </span>
-                  <span className="mt-0.5 block truncate text-[10.5px] font-normal leading-tight text-ink-secondary group-data-[highlighted]:text-ink">
-                    {c.platformName}
-                    {archived ? ` · ${t("people.chatArchived")}` : ""}
-                  </span>
+              {selected && <span aria-hidden className={SIDEBAR_CHAT_ROW_BAR_CLASS} />}
+              <ConversationAvatar
+                conversation={c}
+                size="sm"
+                badgeSize={12}
+                ringClassName="border-sidebar"
+              />
+              <span className="min-w-0 flex-1">
+                <span
+                  className={cn(
+                    "block truncate text-[12.5px] font-semibold leading-tight",
+                    selected ? "text-rose" : "text-sidebar-ink",
+                  )}
+                >
+                  <PhoneText value={c.title} />
                 </span>
+                <span className="mt-0.5 block truncate text-[11px] font-normal leading-snug text-sidebar-ink-secondary group-data-[highlighted]:text-sidebar-ink">
+                  {c.platformName}
+                  {archived ? ` · ${t("people.chatArchived")}` : ""}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center justify-end gap-1.5">
                 {c.unread > 0 && (
                   <Badge
                     variant="count"
@@ -96,7 +123,7 @@ export function PersonChatSwitcher({
                   </Badge>
                 )}
               </span>
-            </DropdownItem>
+            </DropdownItemShell>
           );
         })}
       </DropdownContent>

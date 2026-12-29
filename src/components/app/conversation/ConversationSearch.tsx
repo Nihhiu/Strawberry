@@ -7,14 +7,17 @@ import {
   type RefObject,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, ArrowUp, Info, Loader2, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Info, Loader2, Search, UserRound, X } from "lucide-react";
+import { displayMessageText } from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
+import { resolveAuthor, visibleMessageText, type GroupMember } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
 import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import type { Conversation, Message } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
 import { IconButton } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { PhoneText, WithPhoneFlags } from "../../ui/PhoneText";
 import { Tooltip } from "../../ui/Tooltip";
 import { HighlightedMessageText } from "../chat/HighlightedMessageText";
 import { messageMetaLabel } from "../chat/MessageMeta";
@@ -36,33 +39,81 @@ export interface SearchHit {
 
 /** Calcula todas as ocorrências por mensagem, preservando os índices do texto
  *  original para realçar sem alterar caracteres acentuados ou emoji. */
+function rangesInText(text: string, query: string): Array<[number, number]> {
+  const q = normalizeSearchText(query);
+  if (!q) return [];
+  let normalized = "";
+  const map: number[] = [];
+  let offset = 0;
+  for (const ch of Array.from(text)) {
+    const n = normalizeSearchText(ch);
+    for (let k = 0; k < n.length; k++) {
+      normalized += n[k];
+      map.push(offset);
+    }
+    offset += ch.length;
+  }
+  map.push(offset);
+  const ranges: Array<[number, number]> = [];
+  let from = 0;
+  for (;;) {
+    const start = normalized.indexOf(q, from);
+    if (start < 0) break;
+    const end = start + q.length;
+    ranges.push([map[start], map[end]]);
+    from = start + Math.max(1, q.length);
+  }
+  return ranges;
+}
+
 function findSearchHits(messages: Message[], query: string): SearchHit[] {
   const q = normalizeSearchText(query.trim());
   if (!q) return [];
   const hits: SearchHit[] = [];
   for (const message of messages) {
-    if (message.deleted || message.text === "[mensagem apagada]" || !message.text) continue;
-    let normalized = "";
-    const map: number[] = [];
-    let offset = 0;
-    for (const ch of Array.from(message.text)) {
-      const n = normalizeSearchText(ch);
-      for (let k = 0; k < n.length; k++) {
-        normalized += n[k];
-        map.push(offset);
-      }
-      offset += ch.length;
+    if (message.deleted || message.text === "[mensagem apagada]") continue;
+    // Placeholders antigos de anexo não são texto pesquisável/visível.
+    const text = displayMessageText(message);
+    if (!text) continue;
+    const ranges = rangesInText(text, q);
+    if (ranges.length > 0) hits.push({ messageId: message.id, ranges });
+  }
+  return hits;
+}
+
+function memberMatchesAuthor(author: GroupMember, filter: GroupMember): boolean {
+  const ids = new Set([filter.id, ...(filter.aliases ?? [])]);
+  if (ids.has(author.id)) return true;
+  return (author.aliases ?? []).some((alias) => ids.has(alias));
+}
+
+/**
+ * Mensagens de uma pessoa específica (mais recente primeiro no resultado).
+ * Com query vazia devolve todas as mensagens dela; com query filtra também
+ * pelo texto (realçando as ocorrências).
+ */
+function findAuthorHits(
+  messages: Message[],
+  filter: GroupMember,
+  members: readonly GroupMember[],
+  query: string,
+): SearchHit[] {
+  const q = normalizeSearchText(query.trim());
+  const hits: SearchHit[] = [];
+  for (const message of messages) {
+    if (message.deleted || message.text === "[mensagem apagada]") continue;
+    const outgoing = message.side === "out";
+    const isAuthor = filter.isSelf
+      ? outgoing || resolveAuthor(message, members).isSelf
+      : !outgoing && memberMatchesAuthor(resolveAuthor(message, members), filter);
+    if (!isAuthor) continue;
+    if (!q) {
+      hits.push({ messageId: message.id, ranges: [] });
+      continue;
     }
-    map.push(offset);
-    const ranges: Array<[number, number]> = [];
-    let from = 0;
-    for (;;) {
-      const start = normalized.indexOf(q, from);
-      if (start < 0) break;
-      const end = start + q.length;
-      ranges.push([map[start], map[end]]);
-      from = start + Math.max(1, q.length);
-    }
+    const text = displayMessageText(message);
+    if (!text) continue;
+    const ranges = rangesInText(text, q);
     if (ranges.length > 0) hits.push({ messageId: message.id, ranges });
   }
   return hits;
@@ -89,6 +140,8 @@ interface UseConversationSearchOptions {
   messages: Message[];
   conversationId: string;
   canSearchExtension: boolean;
+  /** Membros do grupo, para resolver autor por alias (LID/PN). */
+  members?: readonly GroupMember[];
   scrollRef: RefObject<HTMLDivElement | null>;
   reduceMotion: boolean;
   /** Chamado ao abrir a pesquisa (ex.: fechar o drawer de contacto). */
@@ -101,6 +154,7 @@ export function useConversationSearch({
   messages,
   conversationId,
   canSearchExtension,
+  members = [],
   scrollRef,
   reduceMotion,
   onBeforeOpen,
@@ -108,6 +162,7 @@ export function useConversationSearch({
   const searchConversation = useAppStore((s) => s.searchConversation);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [authorFilter, setAuthorFilter] = useState<GroupMember | null>(null);
   const [searchActive, setSearchActive] = useState(0);
   const [searchSource, setSearchSource] = useState<"local" | "extension">("local");
   const [searchFallback, setSearchFallback] = useState(false);
@@ -121,7 +176,13 @@ export function useConversationSearch({
   const beforeOpenRef = useRef(onBeforeOpen);
   beforeOpenRef.current = onBeforeOpen;
 
-  const searchHits = useMemo(() => findSearchHits(messages, searchQuery), [messages, searchQuery]);
+  const searchHits = useMemo(
+    () =>
+      authorFilter
+        ? findAuthorHits(messages, authorFilter, members, searchQuery)
+        : findSearchHits(messages, searchQuery),
+    [messages, searchQuery, authorFilter, members],
+  );
   /** Lista de resultados, mais recente primeiro (índice 0 = última ocorrência). */
   const searchResults = useMemo(() => [...searchHits].reverse(), [searchHits]);
   const activeResultIndex = Math.min(searchActive, Math.max(0, searchResults.length - 1));
@@ -208,13 +269,30 @@ export function useConversationSearch({
 
   function openSearch() {
     beforeOpenRef.current?.();
+    setAuthorFilter(null);
     setSearchOpen(true);
     window.requestAnimationFrame(() => searchInputRef.current?.focus());
+  }
+
+  /** Abre a pesquisa já filtrada às mensagens de um membro do grupo. */
+  function openAuthorSearch(member: GroupMember) {
+    beforeOpenRef.current?.();
+    setAuthorFilter(member);
+    setSearchQuery("");
+    setSearchActive(0);
+    setSearchOpen(true);
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+  }
+
+  function clearAuthorFilter() {
+    setAuthorFilter(null);
+    setSearchActive(0);
   }
 
   function closeSearch(restoreFocus = true) {
     setSearchOpen(false);
     setSearchQuery("");
+    setAuthorFilter(null);
     setSearchActive(0);
     setSearchFallback(false);
     setSearchLoading(false);
@@ -244,6 +322,14 @@ export function useConversationSearch({
     if (!searchOpen) return;
     const q = searchQuery.trim();
     const seq = ++searchSeqRef.current;
+    if (authorFilter) {
+      // Filtro por autor é sempre local; a extensão só pesquisa texto.
+      setSearchLoading(false);
+      setSearchFallback(false);
+      setSearchRemoteTotal(null);
+      setSearchSource("local");
+      return;
+    }
     if (q.length < 2) {
       setSearchLoading(false);
       setSearchFallback(false);
@@ -269,7 +355,14 @@ export function useConversationSearch({
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [searchOpen, searchQuery, conversationId, canSearchExtension, searchConversation]);
+  }, [
+    searchOpen,
+    searchQuery,
+    authorFilter,
+    conversationId,
+    canSearchExtension,
+    searchConversation,
+  ]);
 
   // Nova query começa no resultado mais recente, sem mover o chat: o utilizador
   // escolhe na lista (clique ou Enter) antes de navegar até à mensagem.
@@ -309,6 +402,8 @@ export function useConversationSearch({
     open: searchOpen,
     query: searchQuery,
     setQuery: setSearchQuery,
+    authorFilter,
+    clearAuthorFilter,
     source: searchSource,
     fallback: searchFallback,
     loading: searchLoading,
@@ -324,6 +419,7 @@ export function useConversationSearch({
     inputRef: searchInputRef,
     listRef: searchListRef,
     openSearch,
+    openAuthorSearch,
     closeSearch,
     selectResult,
     jumpToResult,
@@ -352,6 +448,8 @@ export function ConversationSearchDock({
     open,
     query,
     setQuery,
+    authorFilter,
+    clearAuthorFilter,
     source,
     fallback,
     loading,
@@ -368,6 +466,7 @@ export function ConversationSearchDock({
     jumpToResult,
     handleKeyDown,
   } = search;
+  const activeSearch = Boolean(authorFilter) || query.trim().length >= 2;
 
   return (
     <AnimatePresence initial={false}>
@@ -388,12 +487,38 @@ export function ConversationSearchDock({
               className="rounded-[16px] border border-line bg-panel/95 px-2 py-1.5 shadow-card backdrop-blur-xl"
               onKeyDown={handleKeyDown}
             >
+              {authorFilter && (
+                <div className="flex items-center gap-1 px-1.5 pb-1 pt-0.5">
+                  <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-berry/10 px-2 py-0.5 text-[11px] font-medium text-berry">
+                    <UserRound className="size-3 shrink-0" aria-hidden />
+                    <span className="truncate">
+                      <PhoneText value={authorFilter.name} />
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearAuthorFilter}
+                    aria-label={t("chat.searchClearAuthor")}
+                    className="focus-aura inline-flex size-5 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-inset hover:text-ink"
+                  >
+                    <X className="size-3" aria-hidden />
+                  </button>
+                </div>
+              )}
               <Input
                 inputRef={inputRef}
                 inputSize="sm"
                 leading={<Search />}
-                placeholder={t("chat.searchPlaceholder")}
-                aria-label={t("chat.searchPlaceholder")}
+                placeholder={
+                  authorFilter
+                    ? t("chat.searchAuthorPlaceholder", { name: authorFilter.name })
+                    : t("chat.searchPlaceholder")
+                }
+                aria-label={
+                  authorFilter
+                    ? t("chat.searchAuthorPlaceholder", { name: authorFilter.name })
+                    : t("chat.searchPlaceholder")
+                }
                 aria-keyshortcuts={SEARCH_SHORTCUT}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -432,7 +557,7 @@ export function ConversationSearchDock({
                         </span>
                       </span>
                     </Tooltip>
-                    {query.trim().length >= 2 && hitCount > 0 && (
+                    {activeSearch && hitCount > 0 && (
                       <span
                         aria-live="polite"
                         className="shrink-0 rounded-[8px] bg-inset px-1.5 py-1 font-mono text-[10.5px] leading-none text-ink-secondary"
@@ -475,7 +600,7 @@ export function ConversationSearchDock({
                   </div>
                 }
               />
-              {query.trim().length >= 2 && results.length > 0 && (
+              {activeSearch && results.length > 0 && (
                 <div
                   ref={listRef}
                   role="listbox"
@@ -485,7 +610,10 @@ export function ConversationSearchDock({
                   {results.map((hit, index) => {
                     const message = messageById.get(hit.messageId);
                     if (!message) return null;
-                    const snippet = buildSearchSnippet(message.text, hit.ranges);
+                    const snippet = buildSearchSnippet(
+                      visibleMessageText(message) ?? displayMessageText(message) ?? "",
+                      hit.ranges,
+                    );
                     const selected = index === activeIndex;
                     return (
                       <button
@@ -501,7 +629,7 @@ export function ConversationSearchDock({
                       >
                         <span className="flex items-center justify-between gap-2 text-[11px] leading-none">
                           <span className="truncate font-semibold text-ink">
-                            {message.side === "out" ? selfLabel : message.authorName}
+                            <PhoneText value={message.side === "out" ? selfLabel : message.authorName} />
                           </span>
                           <span className="shrink-0 font-mono text-[10px] text-ink-muted">
                             {messageMetaLabel(message.atLabel, conversation.platformName)}
@@ -521,10 +649,8 @@ export function ConversationSearchDock({
               )}
               {(fallback ||
                 (remoteTotal != null && remoteTotal > hitCount) ||
-                (query.trim().length >= 2 &&
-                  hitCount === 0 &&
-                  !loading) ||
-                (query.trim().length >= 2 &&
+                (activeSearch && hitCount === 0 && !loading) ||
+                (activeSearch &&
                   results.length > 0 &&
                   !fallback &&
                   !(remoteTotal != null && remoteTotal > hitCount))) && (
@@ -549,6 +675,21 @@ export function ConversationSearchDock({
                     </>
                   ) : results.length > 0 ? (
                     <span>{t("chat.searchJumpHint")}</span>
+                  ) : authorFilter && query.trim().length < 2 ? (
+                    <span>
+                      <WithPhoneFlags
+                        text={t("chat.searchAuthorNoResults", { name: authorFilter.name })}
+                      />
+                    </span>
+                  ) : authorFilter ? (
+                    <span>
+                      <WithPhoneFlags
+                        text={t("chat.searchAuthorQueryNoResults", {
+                          name: authorFilter.name,
+                          query: query.trim(),
+                        })}
+                      />
+                    </span>
                   ) : (
                     <span>{t("chat.searchNoResults", { query: query.trim() })}</span>
                   )}

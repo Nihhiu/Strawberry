@@ -10,7 +10,8 @@ import {
   type PersonAvatarView,
 } from "./people.ts";
 import { INBOX_MAX_ROWS, isRecentActivity } from "./inboxWindow.ts";
-import { PLATFORMS, type Conversation } from "./providers/types.ts";
+import { buildSpaceIndex, spaceKeyOf, type SpaceEntry } from "./spaces.ts";
+import { PLATFORMS, type SpaceRef, type Conversation } from "./providers/types.ts";
 import type { InboxView } from "./store";
 import type { ConversationFilter } from "./conversationList";
 
@@ -48,6 +49,25 @@ export interface SidebarPersonRow {
   openTarget: Conversation;
 }
 
+export interface SidebarSpaceRow {
+  kind: "space";
+  key: string;
+  /** Chave estável do espaço (id já prefixado pela conta). */
+  spaceId: string;
+  ref: SpaceRef;
+  name: string;
+  /** Subgrupos representados nesta vista, recentes primeiro. */
+  members: Conversation[];
+  /** Todos os subgrupos existentes da comunidade. */
+  allMembers: Conversation[];
+  primary: Conversation;
+  unread: number;
+  muted: boolean;
+  archived: boolean;
+  nextScheduledAt?: number;
+  openTarget: Conversation;
+}
+
 export interface SidebarConversationRow {
   kind: "conversation";
   key: string;
@@ -58,7 +78,7 @@ export interface SidebarConversationRow {
   nextScheduledAt?: number;
 }
 
-export type SidebarRow = SidebarPersonRow | SidebarConversationRow;
+export type SidebarRow = SidebarPersonRow | SidebarSpaceRow | SidebarConversationRow;
 
 export interface SidebarRowsInput {
   conversations: Conversation[];
@@ -92,6 +112,7 @@ interface Prepared {
   ownerByConversation: Map<string, Person>;
   /** Todas as conversas existentes de cada pessoa, na ordem de ligação. */
   allMembersByPerson: Map<string, Conversation[]>;
+  spaces: Map<string, SpaceEntry>;
 }
 
 function prepare(
@@ -119,7 +140,14 @@ function prepare(
     }
     allMembersByPerson.set(person.id, members);
   }
-  return { sorted, byId, people: cleaned, ownerByConversation, allMembersByPerson };
+  return {
+    sorted,
+    byId,
+    people: cleaned,
+    ownerByConversation,
+    allMembersByPerson,
+    spaces: buildSpaceIndex(sorted),
+  };
 }
 
 function personSearchText(prepared: Prepared, person: Person, allMembers: Conversation[]): string {
@@ -144,7 +172,7 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
     selectedId = null,
   } = input;
   const prepared = prepare(conversations, people);
-  const { sorted, byId, ownerByConversation, allMembersByPerson } = prepared;
+  const { sorted, byId, ownerByConversation, allMembersByPerson, spaces } = prepared;
   const mutedSet = new Set(mutedIds);
 
   const groups: Record<SidebarGroupLabel, SidebarRow[]> = {
@@ -167,6 +195,14 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
   const personMatchesQuery = (person: Person) =>
     !hasQuery ||
     personSearchText(prepared, person, allMembersByPerson.get(person.id) ?? []).includes(q);
+  const spaceMatchesQuery = (key: string) => {
+    if (!hasQuery) return true;
+    const entry = spaces.get(key);
+    if (!entry) return false;
+    const parts = [entry.ref.title, entry.ref.description ?? ""];
+    for (const g of entry.groups) parts.push(g.title);
+    return parts.join("\n").toLowerCase().includes(q);
+  };
   // Filtro «Não lidos» / provedor (no Arquivo não se aplica, como antes).
   const allowedByFilter = (c: Conversation) => {
     if (view === "archive") return true;
@@ -224,6 +260,32 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
     };
   };
 
+  const spaceRow = (
+    key: string,
+    represented: readonly Conversation[],
+  ): SidebarSpaceRow | null => {
+    const entry = spaces.get(key);
+    const members = sortByRecent(represented);
+    if (!entry || members.length === 0) return null;
+    const primary = members[0];
+    const at = nextScheduledAt(members);
+    return {
+      kind: "space",
+      key: `space:${key}`,
+      spaceId: key,
+      ref: entry.ref,
+      name: entry.ref.title,
+      members,
+      allMembers: entry.groups,
+      primary,
+      unread: personUnread(members),
+      muted: members.every((m) => mutedSet.has(m.id)),
+      archived: members.every((m) => m.archived),
+      ...(at !== undefined ? { nextScheduledAt: at } : {}),
+      openTarget: pickPersonConversation(members) ?? primary,
+    };
+  };
+
   /** Agrupa candidatos ligados por pessoa, preservando a ordem de entrada. */
   const groupByPerson = (candidates: readonly Conversation[]): Map<string, Conversation[]> => {
     const grouped = new Map<string, Conversation[]>();
@@ -237,17 +299,38 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
     return grouped;
   };
 
+  const groupBySpace = (candidates: readonly Conversation[]): Map<string, Conversation[]> => {
+    const grouped = new Map<string, Conversation[]>();
+    for (const c of candidates) {
+      const key = spaceKeyOf(c);
+      if (!key) continue;
+      const list = grouped.get(key);
+      if (list) list.push(c);
+      else grouped.set(key, [c]);
+    }
+    return grouped;
+  };
+
   if (view === "archive") {
     const candidates = sorted.filter((c) => c.archived);
     const byPerson = groupByPerson(candidates);
+    const bySpace = groupBySpace(candidates);
     const emitted = new Set<string>();
+    const emittedCommunities = new Set<string>();
     for (const c of candidates) {
       const owner = ownerByConversation.get(c.id);
+      const ck = !owner ? spaceKeyOf(c) : null;
       if (owner) {
         if (emitted.has(owner.id)) continue;
         emitted.add(owner.id);
         if (!personMatchesQuery(owner)) continue;
         const row = personRow(owner, byPerson.get(owner.id) ?? []);
+        if (row) groups[row.primary.groupLabel].push(row);
+      } else if (ck) {
+        if (emittedCommunities.has(ck)) continue;
+        emittedCommunities.add(ck);
+        if (!spaceMatchesQuery(ck)) continue;
+        const row = spaceRow(ck, bySpace.get(ck) ?? []);
         if (row) groups[row.primary.groupLabel].push(row);
       } else if (matchesQuery(c)) {
         groups[c.groupLabel].push(conversationRow(c));
@@ -264,17 +347,26 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
     return allowedByFilter(c);
   });
   const activeByPerson = groupByPerson(activeCandidates);
+  const activeBySpace = groupBySpace(activeCandidates);
   const emittedActive = new Set<string>();
+  const emittedCommunities = new Set<string>();
   // Linhas ativas já na ordem de atividade decrescente (a pessoa ocupa a
   // posição do membro mais recente).
   const activeRows: SidebarRow[] = [];
   for (const c of activeCandidates) {
     const owner = ownerByConversation.get(c.id);
+    const ck = !owner ? spaceKeyOf(c) : null;
     if (owner) {
       if (emittedActive.has(owner.id)) continue;
       emittedActive.add(owner.id);
       if (!personMatchesQuery(owner)) continue;
       const row = personRow(owner, activeByPerson.get(owner.id) ?? []);
+      if (row) activeRows.push(row);
+    } else if (ck) {
+      if (emittedCommunities.has(ck)) continue;
+      emittedCommunities.add(ck);
+      if (!spaceMatchesQuery(ck)) continue;
+      const row = spaceRow(ck, activeBySpace.get(ck) ?? []);
       if (row) activeRows.push(row);
     } else if (matchesQuery(c)) {
       activeRows.push(conversationRow(c));
@@ -283,15 +375,15 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
 
   const rowRecent = (row: SidebarRow) =>
     isRecentActivity(
-      row.kind === "person" ? row.primary.sortKey : row.conversation.sortKey,
+      row.kind === "conversation" ? row.conversation.sortKey : row.primary.sortKey,
       now,
     );
   const rowMandatory = (row: SidebarRow) =>
     row.unread > 0 ||
     (!!selectedId &&
-      (row.kind === "person"
-        ? row.allMembers.some((m) => m.id === selectedId)
-        : row.conversation.id === selectedId));
+      (row.kind === "conversation"
+        ? row.conversation.id === selectedId
+        : row.allMembers.some((m) => m.id === selectedId)));
 
   const isInbox = view === "inbox";
   // Só o Inbox sem pesquisa aplica a janela e o limite de linhas; durante a
@@ -313,7 +405,8 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
       groups.Older.push(row);
       continue;
     }
-    const label = row.kind === "person" ? row.primary.groupLabel : row.conversation.groupLabel;
+    const label =
+      row.kind === "conversation" ? row.conversation.groupLabel : row.primary.groupLabel;
     groups[label].push(row);
   }
 
@@ -321,14 +414,23 @@ export function selectSidebarRows(input: SidebarRowsInput): SidebarRowsResult {
   if (hasQuery) {
     const archivedCandidates = sorted.filter((c) => c.archived && allowedByFilter(c));
     const archivedByPerson = groupByPerson(archivedCandidates);
+    const archivedBySpace = groupBySpace(archivedCandidates);
     const emittedArchived = new Set<string>();
+    const emittedArchivedCommunities = new Set<string>();
     for (const c of archivedCandidates) {
       const owner = ownerByConversation.get(c.id);
+      const ck = !owner ? spaceKeyOf(c) : null;
       if (owner) {
         if (emittedArchived.has(owner.id)) continue;
         emittedArchived.add(owner.id);
         if (!personMatchesQuery(owner)) continue;
         const row = personRow(owner, archivedByPerson.get(owner.id) ?? []);
+        if (row) groups.Archived.push(row);
+      } else if (ck) {
+        if (emittedArchivedCommunities.has(ck)) continue;
+        emittedArchivedCommunities.add(ck);
+        if (!spaceMatchesQuery(ck)) continue;
+        const row = spaceRow(ck, archivedBySpace.get(ck) ?? []);
         if (row) groups.Archived.push(row);
       } else if (matchesQuery(c)) {
         groups.Archived.push(conversationRow(c));
@@ -375,7 +477,10 @@ export function selectSidebarCounts(input: SidebarCountsInput): SidebarCounts {
   for (const c of sorted) {
     if (!c.archived) continue;
     const owner = ownerByConversation.get(c.id);
-    archiveRows.add(owner ? `person:${owner.id}` : `conversation:${c.id}`);
+    const ck = !owner ? spaceKeyOf(c) : null;
+    archiveRows.add(
+      owner ? `person:${owner.id}` : ck ? `space:${ck}` : `conversation:${c.id}`,
+    );
   }
 
   return {
@@ -426,7 +531,7 @@ export function selectSidebarFilterCounts(input: {
   for (const row of rows) {
     if (row.unread > 0) unread += 1;
     const seen = new Set<string>();
-    const members = row.kind === "person" ? row.members : [row.conversation];
+    const members = row.kind === "conversation" ? [row.conversation] : row.members;
     for (const c of members) {
       if (seen.has(c.platformId)) continue;
       seen.add(c.platformId);

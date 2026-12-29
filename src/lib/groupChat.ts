@@ -1,3 +1,4 @@
+import { isAttachmentPlaceholderText } from "./attachments.ts";
 import { conversationDetail } from "./conversationDetail.ts";
 import type {
   AvatarTone,
@@ -25,6 +26,13 @@ export interface GroupMember {
   avatarUrl?: string;
   role?: ConversationMember["role"];
   isSelf: boolean;
+  /** Origem do nome (contacto > nome escolhido no WhatsApp > fallback). */
+  nameSource?: ConversationMember["nameSource"];
+  /** JIDs/ids alternativos (PN/LID) do mesmo membro; inclui o `id` canónico
+   *  quando a fonte forneceu aliases. */
+  aliases?: string[];
+  /** Descrição/estado público do perfil, quando o provider o fornece. */
+  about?: string;
 }
 
 export function isGroup(
@@ -58,9 +66,40 @@ function nameKey(value: string): string {
     .trim();
 }
 
+function normalizeNameSource(
+  value: unknown,
+): ConversationMember["nameSource"] | undefined {
+  return value === "contact" || value === "profile" || value === "fallback"
+    ? value
+    : undefined;
+}
+
+/** Aliases normalizados (trim, sem vazios, dedupe case-insensitive) + o id
+ *  canónico. `undefined` quando a fonte não trouxe nenhum alias válido. */
+function normalizeAliases(raw: unknown, canonicalId: string): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    const key = nameKey(trimmed);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+  add(canonicalId);
+  for (const value of raw) add(value);
+  const hasExtra = out.length > (out[0] ? 1 : 0);
+  return out.length > 0 && hasExtra ? out : undefined;
+}
+
 /** Membros do grupo prontos para a UI (lista vazia se a bridge não os enviar). */
 export function groupMembers(
   conversation: Pick<Conversation, "members"> | null | undefined,
+  /** Nome local do utilizador para substituir o nome do provider no membro `isSelf`. */
+  selfName?: string,
 ): GroupMember[] {
   const raw = conversation?.members;
   if (!Array.isArray(raw)) return [];
@@ -74,14 +113,26 @@ export function groupMembers(
       member.role === "owner" || member.role === "admin" || member.role === "member"
         ? member.role
         : undefined;
+    const nameSource = normalizeNameSource(member.nameSource);
+    const aliases = normalizeAliases(member.aliases, id);
+    const about =
+      typeof member.about === "string" && member.about.trim() ? member.about.trim() : undefined;
+    const isSelf = member.isSelf === true;
+    const localSelfName = isSelf && selfName?.trim() ? selfName.trim() : "";
+    const displayName = localSelfName || name;
     out.push({
       id,
-      name,
-      initials: member.initials?.trim() || memberInitials(name),
+      name: displayName,
+      initials: localSelfName
+        ? memberInitials(localSelfName)
+        : member.initials?.trim() || memberInitials(name),
       tone: member.tone ?? memberTone(id || name),
       ...(member.avatarUrl ? { avatarUrl: member.avatarUrl } : {}),
       ...(role ? { role } : {}),
-      isSelf: member.isSelf === true,
+      isSelf,
+      ...(nameSource ? { nameSource } : {}),
+      ...(aliases ? { aliases } : {}),
+      ...(about ? { about } : {}),
     });
   });
   return out;
@@ -93,15 +144,22 @@ export function firstName(name: string): string {
   return trimmed.split(/\s+/)[0];
 }
 
-/** Quem escreveu a mensagem: por `authorId`, senão pelo nome; fallback sintético. */
+/** Quem escreveu a mensagem: por `authorId`/alias, senão pelo nome; fallback sintético. */
 export function resolveAuthor(
   message: Pick<Message, "authorId" | "authorName">,
   members: readonly GroupMember[],
 ): GroupMember {
   const authorId = message.authorId?.trim();
   if (authorId) {
-    const byId = members.find((m) => m.id === authorId);
+    const byId = members.find(
+      (m) => m.id === authorId || (m.aliases?.includes(authorId) ?? false),
+    );
     if (byId) return byId;
+    const wanted = idVariants(authorId);
+    const byVariant = members.find((m) =>
+      memberIdVariants(m).some((candidate) => wanted.includes(candidate)),
+    );
+    if (byVariant) return byVariant;
   }
   const byName = message.authorName ? nameKey(message.authorName) : "";
   if (byName) {
@@ -119,7 +177,9 @@ export function resolveAuthor(
   };
 }
 
-/** Texto visível de uma mensagem para preview (undefined = apagada/sem conteúdo). */
+/** Texto visível de uma mensagem para preview (undefined = apagada/sem conteúdo).
+ *  Placeholders antigos de anexo (`[CIOP.gp]`/`CIOP.gp`) contam como "sem
+ *  texto": cai para `📎 <primeiro anexo>`, ou undefined sem anexos. */
 export function visibleMessageText(
   message: Pick<Message, "text" | "attachments" | "deleted">,
 ): string | undefined {
@@ -127,7 +187,7 @@ export function visibleMessageText(
   const text = message.text?.trim();
   if (text) {
     if (text === "[mensagem apagada]") return undefined;
-    return text;
+    if (!isAttachmentPlaceholderText(message.text, message.attachments)) return text;
   }
   if (message.attachments?.length) return `📎 ${message.attachments[0].name}`;
   return undefined;
@@ -185,8 +245,9 @@ export function groupReaders(
     if (typeof raw !== "string") continue;
     const key = nameKey(raw);
     if (!key) continue;
+    const wanted = idVariants(raw);
     const member =
-      members.find((m) => nameKey(m.id) === key) ??
+      members.find((m) => memberIdVariants(m).some((candidate) => wanted.includes(candidate))) ??
       members.find((m) => nameKey(m.name) === key);
     if (member?.isSelf) continue;
     const id = member ? member.id : raw;
@@ -275,23 +336,26 @@ export function filterMembers(
   const needle = nameKey(query);
   if (!needle) return [...members];
   return members.filter(
-    (member) => nameKey(member.name).includes(needle) || nameKey(member.id).includes(needle),
+    (member) =>
+      nameKey(member.name).includes(needle) ||
+      nameKey(member.id).includes(needle) ||
+      (member.aliases?.some((alias) => nameKey(alias).includes(needle)) ?? false),
   );
 }
 
 /**
  * DM correspondente a um membro do grupo: mesma conta/provider, `kind: "dm"`,
- * `externalId` igual ao id do membro. Prefere a mesma plataforma e não
- * arquivadas; conversas escondidas localmente não contam.
+ * `externalId` igual ao id (ou alias PN/LID) do membro. Prefere a mesma
+ * plataforma e não arquivadas; conversas escondidas localmente não contam.
  */
 export function findDirectConversation(
-  member: Pick<GroupMember, "id">,
+  member: Pick<GroupMember, "id" | "aliases">,
   group: Pick<Conversation, "providerId" | "accountId" | "platformId" | "externalId">,
   conversations: readonly Conversation[],
   hiddenIds?: readonly string[],
 ): Conversation | undefined {
   const account = group.accountId ?? group.providerId;
-  const target = nameKey(member.id);
+  const targets = new Set(memberIdVariants(member));
   const hidden = new Set(hiddenIds ?? []);
   let best: Conversation | undefined;
   let bestScore = -1;
@@ -299,7 +363,7 @@ export function findDirectConversation(
     if (candidate.kind !== "dm" || candidate.id === "" || hidden.has(candidate.id)) continue;
     if (candidate.providerId !== group.providerId) continue;
     if ((candidate.accountId ?? candidate.providerId) !== account) continue;
-    if (nameKey(candidate.externalId) !== target) continue;
+    if (!idVariants(candidate.externalId).some((variant) => targets.has(variant))) continue;
     const score =
       (candidate.platformId === group.platformId ? 2 : 0) + (candidate.archived ? 0 : 1);
     if (score > bestScore) {
@@ -322,6 +386,15 @@ function idVariants(id: string): string[] {
   return [...out].filter(Boolean);
 }
 
+/** Variantes de identificação do membro: id canónico + aliases (PN/LID). */
+function memberIdVariants(member: Pick<GroupMember, "id" | "aliases">): string[] {
+  const out = new Set<string>();
+  for (const value of [member.id, ...(member.aliases ?? [])]) {
+    for (const variant of idVariants(value)) out.add(variant);
+  }
+  return [...out];
+}
+
 /**
  * Atribuição de typing num grupo: cruza os participantes recebidos da bridge
  * (id/nome do provider) com os membros do grupo, ignorando o próprio
@@ -339,7 +412,7 @@ export function resolveTypingActors(
     if (actorId) {
       const wanted = idVariants(actorId);
       member = members.find((m) =>
-        idVariants(m.id).some((candidate) => wanted.includes(candidate)),
+        memberIdVariants(m).some((candidate) => wanted.includes(candidate)),
       );
     }
     if (!member && actor.name?.trim()) {

@@ -83,6 +83,93 @@ const directory = mentionDirectory(
 assert.deepEqual(directory.map((m) => m.name), ["Ana Martins", "Bruno WA"]);
 assert.equal(resolveMention("351910000002", directory)?.name, "Bruno WA");
 
+// --- aliases PN/LID, self e labels (contrato WhatsApp) ---------------------
+const waMembers = [
+  {
+    id: "351900000001@s.whatsapp.net",
+    name: "Ana Martins",
+    initials: "AM",
+    tone: "peach",
+    isSelf: false,
+    nameSource: "contact",
+    aliases: ["351900000001@s.whatsapp.net", "97371337810077@lid"],
+  },
+  {
+    id: "351900000002@s.whatsapp.net",
+    name: "Bruno Costa",
+    initials: "BC",
+    tone: "mint",
+    isSelf: false,
+    nameSource: "profile",
+    aliases: ["351900000002@s.whatsapp.net", "111222333444555@lid"],
+  },
+  {
+    id: "351900000099@s.whatsapp.net",
+    name: "Eu Próprio",
+    initials: "EP",
+    tone: "berry",
+    isSelf: true,
+    nameSource: "contact",
+    aliases: ["351900000099@s.whatsapp.net", "999888777666555@lid"],
+  },
+];
+// LID no texto resolve para o membro canónico (PN), com nome próprio.
+assert.equal(resolveMention("97371337810077", waMembers)?.name, "Ana Martins");
+assert.equal(resolveMention("97371337810077@lid", waMembers)?.name, "Ana Martins");
+assert.equal(resolveMention("111222333444555", waMembers)?.name, "Bruno Costa");
+// PN/número continuam a resolver.
+assert.equal(resolveMention("351900000002", waMembers)?.name, "Bruno Costa");
+assert.equal(
+  resolveMention("351900000002@s.whatsapp.net", waMembers)?.name,
+  "Bruno Costa",
+);
+// Menção ao próprio utilizador (isSelf) via alias LID.
+const selfMention = resolveMention("999888777666555", waMembers);
+assert.equal(selfMention?.isSelf, true);
+assert.equal(selfMention?.name, "Eu Próprio");
+// Labels: primeiro nome do membro resolvido (nunca o ID); handle só sem membro.
+assert.equal(mentionLabel("97371337810077", resolveMention("97371337810077", waMembers)), "@Ana");
+assert.equal(mentionLabel("111222333444555", resolveMention("111222333444555", waMembers)), "@Bruno");
+assert.equal(mentionLabel("999888777666555", selfMention), "@Eu");
+assert.equal(mentionLabel("999999999", undefined), "@999999999");
+assert.equal(
+  mentionLabel("abc", { id: "x", name: "?", initials: "?", tone: "peach", isSelf: false }),
+  "@abc",
+);
+assert.equal(
+  mentionLabel("97371337810077", { ...waMembers[1], name: " " }),
+  "@97371337810077",
+  "membro sem nome cai no handle",
+);
+assert.equal(
+  mentionLabel("351900000099", { ...waMembers[0], name: "@nihhiu", isSelf: true }),
+  "@nihhiu",
+  "nome escolhido com @ não duplica o prefixo",
+);
+
+// mentionDirectory preserva aliases/nameSource e não duplica DMs por alias.
+const waDirectory = mentionDirectory(
+  waMembers,
+  [
+    { ...dm, id: "acc:wa:ana-lid", externalId: "97371337810077@lid", title: "Ana LID" },
+    { ...dm, id: "acc:wa:self", externalId: "351900000099@s.whatsapp.net", title: "Eu DM" },
+    { ...dm, id: "acc:wa:hidden", externalId: "555555555@lid", title: "Oculta" },
+  ],
+  ["acc:wa:hidden"],
+);
+assert.equal(waDirectory.length, 3);
+assert.deepEqual(waDirectory[0].aliases, waMembers[0].aliases);
+assert.equal(waDirectory[0].nameSource, "contact");
+assert.equal(waDirectory[1].nameSource, "profile");
+assert.equal(resolveMention("97371337810077", waDirectory)?.name, "Ana Martins");
+assert.equal(resolveMention("111222333444555", waDirectory)?.name, "Bruno Costa");
+assert.equal(resolveMention("999888777666555", waDirectory)?.isSelf, true);
+
+// DM sozinha no diretório: aliases vazios, sem nameSource inventado.
+const dmOnlyDirectory = mentionDirectory([], [dm]);
+assert.deepEqual(dmOnlyDirectory[0].aliases, []);
+assert.equal(dmOnlyDirectory[0].nameSource, undefined);
+
 // --- typing helpers --------------------------------------------------------
 const typers = resolveTypingActors(
   [

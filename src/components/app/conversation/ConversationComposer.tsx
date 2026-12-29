@@ -48,7 +48,9 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { displayMessageText } from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
+import { visibleMessageText } from "../../../lib/groupChat";
 import {
   applyTextFormat,
   escapeFormattingForSend,
@@ -107,7 +109,9 @@ import { FocusVapor } from "../../ui/FocusVapor";
 import { FormattingSuggestionPopover } from "../../ui/FormattingSuggestionPopover";
 import { Keycap } from "../../ui/Keycap";
 import { ReplyHeader } from "../../ui/ReplyHeader";
+import { PhoneText } from "../../ui/PhoneText";
 import { SelectionFormatToolbar } from "../../ui/SelectionFormatToolbar";
+import { measureTextareaSelection } from "../../../lib/selectionAnchor";
 import { Tooltip } from "../../ui/Tooltip";
 import { SpellcheckedTextarea } from "../../spellcheck/SpellcheckedTextarea";
 import type { LightboxImage } from "../chat/BubbleImage";
@@ -129,6 +133,20 @@ import { PendingAttachmentThumbnail } from "./PendingAttachmentThumbnail";
 import { StickerTile } from "./StickerTile";
 import { SchedulePopover } from "./SchedulePopover";
 import { VoiceWave } from "./VoiceWave";
+
+/** Mantém o texto traduzido e aplica a bandeira apenas no nome do autor. */
+function replyLabel(template: string, author: string) {
+  const marker = "{author}";
+  const at = template.indexOf(marker);
+  if (at < 0) return template;
+  return (
+    <>
+      {template.slice(0, at)}
+      <PhoneText value={author} />
+      {template.slice(at + marker.length)}
+    </>
+  );
+}
 
 /** Ícone de cada categoria na rail do picker (ordem = EMOJI_GROUP_IDS). */
 const EMOJI_CATEGORY_ICONS: Record<EmojiGroupId, typeof Smile> = {
@@ -380,6 +398,8 @@ export function ConversationComposer({
     end: number;
     x: number;
     y: number;
+    width?: number;
+    height?: number;
     autoFocus?: boolean;
   } | null>(null);
   const [formatPrompt, setFormatPrompt] = useState<{
@@ -865,7 +885,7 @@ export function ConversationComposer({
         ? {
             id: replyTarget.id,
             author: replyTarget.side === "in" ? replyTarget.authorName : selfLabel,
-            text: replyTarget.text,
+            text: visibleMessageText(replyTarget) ?? "",
           }
         : undefined;
       // O Send é o único commit: sem hora envia já; com hora agenda para então.
@@ -1382,26 +1402,42 @@ export function ConversationComposer({
 
   function handleSelectionContextMenu(selection: { start: number; end: number; x: number; y: number }) {
     if (!formattingAvailable || formatReadOnly) return false;
-    setFormatMenu(selection);
+    const node = textareaRef.current;
+    const measured = node ? measureTextareaSelection(node, selection.start, selection.end) : null;
+    setFormatMenu({
+      ...selection,
+      x: measured?.left ?? selection.x,
+      y: measured?.top ?? selection.y,
+      width: measured?.width,
+      height: measured?.height,
+    });
     return true;
   }
 
   /** Seleção terminada (arrasto do rato ou Shift+setas): abre a toolbar de
-   *  formatação sobre a seleção; seleção vazia fecha-a. O clique direito
-   *  (`handleSelectionContextMenu`) continua a funcionar como antes. */
+   *  formatação por cima da seleção; seleção vazia fecha-a. */
   function handleSelectionSettled(selection: { start: number; end: number; x?: number; y?: number }) {
     if (!formattingAvailable || formatReadOnly) return false;
     const { start, end } = selection;
-    const text = textareaRef.current?.value ?? draft;
+    const node = textareaRef.current;
+    const text = node?.value ?? draft;
     if (end <= start || !text.slice(start, end).trim()) {
       setFormatMenu(null);
       return false;
     }
-    const rect = textareaRef.current?.getBoundingClientRect();
+    const measured = node ? measureTextareaSelection(node, start, end) : null;
+    const rect = node?.getBoundingClientRect();
     const sameRange = formatMenu?.start === start && formatMenu?.end === end;
-    const x = selection.x ?? (sameRange ? formatMenu.x : rect ? rect.left + 24 : 0);
-    const y = selection.y ?? (sameRange ? formatMenu.y : rect ? rect.top + 20 : 0);
-    setFormatMenu({ start, end, x, y });
+    const x = measured?.left ?? selection.x ?? (sameRange ? formatMenu.x : rect ? rect.left + 24 : 0);
+    const y = measured?.top ?? selection.y ?? (sameRange ? formatMenu.y : rect ? rect.top + 20 : 0);
+    setFormatMenu({
+      start,
+      end,
+      x,
+      y,
+      width: measured?.width ?? (sameRange ? formatMenu.width : undefined),
+      height: measured?.height ?? (sameRange ? formatMenu.height : undefined),
+    });
     return true;
   }
 
@@ -1944,10 +1980,14 @@ export function ConversationComposer({
                       editingTarget
                         ? t("chat.editing")
                         : replyTarget!.side === "in"
-                          ? t("chat.replyingTo", { author: replyTarget!.authorName })
+                          ? replyLabel(t("chat.replyingTo"), replyTarget!.authorName)
                           : t("chat.replyingToYou")
                     }
-                    quote={editingTarget ? editingTarget.text : replyTarget!.text}
+                    quote={
+                      editingTarget
+                        ? (displayMessageText(editingTarget) ?? "")
+                        : (visibleMessageText(replyTarget!) ?? "")
+                    }
                     icon={editingTarget ? Pencil : Reply}
                     onDismiss={onClearContext}
                     dismissLabel={editingTarget ? t("chat.cancelEditing") : t("chat.cancelReply")}
@@ -2343,7 +2383,16 @@ export function ConversationComposer({
                       node.setSelectionRange(menu.start, menu.end);
                     });
                   }}
-                  anchorPoint={formatMenu ? { x: formatMenu.x, y: formatMenu.y } : null}
+                  anchorRect={
+                    formatMenu
+                      ? {
+                          x: formatMenu.x,
+                          y: formatMenu.y,
+                          width: formatMenu.width,
+                          height: formatMenu.height,
+                        }
+                      : null
+                  }
                   formatting={formatting}
                   activeFormats={activeFormats}
                   onFormat={handleFormat}

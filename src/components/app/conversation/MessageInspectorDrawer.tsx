@@ -1,6 +1,7 @@
-import { useRef, type ReactNode } from "react";
+import { Fragment, useRef, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { History, Info, X } from "lucide-react";
+import { displayMessageText } from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
 import type { GroupMember } from "../../../lib/groupChat";
 import { useI18n } from "../../../lib/i18n";
@@ -11,6 +12,7 @@ import {
 } from "../../../lib/messageGrouping";
 import type { Message } from "../../../lib/providers/types";
 import { IconButton } from "../../ui/Button";
+import { PhoneText } from "../../ui/PhoneText";
 
 export type MessageInspectorMode = "details" | "history";
 
@@ -204,10 +206,10 @@ export function MessageInspectorDrawer({
               <div className="mt-4 space-y-3.5">
                 <div className="rounded-[14px] border border-line-soft bg-inset px-3 py-3">
                   <p className="text-[12px] font-medium text-ink-secondary">
-                    {shown.side === "out" ? selfLabel : shown.authorName}
+                    <PhoneText value={shown.side === "out" ? selfLabel : shown.authorName} />
                   </p>
                   <p className="mt-1 line-clamp-6 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink">
-                    {shown.text || "—"}
+                    {displayMessageText(shown) || "—"}
                   </p>
                 </div>
 
@@ -225,7 +227,7 @@ export function MessageInspectorDrawer({
                     )}
                     <p className="text-ink-secondary">
                       <span className="font-medium">{t("chat.sentBy")}: </span>
-                      {shown.side === "out" ? selfLabel : shown.authorName}
+                      <PhoneText value={shown.side === "out" ? selfLabel : shown.authorName} />
                     </p>
                   </div>
                 </Section>
@@ -296,7 +298,12 @@ export function MessageInspectorDrawer({
                       {readBy.length > 0 && (
                         <p className="text-ink-secondary">
                           <span className="font-medium">{t("chat.readBy")}: </span>
-                          {readBy.join(", ")}
+                          {readBy.map((name, index) => (
+                            <Fragment key={`${name}-${index}`}>
+                              {index > 0 && ", "}
+                              <PhoneText value={name} />
+                            </Fragment>
+                          ))}
                         </p>
                       )}
                     </div>

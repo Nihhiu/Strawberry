@@ -3,10 +3,18 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Paperclip } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "../../lib/i18n";
+import { spaceKeyOf } from "../../lib/spaces";
+import { personOfConversation } from "../../lib/people";
 import { useAppStore } from "../../lib/store";
 import { fadeTransition, reducedTransition } from "../../lib/messageMotion";
 import type { LightboxImage } from "./chat/BubbleImage";
 import { ConversationPane } from "./conversation/ConversationPane";
+import {
+  CONVERSATION_COLUMN_CLASS,
+  ConversationHeader,
+  type ConversationHeaderBridge,
+  type HeaderSwitcherState,
+} from "./conversation/ConversationHeader";
 import { ContactDrawer } from "./conversation/ContactDrawer";
 import { ImageLightbox } from "./conversation/ImageLightbox";
 import type { ConversationComposerHandle } from "./conversation/ConversationComposer";
@@ -17,9 +25,19 @@ import { EmptyState } from "./EmptyState";
  * EmptyState (sem montar estado/efeitos de conversa); com conversa ativa
  * delega para o ConversationPane. A troca entre os dois (e entre conversas)
  * é animada com fades curtos em `mode="wait"`, sem qualquer deslocamento nem
- * blur sobre a pane inteira: só um lado monta de cada vez, e a pane é
- * remontada por conversa via key do wrapper. Saída em 90 ms e entrada em
+ * blur sobre a pane inteira: só um lado monta de cada vez. A camada exterior
+ * tem key "empty" | "chat" (EmptyState vs. header + pane); a pane interior é
+ * remontada por conversa via key do seu wrapper. Saída em 90 ms e entrada em
  * 120 ms para a troca ser quase imediata (~210 ms no total).
+ *
+ * O header vive no mesmo wrapper da pane, mas FORA do wrapper interior que
+ * troca de key por conversa: entre chats a barra de vidro e as ações ficam
+ * paradas; só os dados de identidade (avatar, espaço, título, estado e
+ * seletor de canais/chat) atravessam um blur curto dentro do próprio header.
+ * A camada exterior só muda de key entre "empty" e "chat", por isso o header
+ * e a pane entram/saem sempre juntos (nunca há header sozinho sobre o
+ * EmptyState). A pane ativa publica aí o estado dos seus docks (pesquisa,
+ * pins, contacto) através de um bridge, para o header continuar a controlá-los.
  *
  * O arrastar-e-largar vive aqui, em listeners de janela: qualquer ficheiro
  * largado em qualquer ponto da janela (conversa, sidebar, EmptyState) entra
@@ -44,6 +62,11 @@ export function ConversationView({
   // pane nova (pesada) em segundo plano, sem bloquear a app. Cliques rápidos
   // em várias pessoas interrompem a montagem intermédia.
   const displayedConversation = useDeferredValue(conversation);
+  // O drawer usa a conversa urgente: ao escolher outro grupo, o cabeçalho
+  // dele já existe no primeiro frame da transição (o voo avatar+título mede
+  // o destino nesse frame). Ao fechar a conversa mantém-se a anterior até ao
+  // fim do fade, como antes.
+  const drawerConversation = conversation ?? displayedConversation;
   const extensionsOpen = useAppStore((s) => s.extensionsOpen);
   const reduceMotion = useReducedMotion() ?? false;
   const composerRef = useRef<ConversationComposerHandle>(null);
@@ -54,6 +77,19 @@ export function ConversationView({
   const [contactOpen, setContactOpen] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  // Qual seletor do header está aberto (comunidade ou pessoa): vive aqui,
+  // fora da pane animada, para trocar de grupo/chat o manter aberto.
+  const [headerSwitcher, setHeaderSwitcher] = useState<HeaderSwitcherState>(null);
+  // Estado/controlos que a pane ativa publica para o header persistente. Só
+  // vale para a conversa exibida: durante a saída/entrada da pane o header
+  // fica sem ações da conversa antiga (e o fallback são as capabilities do
+  // snapshot, sem typing).
+  const [headerBridge, setHeaderBridge] = useState<ConversationHeaderBridge | null>(null);
+  const activeHeaderBridge =
+    displayedConversation && headerBridge?.conversationId === displayedConversation.id
+      ? headerBridge
+      : null;
+  const people = useAppStore((s) => s.people);
   const dragCounterRef = useRef(0);
 
   const handleOpenImage = useCallback((image: LightboxImage) => {
@@ -64,8 +100,20 @@ export function ConversationView({
     if (!conversation) {
       setContactOpen(false);
       setLightbox(null);
+      setHeaderSwitcher(null);
     }
   }, [conversation]);
+
+  // Se a conversa visível deixar de pertencer ao seletor aberto (ex.: troca
+  // por outro chat fora do menu), fecha o estado em vez de o reabrir depois.
+  useEffect(() => {
+    if (!headerSwitcher || !displayedConversation) return;
+    const matches =
+      headerSwitcher.kind === "space"
+        ? spaceKeyOf(displayedConversation) === headerSwitcher.key
+        : personOfConversation(people, displayedConversation.id)?.id === headerSwitcher.personId;
+    if (!matches) setHeaderSwitcher(null);
+  }, [displayedConversation, headerSwitcher, people]);
 
   useEffect(() => {
     const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files") ?? false;
@@ -110,37 +158,67 @@ export function ConversationView({
     };
   }, [t]);
 
+  // Fade curto partilhado pelas camadas que entram/saem (nunca blur nem
+  // deslocamento): 90 ms a sair, 120 ms a entrar.
+  const layerFade = {
+    initial: { opacity: 0 },
+    animate: reduceMotion
+      ? { opacity: 1, transition: reducedTransition() }
+      : { opacity: 1, transition: fadeTransition(0.12) },
+    exit: reduceMotion
+      ? { opacity: 0, transition: reducedTransition() }
+      : { opacity: 0, transition: { duration: 0.09, ease: "easeIn" as const } },
+  };
+
   return (
     <div className="relative flex min-w-0 flex-1">
+      {/* Camada exterior: a key só alterna entre "empty" e "chat". Abrir ou
+          fechar uma conversa faz o fade do conjunto header + pane (nunca há
+          header sozinho sobre o EmptyState nem flash no meio); entre chats a
+          key "chat" mantém-se, o header fica parado e é a pane interior que
+          faz o fade por conversa. */}
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
-          key={displayedConversation?.id ?? "empty"}
+          key={displayedConversation ? "chat" : "empty"}
           className="relative flex min-w-0 flex-1"
-          initial={{ opacity: 0 }}
-          animate={
-            reduceMotion
-              ? { opacity: 1, transition: reducedTransition() }
-              : { opacity: 1, transition: fadeTransition(0.12) }
-          }
-          exit={
-            reduceMotion
-              ? { opacity: 0, transition: reducedTransition() }
-              : {
-                  opacity: 0,
-                  transition: { duration: 0.09, ease: "easeIn" },
-                }
-          }
+          {...layerFade}
         >
           {displayedConversation ? (
-            <ConversationPane
-              conversation={displayedConversation}
-              composerRef={composerRef}
-              contactOpen={contactOpen}
-              onContactOpenChange={setContactOpen}
-              onOpenImage={handleOpenImage}
-              onOpenMobile={onOpenMobile}
-              onOpenSettings={onOpenSettings}
-            />
+            <>
+              <ConversationHeader
+                conversation={displayedConversation}
+                caps={activeHeaderBridge?.caps ?? displayedConversation.capabilities}
+                typing={activeHeaderBridge?.typing ?? false}
+                typingLabel={activeHeaderBridge?.typingLabel}
+                columnClass={CONVERSATION_COLUMN_CLASS}
+                searchOpen={activeHeaderBridge?.searchOpen ?? false}
+                onToggleSearch={() => activeHeaderBridge?.toggleSearch()}
+                pinsOpen={activeHeaderBridge?.pinsOpen ?? false}
+                onTogglePins={() => activeHeaderBridge?.togglePins()}
+                contactOpen={contactOpen}
+                onToggleContact={() => activeHeaderBridge?.toggleContact()}
+                headerSwitcher={headerSwitcher}
+                onHeaderSwitcherChange={setHeaderSwitcher}
+                onOpenMobile={onOpenMobile}
+                onOpenSettings={onOpenSettings}
+              />
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={displayedConversation.id}
+                  className="relative flex min-w-0 flex-1"
+                  {...layerFade}
+                >
+                  <ConversationPane
+                    conversation={displayedConversation}
+                    composerRef={composerRef}
+                    contactOpen={contactOpen}
+                    onContactOpenChange={setContactOpen}
+                    onHeaderBridgeChange={setHeaderBridge}
+                    onOpenImage={handleOpenImage}
+                  />
+                </motion.div>
+              </AnimatePresence>
+            </>
           ) : (
             <EmptyState onOpenMobile={onOpenMobile} />
           )}
@@ -151,9 +229,9 @@ export function ConversationView({
           faz fade à conversa por trás; estes overlays não remontam nem
           fazem fade com a troca. O wrapper relativo mantém o véu/painel
           limitados a esta área (nunca sobre a sidebar). */}
-      {displayedConversation && (
+      {drawerConversation && (
         <ContactDrawer
-          conversation={displayedConversation}
+          conversation={drawerConversation}
           open={contactOpen}
           onClose={() => setContactOpen(false)}
           onOpenImage={handleOpenImage}

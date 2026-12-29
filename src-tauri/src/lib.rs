@@ -147,13 +147,10 @@ pub(crate) fn app_data_root() -> Result<PathBuf, String> {
     Err("pasta de dados da app não inicializada".into())
 }
 
-/// Valida e cria a pasta de sessão de uma conta (relativa à pasta de dados
-/// da app): recusa caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
-fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
-    let Some(raw) = session_dir.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let normalized = raw.replace('\\', "/");
+/// Normaliza um `sessionDir` relativo à pasta de dados da app: recusa
+/// caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
+fn normalize_session_rel(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().replace('\\', "/");
     if normalized.starts_with('/') || normalized.contains(':') {
         return Err(format!("sessionDir inválido (absoluto): {raw}"));
     }
@@ -161,6 +158,16 @@ fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<
     if segments.is_empty() || segments.iter().any(|s| *s == "..") {
         return Err(format!("sessionDir inválido: {raw}"));
     }
+    Ok(segments.join("/"))
+}
+
+/// Valida e cria a pasta de sessão de uma conta (relativa à pasta de dados
+/// da app): recusa caminhos absolutos, com unidade Windows (`C:`) ou com `..`.
+fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = session_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = normalize_session_rel(raw)?;
     let abs = root.join(&normalized);
     std::fs::create_dir_all(&abs)
         .map_err(|e| format!("criar pasta de sessão falhou ({}): {e}", abs.display()))?;
@@ -1214,21 +1221,29 @@ fn normalize_media_rel_path(relative_path: &str) -> Result<String, String> {
     Ok(segments.join("/"))
 }
 
-fn session_dir_for_account(account_id: &str, bridges: &Bridges) -> Result<PathBuf, String> {
-    if let Ok(specs) = bridges.specs.lock() {
-        if let Some(dir) = specs
-            .get(account_id)
-            .and_then(|s| s.session_dir.as_ref())
-            .map(PathBuf::from)
-        {
-            return Ok(dir);
-        }
+/// Pasta absoluta da sessão de uma conta. O `sessionDir` guardado nos specs
+/// vem do frontend como caminho relativo à pasta de dados da app — tem de ser
+/// resolvido contra `app_data_root()` em todas as utilizações, nunca contra o
+/// CWD do processo (no build empacotado o CWD não é a pasta de dados e o
+/// `stage_bridge_media` falhava a validar `session/media`).
+fn session_dir_from_spec(root: &Path, account_id: &str, session_dir: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(raw) = session_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(root.join(normalize_session_rel(raw)?));
     }
-    let root = app_data_root()?;
     Ok(root
         .join(".strawberry-bridges")
         .join("sessions")
         .join(safe_cache_segment(account_id)))
+}
+
+fn session_dir_for_account(account_id: &str, bridges: &Bridges) -> Result<PathBuf, String> {
+    let root = app_data_root()?;
+    let spec_dir = bridges
+        .specs
+        .lock()
+        .ok()
+        .and_then(|specs| specs.get(account_id).and_then(|s| s.session_dir.clone()));
+    session_dir_from_spec(&root, account_id, spec_dir.as_deref())
 }
 
 /// Bridge v1.7: copia um ficheiro devolvido por `getMediaFile` (relativo à
@@ -1599,4 +1614,64 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("strawberry-{name}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("criar pasta temporária");
+        dir
+    }
+
+    #[test]
+    fn session_dir_from_spec_resolve_contra_root() {
+        let root = temp_root("session-root");
+        let rel = ".strawberry-bridges/sessions/com.strawberry.whatsapp";
+        let resolved = session_dir_from_spec(&root, "ignorado", Some(rel)).expect("resolver sessão");
+        assert_eq!(resolved, root.join(".strawberry-bridges/sessions/com.strawberry.whatsapp"));
+        assert!(resolved.is_absolute(), "o caminho usado pelo stage tem de ser absoluto");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_dir_from_spec_aceita_barras_windows_sem_escapar() {
+        let root = temp_root("session-win");
+        let rel = r".strawberry-bridges\sessions\conta";
+        let resolved = session_dir_from_spec(&root, "ignorado", Some(rel)).expect("resolver sessão");
+        assert_eq!(resolved, root.join(".strawberry-bridges").join("sessions").join("conta"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_dir_from_spec_usa_default_sem_session_dir() {
+        let root = temp_root("session-default");
+        let resolved = session_dir_from_spec(&root, "com.strawberry.whatsapp", None)
+            .expect("resolver sessão default");
+        assert_eq!(
+            resolved,
+            root.join(".strawberry-bridges")
+                .join("sessions")
+                .join("com.strawberry.whatsapp")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_dir_from_spec_recusa_caminhos_invalidos() {
+        let root = temp_root("session-invalid");
+        for raw in ["../fora", "/absoluto", "C:/Users/eu", r"..\fora"] {
+            assert!(
+                session_dir_from_spec(&root, "conta", Some(raw)).is_err(),
+                "sessionDir {raw:?} devia ser recusado"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -3,6 +3,7 @@ import { useI18n } from "../../../lib/i18n";
 import { MOTION } from "../../../lib/messageMotion";
 import type { AvatarTone } from "../../../lib/providers/types";
 import { Avatar } from "../../ui/Avatar";
+import { WithPhoneFlags } from "../../ui/PhoneText";
 
 export interface TypingBubbleActor {
   id: string;
@@ -98,7 +99,7 @@ export function TypingBubble({
           <span aria-hidden className="w-14 shrink-0" />
         )}
         <span className="text-[13px] text-ink-muted">
-          {attributed && label ? label : `${t("chat.typingAria", { title })}`}…
+          <WithPhoneFlags text={attributed && label ? label : `${t("chat.typingAria", { title })}`} />…
         </span>
       </div>
     );
@@ -133,7 +134,11 @@ export function TypingBubble({
           {[0, 1, 2].map((i) => (
             <span key={i} className="typing-dot" />
           ))}
-          {attributed && label && <span className="typing-name">{label}</span>}
+          {attributed && label && (
+            <span className="typing-name">
+              <WithPhoneFlags text={label} />
+            </span>
+          )}
         </div>
       </div>
     </div>

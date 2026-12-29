@@ -10,6 +10,7 @@ import {
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowDown, Loader2 } from "lucide-react";
+import { displayMessageText } from "../../../lib/attachments";
 import { cn } from "../../../lib/cn";
 import {
   groupMembers,
@@ -25,18 +26,27 @@ import { useChatLayoutSettings } from "../../../lib/chatLayoutSettings";
 import { useI18n } from "../../../lib/i18n";
 import { usePerformanceSettings } from "../../../lib/performanceSettings";
 import type { Conversation, Message, TypingParticipant } from "../../../lib/providers/types";
-import { nameInitials, SELF_AVATAR_TONE, useProfileStore } from "../../../lib/profile";
+import {
+  nameInitials,
+  resolvedSelfName,
+  SELF_AVATAR_TONE,
+  useProfileStore,
+} from "../../../lib/profile";
 import { useAppStore } from "../../../lib/store";
 import { scrollMessageToCenter } from "../../../lib/messageScroll";
 import { MOTION, messageMotionKey } from "../../../lib/messageMotion";
 import type { LightboxImage } from "../chat/BubbleImage";
 import { MessageRow } from "../chat/MessageRow";
-import { MentionDetailsCard, type MentionAnchor } from "../chat/MentionDetailsCard";
+import { MemberProfilePopover, type ProfileAnchor } from "../chat/MemberProfilePopover";
 import { TypingBubble } from "../chat/TypingBubble";
 import { ChatLoading } from "./ChatLoading";
 import { MessageInspectorDrawer, type MessageInspectorMode } from "./MessageInspectorDrawer";
 import { ConversationComposer, type ConversationComposerHandle } from "./ConversationComposer";
-import { ConversationHeader } from "./ConversationHeader";
+import {
+  CONVERSATION_COLUMN_CLASS,
+  type ConversationHeaderBridge,
+  type ConversationHeaderBridgeUpdate,
+} from "./ConversationHeader";
 import { ConversationPinsDock, useConversationPins } from "./ConversationPins";
 import { ConversationSearchDock, useConversationSearch } from "./ConversationSearch";
 
@@ -76,24 +86,24 @@ interface ConversationPaneProps {
    *  sobreviver à troca de conversa (trocar de chat dentro do painel). */
   contactOpen: boolean;
   onContactOpenChange: (open: boolean) => void;
+  /** Publica estado/controlos para o header persistente do ConversationView
+   *  (pesquisa, pins, contacto e indicadores de presença da pane ativa). */
+  onHeaderBridgeChange: (update: ConversationHeaderBridgeUpdate) => void;
   /** Abrir imagem no lightbox: o estado vive no ConversationView, com o
    *  painel de detalhes, para o drawer (fora desta pane) abrir imagens. */
   onOpenImage: (image: LightboxImage) => void;
-  onOpenMobile?: () => void;
-  onOpenSettings?: () => void;
 }
 
-/** Visão da conversa selecionada: header, mensagens, pesquisa e composer.
- *  Os overlays de contacto/lightbox vivem no ConversationView, fora da pane
- *  animada. Só é montada quando há uma conversa ativa. */
+/** Visão da conversa selecionada: mensagens, pesquisa, docks e composer. O
+ *  header vive no ConversationView, fora da pane animada; os overlays de
+ *  contacto/lightbox também. Só é montada quando há uma conversa ativa. */
 export function ConversationPane({
   conversation,
   composerRef: externalComposerRef,
   contactOpen,
   onContactOpenChange,
+  onHeaderBridgeChange,
   onOpenImage,
-  onOpenMobile,
-  onOpenSettings,
 }: ConversationPaneProps) {
   const { t } = useI18n();
   const chatLayout = useChatLayoutSettings((s) => s.chatLayout);
@@ -127,20 +137,20 @@ export function ConversationPane({
   // Grupos: membros normalizados e watermark de leitores (última mensagem
   // enviada que cada membro leu). Em DMs nada disto se aplica.
   const isGroupConversation = conversation.kind === "group";
+  // Nome local para "eu": o nome definido em Settings > Profile (o mesmo da
+  // sidebar) ou, sem nome definido, o pronome localizado. Nas citações de
+  // mensagens minhas mostramos isto em vez do nome do perfil do provider.
+  const profileName = useProfileStore((s) => s.name);
+  const localSelfName = resolvedSelfName(profileName);
+  const selfLabel = localSelfName || t("chat.you");
   const members = useMemo(
-    () => (isGroupConversation ? groupMembers(conversation) : []),
-    [isGroupConversation, conversation],
+    () => (isGroupConversation ? groupMembers(conversation, localSelfName) : []),
+    [isGroupConversation, conversation, localSelfName],
   );
   const watermarks = useMemo(
     () => (isGroupConversation ? readWatermarks(messages, members) : EMPTY_WATERMARKS),
     [isGroupConversation, messages, members],
   );
-  // Nome local para "eu": o nome definido em Settings > Profile (o mesmo da
-  // sidebar) ou, sem nome definido, o pronome localizado. Nas citações de
-  // mensagens minhas mostramos isto em vez do nome do perfil do provider.
-  const profileName = useProfileStore((s) => s.name);
-  const selfLabel =
-    profileName?.trim() && !["You", "Você", "Eu"].includes(profileName.trim()) ? profileName.trim() : t("chat.you");
   // Modo Discord: identidade de cada lado como no cabeçalho (sou eu / o contacto).
   // O tom do próprio utilizador é sempre o mesmo do cartão da sidebar.
   const selfAuthor = useMemo<GroupMember>(() => {
@@ -198,7 +208,7 @@ export function ConversationPane({
   const [mentionDetails, setMentionDetails] = useState<{
     handle: string;
     member?: GroupMember;
-    anchor: MentionAnchor;
+    anchor: ProfileAnchor;
   } | null>(null);
   const handleMentionClick = useCallback(
     (handle: string, member: GroupMember | undefined, anchor: DOMRect) => {
@@ -206,8 +216,13 @@ export function ConversationPane({
     },
     [],
   );
+  const handleAuthorClick = useCallback((member: GroupMember, anchor: DOMRect) => {
+    setMentionDetails({ handle: "", member, anchor });
+  }, []);
   const contactInfoRequest = useAppStore((s) => s.contactInfoRequest);
   const clearContactInfoRequest = useAppStore((s) => s.clearContactInfoRequest);
+  const authorMessagesRequest = useAppStore((s) => s.authorMessagesRequest);
+  const clearAuthorMessagesRequest = useAppStore((s) => s.clearAuthorMessagesRequest);
   const setDraft = useAppStore((s) => s.setDraft);
   const sendMessage = useAppStore((s) => s.sendMessage);
   const reactToMessage = useAppStore((s) => s.reactToMessage);
@@ -229,6 +244,7 @@ export function ConversationPane({
     messageId: string;
   } | null>(null);
   const lastContactInfoSeqRef = useRef<number | null>(null);
+  const lastAuthorMessagesSeqRef = useRef<number | null>(null);
 
   const conversationId = conversation.id;
   const caps = extensionCaps ?? conversation.capabilities;
@@ -434,6 +450,7 @@ export function ConversationPane({
     messages,
     conversationId,
     canSearchExtension,
+    members,
     scrollRef,
     reduceMotion: Boolean(reduceMotion),
     onBeforeOpen: () => {
@@ -442,6 +459,31 @@ export function ConversationPane({
       pinsRef.current?.closePins(false);
     },
   });
+  // «Ver mensagens» no perfil de um membro (também pedido pelo drawer):
+  // abre a pesquisa da conversa já filtrada a essa pessoa.
+  useEffect(() => {
+    if (!authorMessagesRequest || authorMessagesRequest.conversationId !== conversationId) {
+      return;
+    }
+    if (lastAuthorMessagesSeqRef.current === authorMessagesRequest.seq) return;
+    lastAuthorMessagesSeqRef.current = authorMessagesRequest.seq;
+    const target = members.find(
+      (m) =>
+        m.id === authorMessagesRequest.memberId ||
+        (m.aliases?.includes(authorMessagesRequest.memberId) ?? false),
+    );
+    clearAuthorMessagesRequest();
+    if (!target) return;
+    onContactOpenChange(false);
+    search.openAuthorSearch(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    authorMessagesRequest,
+    conversationId,
+    members,
+    clearAuthorMessagesRequest,
+    onContactOpenChange,
+  ]);
   const pins = useConversationPins({
     messages,
     conversationId,
@@ -458,6 +500,67 @@ export function ConversationPane({
   pinsApiRef.current = pins;
   const searchApiRef = useRef(search);
   searchApiRef.current = search;
+  const contactOpenRef = useRef(contactOpen);
+  contactOpenRef.current = contactOpen;
+  // O header vive no ConversationView (fora da pane animada). As ações são
+  // lidas por referência para o header continuar a controlar a pesquisa, os
+  // pins e o inspector desta pane sem voltar a registar closures a cada render.
+  const headerOpsRef = useRef<Pick<
+    ConversationHeaderBridge,
+    "toggleSearch" | "togglePins" | "toggleContact"
+  > | null>(null);
+  headerOpsRef.current = {
+    toggleSearch: () => {
+      const current = searchApiRef.current;
+      if (current.open) current.closeSearch();
+      else current.openSearch();
+    },
+    togglePins: () => {
+      const current = pinsApiRef.current;
+      if (current.open) current.closePins();
+      else current.openPins();
+    },
+    toggleContact: () => {
+      const open = contactOpenRef.current;
+      if (!open) {
+        searchApiRef.current.closeSearch(false);
+        pinsApiRef.current.closePins(false);
+        setInspector(null);
+      }
+      onContactOpenChange(!open);
+    },
+  };
+  useLayoutEffect(() => {
+    onHeaderBridgeChange({
+      conversationId,
+      caps,
+      typing,
+      typingLabel,
+      searchOpen: search.open,
+      pinsOpen: pins.open,
+      toggleSearch: () => headerOpsRef.current?.toggleSearch(),
+      togglePins: () => headerOpsRef.current?.togglePins(),
+      toggleContact: () => headerOpsRef.current?.toggleContact(),
+    });
+  }, [
+    conversationId,
+    caps,
+    typing,
+    typingLabel,
+    search.open,
+    pins.open,
+    onHeaderBridgeChange,
+  ]);
+  // Ao sair (troca de conversa / fecho), limpa o bridge só se ainda for o
+  // desta pane: uma pane nova nunca fica sem controlos por causa da anterior.
+  useLayoutEffect(
+    () => () => {
+      onHeaderBridgeChange((previous) =>
+        previous?.conversationId === conversationId ? null : previous,
+      );
+    },
+    [conversationId, onHeaderBridgeChange],
+  );
 
   const replyTarget = replyToId ? (messageById.get(replyToId) ?? null) : null;
   const editingTarget = editingId ? (messageById.get(editingId) ?? null) : null;
@@ -572,7 +675,8 @@ export function ConversationPane({
     (m: Message) => {
       setReplyToId(null);
       setEditingId(m.id);
-      setDraft(conversationId, m.text);
+      // Placeholders antigos de anexo (`[CIOP.gp]`) não entram no editor.
+      setDraft(conversationId, displayMessageText(m) ?? "");
       composerRef.current?.focus();
     },
     [conversationId, setDraft],
@@ -651,7 +755,7 @@ export function ConversationPane({
   }
 
   // Coluna de leitura centrada em 1152px, com as bolhas limitadas a 432px.
-  const columnClass = "mx-auto w-full max-w-[1152px] px-4 sm:px-6";
+  const columnClass = CONVERSATION_COLUMN_CLASS;
 
   return (
     <main className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
@@ -687,29 +791,6 @@ export function ConversationPane({
           </>
         )}
       </div>
-
-      <ConversationHeader
-        conversation={conversation}
-        caps={caps}
-        typing={typing}
-        typingLabel={typingLabel}
-        columnClass={columnClass}
-        searchOpen={search.open}
-        onToggleSearch={() => (search.open ? search.closeSearch() : search.openSearch())}
-        pinsOpen={pins.open}
-        onTogglePins={() => (pins.open ? pins.closePins() : pins.openPins())}
-        contactOpen={contactOpen}
-        onToggleContact={() => {
-          if (!contactOpen) {
-            search.closeSearch(false);
-            pins.closePins(false);
-            setInspector(null);
-          }
-          onContactOpenChange(!contactOpen);
-        }}
-        onOpenMobile={onOpenMobile}
-        onOpenSettings={onOpenSettings}
-      />
 
       <ConversationSearchDock
         search={search}
@@ -856,6 +937,7 @@ export function ConversationPane({
                       receiptStatus={receiptStatus}
                       mentionMembers={mentionMembers}
                       onMentionClick={handleMentionClick}
+                      onAuthorClick={handleAuthorClick}
                       onReact={handleReact}
                       onReply={handleReply}
                       onTogglePin={handleTogglePin}
@@ -954,12 +1036,13 @@ export function ConversationPane({
         />
       )}
 
-      <MentionDetailsCard
+      <MemberProfilePopover
         open={mentionDetails !== null}
         handle={mentionDetails?.handle ?? ""}
         member={mentionDetails?.member}
         anchor={mentionDetails?.anchor}
         conversation={conversation}
+        onShowMessages={(member) => search.openAuthorSearch(member)}
         onClose={() => setMentionDetails(null)}
       />
 

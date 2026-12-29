@@ -190,7 +190,7 @@ Todas são extensões instaláveis/removíveis pelo catálogo oficial: remover n
 painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
 `.strawberry-bridges/sessions/` (pasta de dados da app) e apaga-se à mão.
 
-- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys, v0.3.1):
+- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, Baileys, v0.3.5):
   QR de dispositivo ligado, chats/grupos, backfill do que o WhatsApp
   sincroniza no login, enviar texto, editar/apagar/reagir/typing/read-receipts
   onde o protocolo permite; envio de mídia 501. Bridge v1.7: paginação

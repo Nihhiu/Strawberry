@@ -64,8 +64,17 @@ export function DropdownTrigger({
   );
 }
 
+export type DropdownSurface = "default" | "sidebar";
+
+const CONTENT_SURFACE_CLASSES: Record<DropdownSurface, string> = {
+  default: "border-line bg-panel",
+  sidebar: "sidebar-popover border-sidebar-line bg-sidebar text-sidebar-ink",
+};
+
 export type DropdownContentProps = ComponentProps<typeof DropdownMenu.Content> & {
   container?: HTMLElement | null;
+  /** `sidebar` ports the dark sidebar surface (with its own overlay motion) to menus anchored there. */
+  surface?: DropdownSurface;
 };
 
 export function DropdownContent({
@@ -76,6 +85,7 @@ export function DropdownContent({
   collisionPadding = 12,
   sticky = "always",
   container,
+  surface = "default",
   ...props
 }: DropdownContentProps) {
   return (
@@ -87,7 +97,8 @@ export function DropdownContent({
         collisionPadding={collisionPadding}
         sticky={sticky}
         className={cn(
-          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border border-line bg-panel p-1.5 outline-none",
+          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border p-1.5 outline-none",
+          CONTENT_SURFACE_CLASSES[surface],
           className,
         )}
         {...props}
@@ -96,7 +107,11 @@ export function DropdownContent({
   );
 }
 
-type RowExtras = {
+type RowSurfaceProps = {
+  surface?: DropdownSurface;
+};
+
+type RowExtras = RowSurfaceProps & {
   icon?: LucideIcon;
   description?: string;
   shortcut?: string;
@@ -105,6 +120,9 @@ type RowExtras = {
 
 const ITEM_CLASSES =
   "group relative flex w-full cursor-pointer select-none items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] font-medium text-ink outline-none transition-colors duration-150 data-[highlighted]:bg-inset data-[highlighted]:text-ink data-[disabled]:pointer-events-none";
+
+const SIDEBAR_ITEM_CLASSES =
+  "text-sidebar-ink data-[highlighted]:bg-sidebar-raised data-[highlighted]:text-sidebar-ink";
 
 const DANGER_CLASSES = "text-error data-[highlighted]:bg-error-bg data-[highlighted]:text-error";
 
@@ -117,17 +135,23 @@ function DropdownRow({
   description,
   shortcut,
   tone = "default",
+  surface = "default",
   children,
   trailing,
 }: RowExtras & { children: ReactNode; trailing?: ReactNode }) {
   const danger = tone === "danger";
+  const sidebar = surface === "sidebar";
   return (
     <>
       {Icon ? (
         <Icon
           className={cn(
             "size-4 shrink-0",
-            danger ? "text-error" : "text-ink-secondary group-data-[disabled]:text-ink-muted",
+            danger
+              ? "text-error"
+              : sidebar
+                ? "text-sidebar-ink-muted group-data-[disabled]:text-sidebar-ink-secondary"
+                : "text-ink-secondary group-data-[disabled]:text-ink-muted",
           )}
           strokeWidth={1.9}
           aria-hidden
@@ -140,19 +164,37 @@ function DropdownRow({
         <span
           className={cn(
             "block truncate",
-            danger ? "text-error" : "text-ink group-data-[disabled]:text-ink-secondary",
+            danger
+              ? "text-error"
+              : sidebar
+                ? "text-sidebar-ink group-data-[disabled]:text-sidebar-ink-secondary"
+                : "text-ink group-data-[disabled]:text-ink-secondary",
           )}
         >
           {children}
         </span>
         {description ? (
-          <span className="mt-0.5 block truncate text-[11px] leading-snug font-normal text-ink-secondary group-data-[highlighted]:text-ink">
+          <span
+            className={cn(
+              "mt-0.5 block truncate text-[11px] leading-snug font-normal",
+              sidebar
+                ? "text-sidebar-ink-secondary group-data-[highlighted]:text-sidebar-ink"
+                : "text-ink-secondary group-data-[highlighted]:text-ink",
+            )}
+          >
             {description}
           </span>
         ) : null}
       </span>
       {shortcut ? (
-        <kbd className="shrink-0 rounded-[6px] border border-line bg-inset px-1.5 py-0.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+        <kbd
+          className={cn(
+            "shrink-0 rounded-[6px] border px-1.5 py-0.5 font-mono text-[9px] font-medium uppercase tracking-[0.12em]",
+            sidebar
+              ? "border-white/10 bg-white/[0.06] text-sidebar-ink-muted"
+              : "border-line bg-inset text-ink-muted",
+          )}
+        >
           {shortcut}
         </kbd>
       ) : null}
@@ -171,6 +213,33 @@ export type DropdownItemProps = ComponentPropsWithoutRef<typeof DropdownMenu.Ite
     selected?: boolean;
   };
 
+function itemClasses(
+  surface: DropdownSurface,
+  tone: "default" | "danger",
+  className?: string,
+) {
+  return cn(
+    ITEM_CLASSES,
+    tone === "danger" && DANGER_CLASSES,
+    surface === "sidebar" && SIDEBAR_ITEM_CLASSES,
+    className,
+  );
+}
+
+/**
+ * Low-level Radix menu item with the shared highlight/surface classes, for rows
+ * with bespoke layouts (e.g. space groups with avatar, description, time).
+ */
+export function DropdownItemShell({
+  surface = "default",
+  tone = "default",
+  className,
+  ...props
+}: ComponentPropsWithoutRef<typeof DropdownMenu.Item> &
+  RowSurfaceProps & { tone?: "default" | "danger" }) {
+  return <DropdownMenu.Item className={itemClasses(surface, tone, className)} {...props} />;
+}
+
 export function DropdownItem({
   className,
   icon,
@@ -178,13 +247,16 @@ export function DropdownItem({
   shortcut,
   selected = false,
   tone = "default",
+  surface = "default",
   children,
   ...props
 }: DropdownItemProps) {
   return (
-    <DropdownMenu.Item
+    <DropdownItemShell
       data-selected={selected || undefined}
-      className={cn(ITEM_CLASSES, tone === "danger" && DANGER_CLASSES, className)}
+      surface={surface}
+      tone={tone}
+      className={className}
       {...props}
     >
       <DropdownRow
@@ -192,11 +264,12 @@ export function DropdownItem({
         description={description}
         shortcut={shortcut}
         tone={tone}
+        surface={surface}
         trailing={selected ? <CheckMark /> : undefined}
       >
         {children}
       </DropdownRow>
-    </DropdownMenu.Item>
+    </DropdownItemShell>
   );
 }
 
@@ -216,12 +289,13 @@ export function DropdownRadioItem({
   description,
   shortcut,
   tone = "default",
+  surface = "default",
   children,
   ...props
 }: DropdownRadioItemProps) {
   return (
     <DropdownMenu.RadioItem
-      className={cn(ITEM_CLASSES, tone === "danger" && DANGER_CLASSES, className)}
+      className={itemClasses(surface, tone, className)}
       {...props}
     >
       <DropdownRow
@@ -229,6 +303,7 @@ export function DropdownRadioItem({
         description={description}
         shortcut={shortcut}
         tone={tone}
+        surface={surface}
         trailing={
           <DropdownMenu.ItemIndicator>
             <CheckMark />
@@ -251,12 +326,13 @@ export function DropdownCheckboxItem({
   description,
   shortcut,
   tone = "default",
+  surface = "default",
   children,
   ...props
 }: DropdownCheckboxItemProps) {
   return (
     <DropdownMenu.CheckboxItem
-      className={cn(ITEM_CLASSES, tone === "danger" && DANGER_CLASSES, className)}
+      className={itemClasses(surface, tone, className)}
       {...props}
     >
       <DropdownRow
@@ -264,6 +340,7 @@ export function DropdownCheckboxItem({
         description={description}
         shortcut={shortcut}
         tone={tone}
+        surface={surface}
         trailing={
           <DropdownMenu.ItemIndicator>
             <CheckMark />
@@ -276,11 +353,16 @@ export function DropdownCheckboxItem({
   );
 }
 
-export function DropdownLabel({ className, ...props }: ComponentProps<typeof DropdownMenu.Label>) {
+export function DropdownLabel({
+  className,
+  surface = "default",
+  ...props
+}: ComponentProps<typeof DropdownMenu.Label> & RowSurfaceProps) {
   return (
     <DropdownMenu.Label
       className={cn(
-        "px-2.5 py-1.5 text-[11px] font-semibold text-ink-muted",
+        "px-2.5 py-1.5 text-[11px] font-semibold",
+        surface === "sidebar" ? "text-sidebar-ink-muted" : "text-ink-muted",
         className,
       )}
       {...props}
@@ -290,9 +372,15 @@ export function DropdownLabel({ className, ...props }: ComponentProps<typeof Dro
 
 export function DropdownSeparator({
   className,
+  surface = "default",
   ...props
-}: ComponentProps<typeof DropdownMenu.Separator>) {
-  return <DropdownMenu.Separator className={cn("my-1 h-px bg-line", className)} {...props} />;
+}: ComponentProps<typeof DropdownMenu.Separator> & RowSurfaceProps) {
+  return (
+    <DropdownMenu.Separator
+      className={cn("my-1 h-px", surface === "sidebar" ? "bg-white/[0.07]" : "bg-line", className)}
+      {...props}
+    />
+  );
 }
 
 export function DropdownGroup(props: ComponentProps<typeof DropdownMenu.Group>) {
