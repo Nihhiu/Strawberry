@@ -25,8 +25,9 @@ mod native_telegram;
 /// arranca a bridge declarada no manifesto (`localBridgeDir`); ao
 /// desligá-la/removê-la — e quando a app fecha — pára-a (árvore de
 /// processos no Windows, para não deixar netos órfãos como o signal-cli).
-/// Em dev usa o Node do sistema (`node <dir>/server.mjs`); o empacotamento
-/// com binários próprios é a Fase Rust seguinte.
+/// Por defeito usa o Node do sistema (`node <dir>/server.mjs`), mas um
+/// pacote pode trazer um binário sidecar próprio (`server`/`server.exe`)
+/// como entrypoint — ver `resolve_bridge_entrypoint`.
 ///
 /// Transporte (M2): no desktop as bridges do harness correm em modo stdio
 /// (NDJSON sobre stdin/stdout, zero portas — ver `bridge_rpc`); HTTP
@@ -187,7 +188,8 @@ fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<
 }
 
 /// Resolve e valida a pasta da bridge: tem de ficar dentro da pasta de dados
-/// da app e conter `server.mjs`. O manifesto declara a pasta (`localBridgeDir`).
+/// da app e conter um entrypoint (ver `resolve_bridge_entrypoint`). O
+/// manifesto declara a pasta (`localBridgeDir`).
 fn resolve_bridge_dir(id: &str, dir: Option<String>) -> Result<PathBuf, String> {
     let root = app_data_root()?;
     let rel = dir.filter(|d| !d.trim().is_empty()).ok_or_else(|| {
@@ -210,6 +212,114 @@ fn resolve_bridge_dir(id: &str, dir: Option<String>) -> Result<PathBuf, String> 
         ));
     }
     Ok(strip_verbatim_prefix(dir_canon))
+}
+
+/// Entrypoints aceites na raiz da pasta da bridge: nomes de ficheiro simples
+/// (sem separadores nem `..`), por isso juntar à pasta já validada por
+/// `resolve_bridge_dir` nunca sai dela.
+const BRIDGE_ENTRYPOINTS: [&str; 3] = ["server.mjs", "server", "server.exe"];
+
+fn is_bridge_entrypoint(name: &str) -> bool {
+    BRIDGE_ENTRYPOINTS.contains(&name)
+}
+
+/// Como arrancar a bridge: script Node (`node <ficheiro>`) ou binário
+/// sidecar executado diretamente.
+enum BridgeLaunch {
+    Node(PathBuf),
+    Binary(PathBuf),
+}
+
+impl BridgeLaunch {
+    fn describe(&self) -> String {
+        match self {
+            BridgeLaunch::Node(p) => format!("node {}", p.display()),
+            BridgeLaunch::Binary(p) => p.display().to_string(),
+        }
+    }
+
+    /// Sufixo de diagnóstico para a mensagem de falha de arranque.
+    fn spawn_hint(&self) -> &'static str {
+        match self {
+            BridgeLaunch::Node(_) => " (Node está no PATH?)",
+            BridgeLaunch::Binary(_) => "",
+        }
+    }
+}
+
+fn bridge_command(launch: &BridgeLaunch) -> Command {
+    match launch {
+        BridgeLaunch::Node(script) => {
+            let mut cmd = Command::new("node");
+            cmd.arg(script);
+            cmd
+        }
+        BridgeLaunch::Binary(path) => Command::new(path),
+    }
+}
+
+/// Resolve o entrypoint da bridge dentro da pasta já validada, por esta
+/// ordem: (1) `entrypoint` do `manifest.json` se estiver na allowlist —
+/// declarado mas em falta é erro (nunca arrancar um entrypoint diferente
+/// do declarado); (2) sonda ao binário da plataforma (`server.exe` e
+/// `server` no Windows, `server` nos outros); (3) `server.mjs` via Node
+/// (comportamento histórico).
+/// Nota: `server` e `server.exe` são o mesmo binário lógico por plataforma
+/// (um pacote declara `server`, o Windows traz `server.exe`) — no passo (1)
+/// aceita-se qualquer das duas grafias existentes na pasta.
+fn resolve_bridge_entrypoint(dir: &Path) -> Result<BridgeLaunch, String> {
+    #[cfg(windows)]
+    let probes = ["server.exe", "server"];
+    #[cfg(not(windows))]
+    let probes = ["server", "server.exe"];
+    if let Ok(raw) = std::fs::read_to_string(dir.join("manifest.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(ep) = v.get("entrypoint").and_then(|e| e.as_str()) {
+                if is_bridge_entrypoint(ep) {
+                    if ep.ends_with(".mjs") {
+                        let path = dir.join(ep);
+                        if !path.is_file() {
+                            return Err(format!(
+                                "entrypoint declarado no manifesto não encontrado: {}",
+                                path.display()
+                            ));
+                        }
+                        return Ok(BridgeLaunch::Node(path));
+                    }
+                    // Binário: grafia declarada primeiro, depois a sonda da
+                    // plataforma (server <-> server.exe).
+                    let mut candidates: Vec<&str> = vec![ep];
+                    candidates.extend(probes.iter().copied());
+                    let mut tried: Vec<&str> = Vec::new();
+                    for name in candidates {
+                        if tried.contains(&name) {
+                            continue;
+                        }
+                        tried.push(name);
+                        let path = dir.join(name);
+                        if path.is_file() {
+                            return Ok(BridgeLaunch::Binary(path));
+                        }
+                    }
+                    return Err(format!(
+                        "entrypoint declarado no manifesto não encontrado: {}",
+                        dir.join(ep).display()
+                    ));
+                }
+            }
+        }
+    }
+    for name in probes {
+        let path = dir.join(name);
+        if path.is_file() {
+            return Ok(BridgeLaunch::Binary(path));
+        }
+    }
+    let script = dir.join("server.mjs");
+    if !script.is_file() {
+        return Err(format!("script da bridge não encontrado: {}", script.display()));
+    }
+    Ok(BridgeLaunch::Node(script))
 }
 
 /// O `canonicalize()` do Windows devolve caminhos verbatim (`\\?\C:\…`);
@@ -298,10 +408,7 @@ fn spawn_bridge(
     if let Some(sd) = &session_dir {
         migrate_legacy_session(id, &dir, sd);
     }
-    let script = dir.join("server.mjs");
-    if !script.is_file() {
-        return Err(format!("script da bridge não encontrado: {}", script.display()));
-    }
+    let launch = resolve_bridge_entrypoint(&dir)?;
 
     // stdout/stderr da bridge vão para um log em disco (diagnóstico na app):
     // `.strawberry-bridges/<id>.log`, lido de volta via `bridge_logs`.
@@ -328,9 +435,8 @@ fn spawn_bridge(
         }
     };
 
-    let mut cmd = Command::new("node");
-    cmd.arg(&script)
-        .current_dir(&dir)
+    let mut cmd = bridge_command(&launch);
+    cmd.current_dir(&dir)
         .env("STRAWBERRY_ACCOUNT_ID", id)
         .stdin(Stdio::null())
         .stdout(stdout)
@@ -344,8 +450,13 @@ fn spawn_bridge(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn()
-        .map_err(|e| format!("falha ao arrancar `node ${}`: {e} (Node está no PATH?)", script.display()))
+    cmd.spawn().map_err(|e| {
+        format!(
+            "falha ao arrancar `{}`: {e}{}",
+            launch.describe(),
+            launch.spawn_hint()
+        )
+    })
 }
 
 /// Ficheiro de log da bridge (stderr em modo stdio; stdout+stderr em HTTP).
@@ -394,19 +505,15 @@ fn spawn_bridge_stdio(
     if let Some(sd) = &session_dir {
         migrate_legacy_session(id, &dir, sd);
     }
-    let script = dir.join("server.mjs");
-    if !script.is_file() {
-        return Err(format!("script da bridge não encontrado: {}", script.display()));
-    }
+    let launch = resolve_bridge_entrypoint(&dir)?;
 
     let stderr: Stdio = match open_bridge_log(&root, id) {
         Some(file) => Stdio::from(file),
         None => Stdio::null(),
     };
 
-    let mut cmd = Command::new("node");
-    cmd.arg(&script)
-        .current_dir(&dir)
+    let mut cmd = bridge_command(&launch);
+    cmd.current_dir(&dir)
         .env("STRAWBERRY_TRANSPORT", "stdio")
         .env("STRAWBERRY_ACCOUNT_ID", id)
         .stdin(Stdio::piped())
@@ -421,9 +528,13 @@ fn spawn_bridge_stdio(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("falha ao arrancar `node ${}`: {e} (Node está no PATH?)", script.display()))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "falha ao arrancar `{}`: {e}{}",
+            launch.describe(),
+            launch.spawn_hint()
+        )
+    })?;
 
     let stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
     let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>> =
@@ -1475,7 +1586,7 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
             if total > 100 * 1024 * 1024 {
                 return Err("pacote de extensão excede 100 MB".into());
             }
-            if file.path == "server.mjs" {
+            if is_bridge_entrypoint(&file.path) {
                 has_entrypoint = true;
             }
             let dest = staging.join(&file.path);
@@ -1484,9 +1595,17 @@ fn import_extension_files(id: String, files: Vec<ImportedFile>) -> Result<String
                     .map_err(|e| format!("criar pastas do pacote falhou: {e}"))?;
             }
             std::fs::write(&dest, &data).map_err(|e| format!("escrever {} falhou: {e}", file.path))?;
+            // Um binário vindo de zip perde o bit de execução (Unix): repô-lo
+            // para o arranque direto do sidecar não falhar com permissão negada.
+            #[cfg(unix)]
+            if file.path == "server" || file.path == "server.exe" {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("tornar {} executável falhou: {e}", file.path))?;
+            }
         }
         if !has_entrypoint {
-            return Err("pacote sem server.mjs na raiz".into());
+            return Err("pacote sem entrypoint na raiz (server.mjs/server/server.exe)".into());
         }
         Ok(())
     })();

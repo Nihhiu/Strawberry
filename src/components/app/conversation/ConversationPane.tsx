@@ -92,6 +92,9 @@ interface ConversationPaneProps {
   /** Abrir imagem no lightbox: o estado vive no ConversationView, com o
    *  painel de detalhes, para o drawer (fora desta pane) abrir imagens. */
   onOpenImage: (image: LightboxImage) => void;
+  /** Raiz da área da conversa onde os drawers são portados, para ficarem
+   *  acima do header glass (fora do stacking context isolado desta pane). */
+  overlayRoot?: RefObject<HTMLElement | null>;
 }
 
 /** Visão da conversa selecionada: mensagens, pesquisa, docks e composer. O
@@ -104,6 +107,7 @@ export function ConversationPane({
   onContactOpenChange,
   onHeaderBridgeChange,
   onOpenImage,
+  overlayRoot,
 }: ConversationPaneProps) {
   const { t } = useI18n();
   const chatLayout = useChatLayoutSettings((s) => s.chatLayout);
@@ -1053,6 +1057,7 @@ export function ConversationPane({
         conversationTitle={conversation.title}
         groupMembers={isGroupConversation ? members : undefined}
         reduceMotion={Boolean(reduceMotion)}
+        overlayRoot={overlayRoot}
         onClose={closeInspector}
         onSwitchMode={handleSwitchInspectorMode}
       />

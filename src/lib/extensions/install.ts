@@ -96,13 +96,16 @@ export async function installExtensionPackage(
       { version: manifest.version, expected: opts.expectedVersion },
     );
   }
-  if (manifest.entrypoint && manifest.entrypoint !== "server.mjs") {
+  // Entrypoints aceites na raiz do pacote: script Node ou binário sidecar
+  // (nomes simples, sem separadores — espelha a allowlist do host em Rust).
+  const ALLOWED_ENTRYPOINTS = new Set(["server.mjs", "server", "server.exe"]);
+  if (manifest.entrypoint && !ALLOWED_ENTRYPOINTS.has(manifest.entrypoint)) {
     throw new ExtensionInstallError("entrypoint", `entrypoint ${manifest.entrypoint}`, {
       entrypoint: manifest.entrypoint,
     });
   }
-  if (!stripped.some((f) => f.path === "server.mjs")) {
-    throw new ExtensionInstallError("no-server", "server.mjs em falta");
+  if (!stripped.some((f) => ALLOWED_ENTRYPOINTS.has(f.path))) {
+    throw new ExtensionInstallError("no-server", "server.mjs/server/server.exe em falta");
   }
   if (!isTauriRuntime()) {
     throw new ExtensionInstallError("desktop-only", "Tauri indisponível");

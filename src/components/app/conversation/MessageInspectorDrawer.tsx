@@ -1,4 +1,5 @@
-import { Fragment, useRef, type ReactNode } from "react";
+import { Fragment, useRef, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { History, Info, X } from "lucide-react";
 import { displayMessageText } from "../../../lib/attachments";
@@ -24,6 +25,8 @@ interface MessageInspectorDrawerProps {
   /** Grupos: membros para resolver `readBy` (ids → nomes). Ausente em DMs. */
   groupMembers?: GroupMember[];
   reduceMotion: boolean;
+  /** Raiz da área da conversa para portar o drawer acima do header glass. */
+  overlayRoot?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onSwitchMode: (mode: MessageInspectorMode) => void;
 }
@@ -52,6 +55,7 @@ export function MessageInspectorDrawer({
   conversationTitle,
   groupMembers,
   reduceMotion,
+  overlayRoot,
   onClose,
   onSwitchMode,
 }: MessageInspectorDrawerProps) {
@@ -95,7 +99,7 @@ export function MessageInspectorDrawer({
       : [];
   })();
 
-  return (
+  const drawer = (
     <AnimatePresence>
       {open && shown && (
         <>
@@ -322,4 +326,8 @@ export function MessageInspectorDrawer({
       )}
     </AnimatePresence>
   );
+
+  // A pane isola o stacking context (aurora em -z-10); sem o portal o drawer
+  // z-30 ficaria confinado e o header z-20 (irmão da pane) passaria por cima.
+  return overlayRoot?.current ? createPortal(drawer, overlayRoot.current) : drawer;
 }

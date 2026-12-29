@@ -70,6 +70,9 @@ export function ConversationView({
   const extensionsOpen = useAppStore((s) => s.extensionsOpen);
   const reduceMotion = useReducedMotion() ?? false;
   const composerRef = useRef<ConversationComposerHandle>(null);
+  // Raiz da área da conversa (ao lado da sidebar): alvo dos overlays que
+  // precisam de ficar acima do header glass, fora do stacking context da pane.
+  const overlayRootRef = useRef<HTMLDivElement>(null);
   // Painel de detalhes elevado aqui: trocar de conversa pelo painel (ou pelo
   // seletor de pessoa no header) mantém-no aberto; fechar a conversa fecha-o.
   // Vive FORA da pane animada (wrapper com key por conversa): ao trocar de
@@ -171,7 +174,7 @@ export function ConversationView({
   };
 
   return (
-    <div className="relative flex min-w-0 flex-1">
+    <div ref={overlayRootRef} className="relative flex min-w-0 flex-1">
       {/* Camada exterior: a key só alterna entre "empty" e "chat". Abrir ou
           fechar uma conversa faz o fade do conjunto header + pane (nunca há
           header sozinho sobre o EmptyState nem flash no meio); entre chats a
@@ -215,6 +218,7 @@ export function ConversationView({
                     onContactOpenChange={setContactOpen}
                     onHeaderBridgeChange={setHeaderBridge}
                     onOpenImage={handleOpenImage}
+                    overlayRoot={overlayRootRef}
                   />
                 </motion.div>
               </AnimatePresence>
