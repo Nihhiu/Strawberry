@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useReducedMotion } from "motion/react";
 import {
   Archive,
   BellOff,
@@ -6,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Inbox,
+  MoreHorizontal,
   Plus,
   Search,
   Settings,
@@ -16,7 +18,9 @@ import { Popover } from "radix-ui";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import type { ConversationFilter } from "../../lib/conversationList";
+import { conversationLastReceipt, type SidebarReceipt } from "../../lib/groupChat";
 import { useI18n, type TranslationKey } from "../../lib/i18n";
+import type { MessageLiveEvent } from "../../lib/messageMotion";
 import { nameInitials, SELF_AVATAR_TONE, useProfileStore } from "../../lib/profile";
 import { PLATFORMS, type Conversation } from "../../lib/providers/types";
 import {
@@ -46,9 +50,56 @@ import { ConversationContextMenu, type ConversationMenuLabels } from "../ui/Cont
 import { Input } from "../ui/Input";
 import { Keycap } from "../ui/Keycap";
 import { PhoneText } from "../ui/PhoneText";
+import { ReceiptGlyph } from "../ui/ReceiptGlyph";
 import { Tooltip } from "../ui/Tooltip";
 import { SpaceMosaicAvatar, ConversationAvatar, PersonAvatar } from "./ChatAvatars";
 import { SpaceGroupsPanel } from "./conversation/SpaceGroupsPanel";
+import { AccountSyncErrorNotice } from "./AccountSyncErrorNotice";
+
+/**
+ * Abre o menu de contexto da linha a partir do botão «⋯» visível em toque:
+ * sintetiza o mesmo evento `contextmenu` (nas coordenadas do botão) que o
+ * Radix ContextMenu já usa em right-click / long-press, sem duplicar menus.
+ */
+function openRowActionsMenu(event: ReactMouseEvent<HTMLButtonElement>) {
+  event.stopPropagation();
+  const row = event.currentTarget.closest<HTMLElement>(".sidebar-chat-row");
+  if (!row) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  row.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: Math.min(window.innerWidth - 12, rect.right - 4),
+      clientY: rect.bottom - 4,
+    }),
+  );
+}
+
+function RowMoreButton({
+  title,
+  className,
+}: {
+  title: string;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      aria-label={t("sidebar.row.actionsAria", { title })}
+      aria-haspopup="menu"
+      onClick={openRowActionsMenu}
+      className={cn(
+        "sidebar-chat-row-action sidebar-row-more focus-aura shrink-0 items-center justify-center rounded-full text-sidebar-ink-muted transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink",
+        className,
+      )}
+    >
+      <MoreHorizontal className="size-4" strokeWidth={2} aria-hidden />
+    </button>
+  );
+}
 
 /** Plataforma atual: define o modificador mostrado no atalho de pesquisa. */
 const IS_MAC =
@@ -76,14 +127,54 @@ const NAV: {
   { id: "archive", label: "sidebar.nav.archive", icon: Archive },
 ];
 
+type SidebarReceiptView = SidebarReceipt & {
+  liveEvent?: MessageLiveEvent;
+  mountSeq: number;
+  reduceMotion: boolean;
+};
+
+/** Linha de preview da sidebar: checks da última mensagem enviada (mirroring
+ *  o meta do chat) antes do texto, preservando o truncamento e a badge. */
+function PreviewLine({
+  text,
+  receipt,
+  badge,
+}: {
+  text: string;
+  receipt?: SidebarReceiptView;
+  badge?: ReactNode;
+}) {
+  return (
+    <span className="mt-[5px] flex items-center gap-2">
+      <span className="flex min-w-0 flex-1 items-center gap-1">
+        {receipt && (
+          <ReceiptGlyph
+            messageKey={receipt.messageKey}
+            status={receipt.status}
+            liveEvent={receipt.liveEvent}
+            mountSeq={receipt.mountSeq}
+            reduceMotion={receipt.reduceMotion}
+            size="sm"
+            className="shrink-0 text-sidebar-ink-muted"
+          />
+        )}
+        <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
+          {text}
+        </span>
+      </span>
+      {badge}
+    </span>
+  );
+}
+
 function ConversationRow({
   conversation,
   active,
   onPick,
   timeLabel,
   muted = false,
+  receipt,
   className,
-  "aria-label": ariaLabel,
   ...rest
 }: {
   conversation: Conversation;
@@ -93,13 +184,16 @@ function ConversationRow({
   timeLabel?: string;
   /** Indicador de conversa silenciada (suprimido no Arquivo). */
   muted?: boolean;
+  /** Recibo da última mensagem visível, quando enviada pelo utilizador. */
+  receipt?: SidebarReceiptView;
 } & Omit<ComponentProps<"div">, "children">) {
   const { t } = useI18n();
   return (
     <div
       // Reenvia as props do Radix `ContextMenu.Trigger asChild`: sem isto, o
       // `onContextMenu` e `data-state` não chegam ao DOM e o botão direito
-      // não abre o menu. O rótulo acessível vai para o botão principal.
+      // não abre o menu. O `aria-label` do trigger fica no contentor (não no
+      // botão principal, que deve anunciar o título da conversa).
       {...rest}
       className={cn(
         "sidebar-chat-row group/row relative flex min-h-[52px] w-full items-center rounded-[16px] py-1.5 px-2.5 text-left transition-[background-color,color,box-shadow] duration-250 ease-out",
@@ -119,7 +213,7 @@ function ConversationRow({
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        aria-label={ariaLabel ?? conversation.title}
+        aria-label={conversation.title}
         title={conversation.title}
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
@@ -154,21 +248,23 @@ function ConversationRow({
               </span>
             </span>
           </span>
-          <span className="mt-[5px] flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
-              {conversation.lastPreview}
-            </span>
-            {conversation.unread > 0 && (
-              <Badge
-                variant="count"
-                className="h-5 w-7 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
-              >
-                {conversation.unread > 99 ? "99+" : conversation.unread}
-              </Badge>
-            )}
-          </span>
+          <PreviewLine
+            text={conversation.lastPreview}
+            receipt={receipt}
+            badge={
+              conversation.unread > 0 && (
+                <Badge
+                  variant="count"
+                  className="h-5 w-7 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold"
+                >
+                  {conversation.unread > 99 ? "99+" : conversation.unread}
+                </Badge>
+              )
+            }
+          />
         </span>
       </button>
+      <RowMoreButton title={conversation.title} />
     </div>
   );
 }
@@ -185,8 +281,8 @@ function PersonRow({
   onPick,
   timeLabel,
   muted = false,
+  receipt,
   className,
-  "aria-label": ariaLabel,
   ...rest
 }: {
   row: SidebarPersonRow;
@@ -194,6 +290,7 @@ function PersonRow({
   onPick: () => void;
   timeLabel?: string;
   muted?: boolean;
+  receipt?: SidebarReceiptView;
 } & Omit<ComponentProps<"div">, "children">) {
   const { t } = useI18n();
   const long = row.unread > 99;
@@ -218,7 +315,7 @@ function PersonRow({
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        aria-label={ariaLabel ?? row.name}
+        aria-label={row.name}
         title={row.name}
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
@@ -254,24 +351,26 @@ function PersonRow({
               </span>
             </span>
           </span>
-          <span className="mt-[5px] flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
-              {row.primary.lastPreview}
-            </span>
-            {row.unread > 0 && (
-              <Badge
-                variant="count"
-                className={cn(
-                  "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
-                  long ? "w-auto min-w-7 px-1" : "w-7",
-                )}
-              >
-                {long ? "99+" : row.unread}
-              </Badge>
-            )}
-          </span>
+          <PreviewLine
+            text={row.primary.lastPreview}
+            receipt={receipt}
+            badge={
+              row.unread > 0 && (
+                <Badge
+                  variant="count"
+                  className={cn(
+                    "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
+                    long ? "w-auto min-w-7 px-1" : "w-7",
+                  )}
+                >
+                  {long ? "99+" : row.unread}
+                </Badge>
+              )
+            }
+          />
         </span>
       </button>
+      <RowMoreButton title={row.name} />
     </div>
   );
 }
@@ -291,8 +390,8 @@ function SpaceRow({
   onPickGroup,
   timeLabel,
   muted = false,
+  receipt,
   className,
-  "aria-label": ariaLabel,
   onPointerEnter: restEnter,
   onPointerLeave: restLeave,
   ...rest
@@ -305,11 +404,24 @@ function SpaceRow({
   onPickGroup: (c: Conversation) => void;
   timeLabel?: string;
   muted?: boolean;
+  receipt?: SidebarReceiptView;
 } & Omit<ComponentProps<"div">, "children">) {
   const { t } = useI18n();
   const long = row.unread > 99;
   const [panelOpen, setPanelOpen] = useState(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // Em ecrãs estreitos (drawer mobile) o painel abre por baixo do botão:
+  // com `side="right"` num viewport de 320-390px o Radix faz flip para a
+  // esquerda e o painel fica cortado fora do ecrã. Em baixo, o shift do
+  // Radix corrige o eixo horizontal e mantém-no 100% visível.
+  const [narrowViewport, setNarrowViewport] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const update = () => setNarrowViewport(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   const clearTimers = () => {
     timers.current.forEach((timer) => clearTimeout(timer));
@@ -359,7 +471,7 @@ function SpaceRow({
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        aria-label={ariaLabel ?? row.name}
+        aria-label={row.name}
         onClick={onPick}
         className="focus-aura group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] text-left"
       >
@@ -393,24 +505,26 @@ function SpaceRow({
               </span>
             </span>
           </span>
-          <span className="mt-[5px] flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[10.5px] font-normal leading-[1.3] text-sidebar-ink-muted">
-              {preview}
-            </span>
-            {row.unread > 0 && (
-              <Badge
-                variant="count"
-                className={cn(
-                  "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
-                  long ? "w-auto min-w-7 px-1" : "w-7",
-                )}
-              >
-                {long ? "99+" : row.unread}
-              </Badge>
-            )}
-          </span>
+          <PreviewLine
+            text={preview}
+            receipt={receipt}
+            badge={
+              row.unread > 0 && (
+                <Badge
+                  variant="count"
+                  className={cn(
+                    "h-5 shrink-0 rounded-[9px] px-0 font-mono text-[9.2px] font-bold",
+                    long ? "w-auto min-w-7 px-1" : "w-7",
+                  )}
+                >
+                  {long ? "99+" : row.unread}
+                </Badge>
+              )
+            }
+          />
         </span>
       </button>
+      <RowMoreButton title={row.name} />
       <Popover.Root open={panelOpen} onOpenChange={setPanelOpen}>
         <Popover.Trigger asChild>
           <button
@@ -427,7 +541,7 @@ function SpaceRow({
               // antes do clique, senão o toggle do clique fechava-o logo.
               if (e.currentTarget.matches(":focus-visible")) setPanelOpen(true);
             }}
-            className="sidebar-chat-row-action focus-aura inline-flex size-7 shrink-0 items-center justify-center rounded-full text-sidebar-ink-muted transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"
+            className="sidebar-chat-row-action focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-full text-sidebar-ink-muted transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"
           >
             <ChevronRight
               className={cn("size-3.5 transition-transform duration-200", panelOpen && "rotate-90")}
@@ -438,15 +552,16 @@ function SpaceRow({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content
-            side="right"
+            side={narrowViewport ? "bottom" : "right"}
             align="start"
             sideOffset={10}
             collisionPadding={12}
+            sticky="always"
             aria-label={t("chat.space.groupsTitle")}
             onPointerEnter={clearTimers}
             onPointerLeave={scheduleClose}
             onOpenAutoFocus={(e) => e.preventDefault()}
-            className="sidebar-popover dropdown-popover z-[95] w-[300px] rounded-[16px] border border-sidebar-line bg-sidebar p-2 text-sidebar-ink outline-none"
+            className="sidebar-popover dropdown-popover z-[95] w-[min(300px,calc(100vw-24px))] max-w-[calc(100vw-24px)] rounded-[16px] border border-sidebar-line bg-sidebar p-2 text-sidebar-ink outline-none"
           >
             <SpaceGroupsPanel
               variant="popover"
@@ -476,6 +591,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const name = useProfileStore((s) => s.name);
   const accounts = useAppStore((s) => s.accounts);
   const authByAccount = useAppStore((s) => s.authByAccount);
+  const syncErrorByAccount = useAppStore((s) => s.syncErrorByAccount);
   const conversations = useAppStore((s) => s.conversations);
   const scheduledMessages = useAppStore((s) => s.scheduledMessages);
   const selectedId = useAppStore((s) => s.selectedId);
@@ -487,6 +603,9 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const conversationArchiveOverrides = useAppStore((s) => s.conversationArchiveOverrides);
   const people = useAppStore((s) => s.people);
   const unreadConversationIds = useAppStore((s) => s.unreadConversationIds);
+  const messages = useAppStore((s) => s.messages);
+  const hiddenMessageIds = useAppStore((s) => s.hiddenMessageIds);
+  const liveEvents = useAppStore((s) => s.liveEvents);
   /** Último grupo aberto por comunidade; clicar na linha reabre-o. */
   const lastSpaceGroupBySpace = useAppStore((s) => s.lastSpaceGroupBySpace);
   const selectConversation = useAppStore((s) => s.selectConversation);
@@ -510,6 +629,8 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const ctaRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const fluidId = `nav-fluid-${useId().replace(/:/g, "")}`;
+  const reduceMotion = useReducedMotion() ?? false;
+  const mountSeqRef = useRef(useAppStore.getState().liveSeq ?? 0);
 
   // Conversas efetivas: exclui as removidas localmente e aplica os overrides
   // do utilizador (arquivo / não lidas) antes de passar ao helper puro.
@@ -524,6 +645,33 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
         })),
     [conversations, hiddenConversationIds, conversationArchiveOverrides, unreadConversationIds],
   );
+
+  // Recibo da última mensagem enviada pelo utilizador, quando carregada,
+  // para os checks da sidebar acompanharem os do chat.
+  const receiptByConversation = useMemo(() => {
+    const map = new Map<string, SidebarReceipt>();
+    for (const conversation of effectiveConversations) {
+      const receipt = conversationLastReceipt(
+        messages[conversation.id],
+        conversation,
+        hiddenMessageIds?.[conversation.id],
+      );
+      if (receipt) map.set(conversation.id, receipt);
+    }
+    return map;
+  }, [effectiveConversations, messages, hiddenMessageIds]);
+
+  const receiptViewFor = (conversationId: string): SidebarReceiptView | undefined => {
+    const receipt = receiptByConversation.get(conversationId);
+    if (!receipt) return undefined;
+    const event = liveEvents[receipt.messageKey];
+    return {
+      ...receipt,
+      liveEvent: event?.conversationId === conversationId ? event : undefined,
+      mountSeq: mountSeqRef.current,
+      reduceMotion,
+    };
+  };
 
   // Próximo envio agendado por conversa (para filtrar, contar e mostrar a hora).
   const scheduledByConversation = useMemo(() => {
@@ -960,6 +1108,9 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
   const linkedAccounts = accounts.filter(
     (a) => a.connected || authByAccount[a.id]?.state === "logged_in",
   ).length;
+  // Contas com falha de sync conhecida: o aviso fica acima da lista (mesmo
+  // com a lista vazia), para uma falha nunca parecer «zero conversas».
+  const accountsWithSyncError = accounts.filter((a) => syncErrorByAccount[a.id]);
   const accountMeta =
     linkedAccounts === 0
       ? t("sidebar.noAccounts")
@@ -1035,8 +1186,25 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
 /* O chevron dos grupos é uma ação auxiliar dentro da mesma linha; não pode
    herdar a largura total reservada ao botão principal. */
 .strawberry-sidebar .sidebar-chat-row > .sidebar-chat-row-action {
-  width: 1.75rem;
-  min-height: 1.75rem;
+  width: 2rem;
+  min-height: 2rem;
+}
+/* «⋯» de ações da linha: só em dispositivos de toque (onde não há clique
+   direito nem hover fiáveis); em desktop continua o right-click/long-press. */
+.strawberry-sidebar .sidebar-chat-row > .sidebar-row-more {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .strawberry-sidebar .sidebar-chat-row > .sidebar-row-more {
+    display: inline-flex;
+  }
+}
+/* Drawer mobile: o conteúdo acompanha a largura do contentor (limitado a
+   288px, deixando sempre backdrop tocável em ecrãs estreitos). */
+.mobile-drawer .strawberry-sidebar {
+  width: 100%;
+  max-width: 288px;
+  min-width: 0;
 }
 .strawberry-sidebar .sidebar-chat-row > button > :first-child {
   flex-shrink: 0;
@@ -1152,6 +1320,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
           <button
             type="button"
             onClick={onCloseMobile}
+            autoFocus
             aria-label={t("sidebar.closeMenu")}
             className="focus-aura -mr-1 -mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.06] hover:text-sidebar-ink"
           >
@@ -1413,6 +1582,15 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
 
         </div>
       )}
+      {accountsWithSyncError.map((a) => (
+        <AccountSyncErrorNotice
+          key={a.id}
+          accountId={a.id}
+          accountLabel={a.label}
+          variant="sidebar"
+          className="mx-1 mt-2 shrink-0"
+        />
+      ))}
       <div ref={listRef} className="sidebar-chat-list mt-1.5 flex-1 overflow-y-auto scrollbar-none pb-2">
         <div className="relative">
           <span ref={selectionRef} aria-hidden="true" className="sidebar-selection" />
@@ -1457,6 +1635,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
                             onPick={() => pickRow(row)}
                             muted={rowMuted && view !== "archive"}
                             timeLabel={timeLabel}
+                            receipt={receiptViewFor(row.primary.id)}
                           />
                         </ConversationContextMenu>
                       );
@@ -1484,6 +1663,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
                             onPickGroup={(c) => pick(c)}
                             muted={rowMuted && view !== "archive"}
                             timeLabel={timeLabel}
+                            receipt={receiptViewFor(row.primary.id)}
                           />
                         </ConversationContextMenu>
                       );
@@ -1509,6 +1689,7 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
                           onPick={() => pickRow(row)}
                           muted={rowMuted && view !== "archive"}
                           timeLabel={timeLabel}
+                          receipt={receiptViewFor(c.id)}
                         />
                       </ConversationContextMenu>
                     );
@@ -1545,8 +1726,13 @@ export function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
               type="button"
               aria-label={t("sidebar.settings")}
               data-settings-trigger
-              onClick={() => setSettingsOpen(true)}
-              className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"
+              onClick={() => {
+                // Em mobile, abrir as definições fecha o drawer por baixo:
+                // o modal não deve ficar sobreposto a uma sidebar aberta.
+                onCloseMobile?.();
+                setSettingsOpen(true);
+              }}
+              className="focus-aura inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-ink-secondary transition-colors hover:bg-white/[0.07] hover:text-sidebar-ink"
             >
               <Settings className="size-[19px]" strokeWidth={1.8} aria-hidden />
             </button>

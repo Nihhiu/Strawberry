@@ -59,6 +59,65 @@ if (improper.length) errors.push(`capacidades desconhecidas: ${improper.join(", 
 if (!Array.isArray(manifest.capabilities)) errors.push("capabilities deve ser um array");
 const authType = manifest.auth?.type ?? "none";
 if (!AUTH_TYPES.has(authType)) errors.push(`auth.type desconhecido: ${authType}`);
+// auth.webLogin (paridade com validateManifest em manifest.ts): descritor
+// opcional e independente de auth.type.
+const WEBLOGIN_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+const WEBLOGIN_COOKIE_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+if (manifest.auth?.webLogin !== undefined) {
+  const wl = manifest.auth.webLogin;
+  if (typeof wl !== "object" || wl === null || Array.isArray(wl)) {
+    errors.push("auth.webLogin tem de ser um objeto (url|domains|cookies)");
+  } else {
+    for (const key of Object.keys(wl)) {
+      if (key !== "url" && key !== "domains" && key !== "cookies") {
+        errors.push(`auth.webLogin.${key} não é um campo conhecido (url|domains|cookies)`);
+      }
+    }
+    if (typeof wl.url !== "string" || !wl.url) {
+      errors.push("auth.webLogin.url em falta ou inválida (https apenas)");
+    } else if (wl.url.length > 2048) {
+      errors.push("auth.webLogin.url demasiado longa (máx. 2048 caracteres)");
+    } else {
+      try {
+        if (new URL(wl.url).protocol !== "https:") {
+          errors.push("auth.webLogin.url tem de ser https (protocolo https:)");
+        }
+      } catch {
+        errors.push("auth.webLogin.url inválida (ex.: https://...)");
+      }
+    }
+    if (!Array.isArray(wl.domains) || wl.domains.length === 0) {
+      errors.push("auth.webLogin.domains tem de ser uma lista não vazia de hostnames");
+    } else if (wl.domains.length > 20) {
+      errors.push("auth.webLogin.domains tem no máximo 20 entradas");
+    } else {
+      for (const entry of wl.domains) {
+        const hostname = typeof entry === "string" ? entry.trim() : "";
+        const valid =
+          typeof entry === "string" &&
+          WEBLOGIN_HOSTNAME_RE.test(hostname) &&
+          !hostname.includes("..") &&
+          !/^[.-]/.test(hostname) &&
+          !/[.-]$/.test(hostname) &&
+          hostname
+            .split(".")
+            .every((label) => label.length > 0 && !label.startsWith("-") && !label.endsWith("-"));
+        if (!valid) errors.push(`auth.webLogin.domains hostname inválido: ${JSON.stringify(entry)}`);
+      }
+    }
+    if (!Array.isArray(wl.cookies) || wl.cookies.length === 0) {
+      errors.push("auth.webLogin.cookies tem de ser uma lista não vazia de nomes de cookies");
+    } else if (wl.cookies.length > 20) {
+      errors.push("auth.webLogin.cookies tem no máximo 20 entradas");
+    } else {
+      for (const entry of wl.cookies) {
+        if (typeof entry !== "string" || entry.length > 128 || !WEBLOGIN_COOKIE_RE.test(entry)) {
+          errors.push(`auth.webLogin.cookies nome inválido: ${JSON.stringify(entry)}`);
+        }
+      }
+    }
+  }
+}
 if (manifest.permissions != null && !Array.isArray(manifest.permissions)) {
   errors.push("permissions deve ser um array");
 }

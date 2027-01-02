@@ -22,7 +22,8 @@ import { personOfConversation } from "../../../lib/people";
 import { resolvedSelfName, useProfileStore } from "../../../lib/profile";
 import type { Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
-import { Avatar } from "../../ui/Avatar";
+import { Avatar, AvatarPhotoButton } from "../../ui/Avatar";
+import type { LightboxImage } from "./BubbleImage";
 import { PhoneText } from "../../ui/PhoneText";
 import { Tooltip } from "../../ui/Tooltip";
 import { ChosenNameIcon, MemberRoleIcon } from "./MemberRoleIcon";
@@ -47,6 +48,8 @@ interface MemberProfilePopoverProps {
   placement?: "anchored" | "side";
   /** Ação «Ver mensagens»: filtra a pesquisa da conversa para esta pessoa. */
   onShowMessages?: (member: GroupMember) => void;
+  /** Clicar no avatar grande abre a foto no lightbox (e fecha este cartão). */
+  onOpenImage?: (image: LightboxImage) => void;
   onClose: () => void;
 }
 
@@ -91,6 +94,7 @@ export function MemberProfilePopover({
   conversation,
   placement = "anchored",
   onShowMessages,
+  onOpenImage,
   onClose,
 }: MemberProfilePopoverProps) {
   const { t } = useI18n();
@@ -308,13 +312,36 @@ export function MemberProfilePopover({
             <div className="px-4 pb-4">
               <div className="-mt-8 flex items-end justify-between gap-2">
                 {viewMember ? (
-                  <Avatar
-                    initials={viewMember.initials}
-                    size="2xl"
-                    tone={viewMember.tone}
-                    src={viewMember.avatarUrl}
-                    className="rounded-full ring-4 ring-panel"
-                  />
+                  (() => {
+                    const avatarNode = (
+                      <Avatar
+                        initials={viewMember.initials}
+                        size="2xl"
+                        tone={viewMember.tone}
+                        src={viewMember.avatarUrl}
+                        className="rounded-full ring-4 ring-panel"
+                      />
+                    );
+                    const photoUrl = viewMember.avatarUrl;
+                    if (!photoUrl || !onOpenImage) return avatarNode;
+                    return (
+                      <AvatarPhotoButton
+                        label={t("chat.openAvatarPhotoAria", { name: displayName })}
+                        onOpen={() => {
+                          onOpenImage({
+                            url: photoUrl,
+                            name: displayName,
+                            meta: conversation.platformName,
+                          });
+                          // Fecha o cartão para o Escape fechar só o
+                          // lightbox e não os dois overlays empilhados.
+                          onClose();
+                        }}
+                      >
+                        {avatarNode}
+                      </AvatarPhotoButton>
+                    );
+                  })()
                 ) : (
                   <span
                     aria-hidden

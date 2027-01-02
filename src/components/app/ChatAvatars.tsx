@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { cn } from "../../lib/cn";
 import { providerIconSrc } from "../../lib/extensions/icons";
+import { alphanumericWords, initialsFromName } from "../../lib/initials";
 import type { PersonAvatarView } from "../../lib/people";
 import { PLATFORMS, type SpaceRef, type Conversation } from "../../lib/providers/types";
 import { useAppStore } from "../../lib/store";
@@ -23,12 +24,10 @@ type ConversationAvatarSource = Pick<
 
 const PLATFORM_GLYPH: Record<string, string> = {
   whatsapp: "W",
-  telegram: "T",
   signal: "S",
   instagram: "I",
-  email: "E",
+  messenger: "M",
   slack: "SL",
-  matrix: "M",
   strawberry: "ST",
   custom: "C",
 };
@@ -36,12 +35,10 @@ const PLATFORM_GLYPH: Record<string, string> = {
 /** Hex espelhado dos tokens `--platform-*` (usado só para calcular o contraste do glifo). */
 const PLATFORM_HEX: Record<string, string> = {
   whatsapp: "#25D366",
-  telegram: "#2AABEE",
   slack: "#E01E5A",
   instagram: "#E1306C",
+  messenger: "#0064D1",
   signal: "#3A76F0",
-  email: "#E8A33D",
-  matrix: "#0DBD8B",
   strawberry: "#FF2D55",
   custom: "#FF2D55",
 };
@@ -61,7 +58,7 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** Tinta do glifo: ink plum em fundos claros (Email dourado, WhatsApp, Matrix…), branco nos escuros. */
+/** Tinta do glifo: ink plum em fundos claros (ex.: WhatsApp, Instagram), branco nos escuros. */
 export function platformGlyphInk(id: string) {
   const hex = PLATFORM_HEX[id] ?? "#FF2D55";
   return relativeLuminance(hex) > 0.3 ? "#2B0F18" : "#FFFFFF";
@@ -73,7 +70,7 @@ export function platformGlyph(id: string, name: string) {
 
 /**
  * Badge de plataforma (14px por omissão): ícone real do provider quando a
- * extensão o tem; senão o glifo (W / T / S / I / E / SL…) na cor da
+ * extensão o tem; senão o glifo (W / S / I / M / SL…) na cor da
  * plataforma. Decorativo: a plataforma está sempre acessível como texto.
  */
 export function PlatformBadge({
@@ -98,7 +95,7 @@ export function PlatformBadge({
         platformColor={platformColor(conversation.platformId)}
         size={size}
         rounded="soft"
-        background="platform"
+        background="white"
         className={className}
         style={style}
       />
@@ -180,9 +177,14 @@ const AVATAR_PX: Record<AvatarSize, number> = {
 };
 
 function spaceInitials(title: string): string {
-  const words = title.trim().split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return (words[0]?.slice(0, 2) ?? "?").toUpperCase();
+  const words = alphanumericWords(title);
+  if (words.length >= 2) {
+    const first = Array.from(words[0])[0] ?? "";
+    const second = Array.from(words[1])[0] ?? "";
+    return `${first}${second}`.toUpperCase();
+  }
+  if (words.length === 1) return Array.from(words[0]).slice(0, 2).join("").toUpperCase();
+  return initialsFromName(title);
 }
 
 /**

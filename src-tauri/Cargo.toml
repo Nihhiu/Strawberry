@@ -27,18 +27,28 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Cliente HTTP blocking para os módulos nativos Rust.
+# Cliente HTTP blocking para pedidos do host (ex.: descarregar o catálogo).
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart"] }
-chrono = { version = "0.4", features = ["clock"] }
-imap = { version = "2.4.1", default-features = false }
-mailparse = "0.19.0"
-lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "pool", "hostname", "builder", "rustls-tls"] }
-# TLS via rustls (ring) em vez de native-tls/OpenSSL: OpenSSL não compila
-# para Android (aarch64-linux-android) sem toolchain C/perl no host.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "0.26"
 tauri-plugin-single-instance = "2"
 
+# Som Strawberry em background (só desktop): os mp3 de public/ embutidos são
+# tocados nativamente (rodio/Symphonia) com o WebView destruído. Sem isto o
+# toast de fundo só tinha o ding genérico do SO. Fora do desktop (mobile)
+# não entra: cpal/rodio não são precisos nem devem pesar nesses builds.
+# (O `cfg(desktop)` do Tauri não é reconhecido pelo Cargo nas tabelas de
+# target — só entra no lockfile e não é ligado; usam-se os SOs desktop.)
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
+
+# Instagram nativo in-process (WS-HOST, Wave 1): a lib core da extensão IG
+# (crate `strawberry_extension_instagram`, contrato em ws-ig-core.md) SÓ entra
+# no build Android — no desktop o IG continua sidecar `Process` e esta dep nem
+# é resolvida para o build. Path local para desenvolvimento/verificação do
+# WS-HOST; G-PKG final (orquestrador, pós commit/push da lib pelo dono) =
+# git-dep pinada (PLAN §4.3):
+#   strawberry-extension-instagram = { git = "https://github.com/Nihhiu/strawberry-extension-instagram", rev = "<pin pós-split>" }
+[target.'cfg(target_os = "android")'.dependencies]
+strawberry-extension-instagram = { path = "../../strawberry-extension-instagram" }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

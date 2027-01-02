@@ -1,4 +1,4 @@
-import { Fragment, useRef, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { History, Info, X } from "lucide-react";
@@ -64,6 +64,18 @@ export function MessageInspectorDrawer({
   if (message) lastMessageRef.current = message;
   const shown = message ?? lastMessageRef.current;
   const open = Boolean(message && mode);
+
+  // Escape fecha o painel (o backdrop e o X continuam a ser as vias em toque).
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
   const drawerTransition = reduceMotion
     ? { duration: 0 }
     : { type: "spring" as const, stiffness: 320, damping: 32 };

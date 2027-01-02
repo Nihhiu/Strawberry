@@ -9,6 +9,10 @@ import {
   saveCatalogUrl,
   type CatalogEntry,
 } from "../../lib/extensions/catalog";
+import {
+  androidNativeInstall,
+  androidSidecarBlocked,
+} from "../../lib/extensions/nativeProviders";
 import { isAndroidRuntime } from "../../lib/platform";
 import { Button } from "../ui/Button";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
@@ -105,7 +109,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
         <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("catalog.zipDesktopOnly")}</p>
       ) : null}
 
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <Link2 className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
         <label className="sr-only" htmlFor="catalog-url">
           {t("catalog.urlLabel")}
@@ -117,6 +121,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
           onChange={(e) => setUrl(e.target.value)}
           placeholder={t("catalog.urlPlaceholder")}
           spellCheck={false}
+          wrapperClassName="min-w-0 flex-1"
           className="font-mono text-[11px]"
           onKeyDown={(e) => {
             if (e.key === "Enter") void onFetch();
@@ -126,6 +131,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
           variant="secondary"
           size="sm"
           disabled={fetching || !url.trim()}
+          className="shrink-0"
           onClick={() => void onFetch()}
         >
           {fetching ? t("catalog.fetching") : t("catalog.fetch")}
@@ -157,9 +163,10 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
               installedVersion && isNewerVersion(manifest.version, installedVersion),
             );
             const busy = busyId === manifest.id;
-            const androidBlocked = onAndroid && manifest.transport === "sidecar";
+            const nativeOnAndroid = androidNativeInstall(manifest, onAndroid);
+            const androidBlocked = androidSidecarBlocked(manifest, onAndroid);
             return (
-              <div key={manifest.id} className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5">
+              <div key={manifest.id} className="flex min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-1.5">
                 <ExtensionIcon manifest={manifest} size={28} rounded="soft" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[11.5px] font-semibold text-ink">
@@ -170,6 +177,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                     {installed && installedVersion !== manifest.version
                       ? ` · ${t("catalog.installedVersion", { version: installedVersion })}`
                       : ""}
+                    {nativeOnAndroid ? ` · ${t("catalog.androidNative")}` : ""}
                     {` · ${manifest.permissions.length ? manifest.permissions.join(" · ") : t("catalog.noPermissions")}`}
                   </span>
                 </span>
@@ -180,7 +188,7 @@ export function ExtensionCatalog({ onInstalled }: { onInstalled?: (name: string)
                   >
                     {t("catalog.androidUnsupported")}
                   </span>
-                ) : entry.kind !== "unavailable" ? (
+                ) : entry.kind !== "unavailable" || nativeOnAndroid ? (
                   <Button
                     variant="secondary"
                     size="sm"

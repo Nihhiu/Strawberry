@@ -160,6 +160,21 @@ const sidecarManifest = {
   );
   ok(badSha.entries.length === 0 && badSha.errors.length === 1, "sha256 inválido dentro de packages rejeita a entrada");
   ok(normalizeHostTarget("Windows_X64") === "windows-x64" && normalizeHostTarget("beos") === undefined, "normalizeHostTarget normaliza e rejeita");
+  ok(
+    normalizeHostTarget("android-arm64") === "android-arm64" &&
+      normalizeHostTarget("Android_ARM64") === "android-arm64",
+    "normalizeHostTarget aceita android-arm64 (alvo do host_target Rust na APK)",
+  );
+  const androidPkg = parseCatalog(
+    [{ manifest: sidecarManifest, packages: { "android-arm64": { url: "p/android.zip" } } }],
+    "https://cat.exemplo/catalog.json",
+  );
+  ok(
+    androidPkg.entries.length === 1 &&
+      androidPkg.entries[0].packages?.["android-arm64"]?.url === "https://cat.exemplo/p/android.zip" &&
+      selectCatalogPackage(androidPkg.entries[0], "android-arm64")?.url === "https://cat.exemplo/p/android.zip",
+    "packages com chave android-arm64 é aceite e selecionável",
+  );
 }
 {
   const routes = new Map([

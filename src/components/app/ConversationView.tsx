@@ -232,6 +232,7 @@ export function ConversationView({
                 onToggleContact={() => activeHeaderBridge?.toggleContact()}
                 headerSwitcher={headerSwitcher}
                 onHeaderSwitcherChange={setHeaderSwitcher}
+                onOpenImage={handleOpenImage}
                 onOpenMobile={onOpenMobile}
                 onOpenSettings={onOpenSettings}
               />

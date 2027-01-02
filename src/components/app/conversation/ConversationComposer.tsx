@@ -92,10 +92,13 @@ import {
   addRecentEmoji,
   buildEmojiSearchIndex,
   containsSkinToneModifier,
+  EMOJI_GRID_COLUMNS,
   EMOJI_GROUP_IDS,
   EMOJI_GROUP_LABEL_KEYS,
+  getEmojiGridWindow,
   loadRecentEmojis,
   matchesSearchQuery,
+  parseEmojiData,
   searchEmojiIndex,
   type EmojiEntry,
   type EmojiGroupId,
@@ -160,6 +163,72 @@ const EMOJI_CATEGORY_ICONS: Record<EmojiGroupId, typeof Smile> = {
   symbols: Shapes,
   flags: Flag,
 };
+
+/** Skeleton da grelha enquanto o catálogo lazy carrega: só células vazias,
+ * sem botões — a shell (tabs/pesquisa/categorias) fica interativa à volta. */
+function EmojiGridSkeleton() {
+  return (
+    <div className="grid grid-cols-8 gap-0.5" aria-hidden="true">
+      {Array.from({ length: EMOJI_GRID_COLUMNS * 7 }, (_, index) => (
+        <div
+          key={index}
+          className="h-[34px] rounded-[9px] bg-inset animate-pulse motion-reduce:animate-none"
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Grelha virtualizada do picker (APP2): monta só as linhas visíveis +
+ * overscan a partir do scrollTop do contentor (ver getEmojiGridWindow em
+ * lib/emojis); um espaçador com a altura total mantém a barra de scroll
+ * real. Sem stagger por item (--i global fora): remontar linhas no scroll
+ * não pode re-disparar cascatas. `contentOffset` é a altura do conteúdo
+ * não-grelha acima dela dentro do mesmo scroll (recentes + rótulo).
+ */
+function VirtualEmojiGrid({
+  entries,
+  scrollTop,
+  viewportHeight,
+  contentOffset = 0,
+  onSelect,
+  getAriaLabel,
+}: {
+  entries: readonly EmojiEntry[];
+  scrollTop: number;
+  viewportHeight: number;
+  contentOffset?: number;
+  onSelect: (emoji: string) => void;
+  getAriaLabel: (emoji: string) => string;
+}) {
+  const gridWindow = getEmojiGridWindow({
+    count: entries.length,
+    scrollTop: Math.max(0, scrollTop - contentOffset),
+    viewportHeight,
+  });
+  const visible = entries.slice(gridWindow.startIndex, gridWindow.endIndex);
+  return (
+    <div className="relative" style={{ height: gridWindow.totalHeight }}>
+      <div
+        className="absolute inset-x-0 grid grid-cols-8 gap-0.5"
+        style={{ top: gridWindow.offsetTop }}
+      >
+        {visible.map((entry) => (
+          <button
+            key={entry.emoji}
+            type="button"
+            aria-label={getAriaLabel(entry.emoji)}
+            onClick={() => onSelect(entry.emoji)}
+            className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
+          >
+            {entry.emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Transição Emoji<->Stickers igual à do Schedule (sugestões<->calendário):
  * mesma curva expo-out de 280ms também na altura do painel. */
@@ -305,6 +374,35 @@ export function ConversationComposer({
   // Catálogo completo (~4k emojis) só entra no bundle ao abrir o picker.
   const [emojiEntries, setEmojiEntries] = useState<EmojiEntry[] | null>(null);
   const emojiDataRequestedRef = useRef(false);
+  // Virtualização da grelha (APP2): scrollTop/viewport do contentor e altura
+  // do cabeçalho (recentes+rótulo) dentro do mesmo scroll.
+  const emojiScrollRef = useRef<HTMLDivElement>(null);
+  const emojiHeaderRef = useRef<HTMLDivElement>(null);
+  const [emojiScrollTop, setEmojiScrollTop] = useState(0);
+  const [emojiViewportHeight, setEmojiViewportHeight] = useState(248);
+  const [emojiHeaderHeight, setEmojiHeaderHeight] = useState(0);
+  /**
+   * Carrega o catálogo uma única vez: no hover/foco do botão Smile (preload)
+   * ou ao abrir o popover. O chunk exporta só a string crua; o JSON.parse
+   * (parseEmojiData) corre DEPOIS do import resolver, adiado um frame para
+   * a shell/skeleton pintar primeiro — nunca no module-eval.
+   */
+  const loadEmojiEntries = useCallback(() => {
+    if (emojiDataRequestedRef.current) return;
+    emojiDataRequestedRef.current = true;
+    void import("../../../lib/emojiData.generated")
+      .then((mod) => {
+        const applyEntries = () => setEmojiEntries(parseEmojiData(mod.EMOJI_JSON));
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(applyEntries);
+        } else {
+          applyEntries();
+        }
+      })
+      .catch(() => {
+        emojiDataRequestedRef.current = false;
+      });
+  }, []);
   const stickers = useStickerLibrary((s) => s.stickers);
   const [stickerSaving, setStickerSaving] = useState(false);
 
@@ -318,14 +416,29 @@ export function ConversationComposer({
   }, [emojiOpen]);
 
   useEffect(() => {
-    if (!emojiOpen || emojiDataRequestedRef.current) return;
-    emojiDataRequestedRef.current = true;
-    void import("../../../lib/emojiData.generated")
-      .then((mod) => setEmojiEntries(mod.EMOJI_ENTRIES))
-      .catch(() => {
-        emojiDataRequestedRef.current = false;
-      });
-  }, [emojiOpen]);
+    if (emojiOpen) loadEmojiEntries();
+  }, [emojiOpen, loadEmojiEntries]);
+
+  // Nova categoria/pesquisa/abertura: grelha volta ao topo.
+  useEffect(() => {
+    setEmojiScrollTop(0);
+    const scroller = emojiScrollRef.current;
+    if (scroller) {
+      scroller.scrollTop = 0;
+      if (scroller.clientHeight > 0) {
+        setEmojiViewportHeight((prev) =>
+          prev === scroller.clientHeight ? prev : scroller.clientHeight,
+        );
+      }
+    }
+  }, [emojiCategory, emojiQuery, emojiOpen]);
+
+  // Altura real do cabeçalho dentro do scroll (recentes ≤16 + rótulo da
+  // categoria), para descontar ao scrollTop na janela da grelha.
+  useLayoutEffect(() => {
+    const height = emojiHeaderRef.current?.offsetHeight ?? 0;
+    setEmojiHeaderHeight((prev) => (prev === height ? prev : height));
+  }, [emojiOpen, emojiCategory, emojiQuery, emojiEntries, recentEmojis]);
 
   // Índice de pesquisa só é construído na primeira pesquisa (não ao abrir).
   const emojiSearchIndexRef = useRef<EmojiSearchItem[] | null>(null);
@@ -1756,7 +1869,7 @@ export function ConversationComposer({
     : "";
 
   return (
-    <div ref={rootRef} className="shrink-0">
+    <div ref={rootRef} className="shrink-0 pb-[env(safe-area-inset-bottom)]">
       <div className={cn(columnClass, "pb-3")}>
         <AnimatePresence initial={false}>
           {scheduled.map((entry) => {
@@ -2582,6 +2695,8 @@ export function ConversationComposer({
                           size="sm"
                           aria-label={t("chat.insertEmojiAria")}
                           className="[&_svg]:size-[18px]"
+                          onMouseEnter={loadEmojiEntries}
+                          onFocus={loadEmojiEntries}
                         >
                           <Smile />
                         </IconButton>
@@ -2594,7 +2709,7 @@ export function ConversationComposer({
                         sideOffset={10}
                         collisionPadding={12}
                         aria-label={t("chat.emojiPickerAria")}
-                        className="emoji-popover z-[85] rounded-[16px] border border-line bg-panel p-2 outline-none"
+                        className="emoji-popover z-[85] w-[340px] max-w-[calc(100vw-24px)] rounded-[16px] border border-line bg-panel p-2 outline-none"
                       >
                         {/* Picker com tablist manual e transição de painel igual
                             à do Schedule (sugestões<->calendário): altura medida
@@ -2608,7 +2723,7 @@ export function ConversationComposer({
                             role="tablist"
                             aria-label={t("chat.emojiTabsAria")}
                             className={cn(
-                              "grid w-[324px] max-w-[calc(100vw-24px)] gap-0.5 rounded-[11px] border border-line-soft bg-inset p-0.5",
+                              "grid w-[324px] max-w-full gap-0.5 rounded-[11px] border border-line-soft bg-inset p-0.5",
                               mediaSupported ? "grid-cols-2" : "grid-cols-1",
                             )}
                           >
@@ -2706,7 +2821,7 @@ export function ConversationComposer({
                                 className="min-w-0"
                               >
                                 {emojiTab === "emoji" ? (
-                            <div className="flex w-[324px] max-w-[calc(100vw-24px)] flex-col gap-1.5">
+                            <div className="flex w-[324px] max-w-full flex-col gap-1.5">
                               <Input
                                 leading={<Search aria-hidden />}
                                 inputSize="sm"
@@ -2746,30 +2861,36 @@ export function ConversationComposer({
                                   );
                                 })}
                               </div>
-                              <div className="max-h-[248px] overflow-x-hidden overflow-y-auto overscroll-contain">
+                              <div
+                                ref={emojiScrollRef}
+                                onScroll={(event) => {
+                                  const scroller = event.currentTarget;
+                                  setEmojiScrollTop(scroller.scrollTop);
+                                  if (scroller.clientHeight > 0) {
+                                    setEmojiViewportHeight((prev) =>
+                                      prev === scroller.clientHeight
+                                        ? prev
+                                        : scroller.clientHeight,
+                                    );
+                                  }
+                                }}
+                                aria-busy={emojiEntries === null}
+                                className="max-h-[248px] overflow-x-hidden overflow-y-auto overscroll-contain"
+                              >
                                 {emojiQuery.trim() ? (
-                                  emojiSearchResults.length ? (
+                                  emojiEntries === null ? (
+                                    <EmojiGridSkeleton />
+                                  ) : emojiSearchResults.length ? (
                                     <>
-                                      <div className="grid grid-cols-8 gap-0.5">
-                                        {emojiSearchResults.map((entry, index) => (
-                                          <div
-                                            key={entry.emoji}
-                                            className="snap-option"
-                                            style={{ "--i": index } as CSSProperties}
-                                          >
-                                            <button
-                                              type="button"
-                                              aria-label={t("chat.insertEmoji", {
-                                                emoji: entry.emoji,
-                                              })}
-                                              onClick={() => insertEmoji(entry.emoji)}
-                                              className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
-                                            >
-                                              {entry.emoji}
-                                            </button>
-                                          </div>
-                                        ))}
-                                      </div>
+                                      <VirtualEmojiGrid
+                                        entries={emojiSearchResults}
+                                        scrollTop={emojiScrollTop}
+                                        viewportHeight={emojiViewportHeight}
+                                        onSelect={insertEmoji}
+                                        getAriaLabel={(emoji) =>
+                                          t("chat.insertEmoji", { emoji })
+                                        }
+                                      />
                                       {emojiSearchResults.length >= 240 && (
                                         <p className="px-1 pb-1 pt-1.5 text-[11px] text-ink-secondary">
                                           {t("chat.emojiSearchHint")}
@@ -2783,27 +2904,23 @@ export function ConversationComposer({
                                   )
                                 ) : (
                                   <>
+                                    <div ref={emojiHeaderRef}>
                                     {recentEmojis.length > 0 && (
                                       <>
                                         <p className="px-1 pb-1 pt-0.5 text-[11px] font-medium text-ink-secondary">
                                           {t("chat.recent")}
                                         </p>
                                         <div className="grid grid-cols-8 gap-0.5">
-                                          {recentEmojis.slice(0, 16).map((emoji, index) => (
-                                            <div
+                                          {recentEmojis.slice(0, 16).map((emoji) => (
+                                            <button
                                               key={emoji}
-                                              className="snap-option"
-                                              style={{ "--i": index } as CSSProperties}
+                                              type="button"
+                                              aria-label={t("chat.insertEmoji", { emoji })}
+                                              onClick={() => insertEmoji(emoji)}
+                                              className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
                                             >
-                                              <button
-                                                type="button"
-                                                aria-label={t("chat.insertEmoji", { emoji })}
-                                                onClick={() => insertEmoji(emoji)}
-                                                className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
-                                              >
-                                                {emoji}
-                                              </button>
-                                            </div>
+                                              {emoji}
+                                            </button>
                                           ))}
                                         </div>
                                       </>
@@ -2816,32 +2933,27 @@ export function ConversationComposer({
                                     >
                                       {t(EMOJI_GROUP_LABEL_KEYS[emojiCategory])}
                                     </p>
-                                    <div className="grid grid-cols-8 gap-0.5">
-                                      {categoryEmojis.map((entry, index) => (
-                                        <div
-                                          key={entry.emoji}
-                                          className="snap-option"
-                                          style={{ "--i": index } as CSSProperties}
-                                        >
-                                          <button
-                                            type="button"
-                                            aria-label={t("chat.insertEmoji", {
-                                              emoji: entry.emoji,
-                                            })}
-                                            onClick={() => insertEmoji(entry.emoji)}
-                                            className="emoji-glyph focus-aura inline-flex h-[34px] w-full items-center justify-center rounded-[9px] text-[18px] leading-none transition-colors hover:bg-inset active:scale-95"
-                                          >
-                                            {entry.emoji}
-                                          </button>
-                                        </div>
-                                      ))}
                                     </div>
+                                    {emojiEntries === null ? (
+                                      <EmojiGridSkeleton />
+                                    ) : (
+                                      <VirtualEmojiGrid
+                                        entries={categoryEmojis}
+                                        scrollTop={emojiScrollTop}
+                                        viewportHeight={emojiViewportHeight}
+                                        contentOffset={emojiHeaderHeight}
+                                        onSelect={insertEmoji}
+                                        getAriaLabel={(emoji) =>
+                                          t("chat.insertEmoji", { emoji })
+                                        }
+                                      />
+                                    )}
                                   </>
                                 )}
                               </div>
                             </div>
                                 ) : (
-                            <div className="flex w-[324px] max-w-[calc(100vw-24px)] flex-col gap-1.5">
+                            <div className="flex w-[324px] max-w-full flex-col gap-1.5">
                               <Input
                                 leading={<Search aria-hidden />}
                                 inputSize="sm"

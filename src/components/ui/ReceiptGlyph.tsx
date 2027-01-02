@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
-import { useI18n, type TranslationKey } from "../../../lib/i18n";
-import type { MessageStatus } from "../../../lib/providers/types";
+import { motion, useReducedMotion } from "motion/react";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
+import type { MessageStatus } from "../../lib/providers/types";
 import {
   releaseAuroraBloom,
   requestAuroraBloom,
   useActiveAuroraBloom,
-} from "../../../lib/auroraBloom";
+} from "../../lib/auroraBloom";
 import {
   MOTION,
   reducedTransition,
   type MessageLiveEvent,
-} from "../../../lib/messageMotion";
-import { cn } from "../../../lib/cn";
-import { Tooltip } from "../../ui/Tooltip";
+} from "../../lib/messageMotion";
+import { cn } from "../../lib/cn";
+import { Tooltip } from "./Tooltip";
 
 /** Gradiente dos checks de leitura — definido UMA vez no App (ReceiptDefs). */
 export const RECEIPT_GRADIENT_ID = "strawberry-read-checks";
@@ -55,28 +55,37 @@ function statusLabelKey(status: MessageStatus): TranslationKey | null {
 }
 
 /**
- * Glifo persistente de estado da última mensagem enviada.
+ * Glifo persistente de estado da última mensagem enviada — partilhado pelo
+ * meta da mensagem no chat e pelo preview da sidebar.
  * - sending: arco a rodar como spinner até chegar o recibo;
  * - sent: um check desenha-se;
  * - delivered: o segundo check desenha-se;
  * - read: crossfade para o gradiente Aurora + uma soft bloom (controlador único).
  * Só transições live animam; histórico/mount mostra o estado final de imediato.
  * Bursts dentro de ~180 ms coalescem para o estado final.
+ * Sem `messageKey` (ex.: preview da sidebar sem evento live) o glifo é estático.
  */
 export function ReceiptGlyph({
   messageKey,
   status,
   liveEvent,
-  mountSeq,
+  mountSeq = 0,
   reduceMotion,
+  size = "md",
+  className,
 }: {
-  messageKey: string;
+  /** Chave estável da mensagem; ativa bloom e animação de transições live. */
+  messageKey?: string;
   status: MessageStatus;
   liveEvent?: MessageLiveEvent;
-  mountSeq: number;
-  reduceMotion: boolean;
+  mountSeq?: number;
+  reduceMotion?: boolean;
+  size?: "sm" | "md";
+  className?: string;
 }) {
   const { t } = useI18n();
+  const prefersReducedMotion = useReducedMotion() ?? false;
+  const still = reduceMotion ?? prefersReducedMotion;
   const [displayStatus, setDisplayStatus] = useState<MessageStatus>(status);
   const [quick, setQuick] = useState(false);
   const lastHandledSeqRef = useRef<number>(liveEvent?.seq ?? 0);
@@ -89,7 +98,7 @@ export function ReceiptGlyph({
         status === "sending",
     ),
   );
-  const bloomKey = `${messageKey}:receipt`;
+  const bloomKey = messageKey ? `${messageKey}:receipt` : "";
   const activeBloom = useActiveAuroraBloom(bloomKey, "receipt");
   const labelKey = statusLabelKey(displayStatus);
   const label = labelKey ? t(labelKey) : "";
@@ -119,10 +128,10 @@ export function ReceiptGlyph({
       lastChangeAtRef.current > 0 &&
       now - lastChangeAtRef.current < MOTION.receiptCoalesceMs;
     lastChangeAtRef.current = now;
-    setQuick(rapid && !reduceMotion);
+    setQuick(rapid && !still);
     setDisplayStatus(status);
 
-    if (status === "read" && !reduceMotion) {
+    if (status === "read" && !still && bloomKey) {
       // Uma única soft bloom; o controlador descarta blooms antigos.
       releaseAuroraBloom(bloomKey, "receipt");
       requestAuroraBloom({
@@ -136,7 +145,7 @@ export function ReceiptGlyph({
 
   useEffect(
     () => () => {
-      releaseAuroraBloom(bloomKey, "receipt");
+      if (bloomKey) releaseAuroraBloom(bloomKey, "receipt");
     },
     [bloomKey],
   );
@@ -147,9 +156,10 @@ export function ReceiptGlyph({
   const showFirst = displayStatus === "sent" || displayStatus === "delivered" || displayStatus === "read";
   const showSecond = displayStatus === "delivered" || displayStatus === "read";
   const isRead = displayStatus === "read";
+  const glyphSize = size === "sm" ? "size-3" : "size-3.5";
 
   const drawEase = [0.22, 1, 0.36, 1] as const;
-  const checkTransition = reduceMotion
+  const checkTransition = still
     ? {
         opacity: reducedTransition(),
         pathLength: { duration: 0 },
@@ -160,7 +170,7 @@ export function ReceiptGlyph({
           pathLength: { duration: MOTION.receipt, ease: drawEase },
           opacity: { duration: 0.16, ease: "easeOut" as const },
         };
-  const check2Transition = reduceMotion
+  const check2Transition = still
     ? checkTransition
     : quick
       ? checkTransition
@@ -177,9 +187,10 @@ export function ReceiptGlyph({
         className={cn(
           "receipt-glyph relative inline-flex items-center justify-center",
           isRead && "receipt-glyph--read",
+          className,
         )}
       >
-        {activeBloom && !reduceMotion && (
+        {bloomKey && activeBloom && !still && (
           <span aria-hidden="true" className="receipt-bloom pointer-events-none absolute" />
         )}
         <svg
@@ -188,9 +199,9 @@ export function ReceiptGlyph({
           viewBox="0 0 16 16"
           fill="none"
           aria-hidden="true"
-          className="relative size-3.5 overflow-visible"
+          className={cn("relative overflow-visible", glyphSize)}
         >
-          <g className={cn(isSending && !reduceMotion && "receipt-spinner")}>
+          <g className={cn(isSending && !still && "receipt-spinner")}>
             <motion.circle
               cx="8"
               cy="8"
@@ -202,7 +213,7 @@ export function ReceiptGlyph({
               initial={liveSendMountRef.current ? { pathLength: 0.08 } : false}
               animate={{ pathLength: 0.72, opacity: isSending ? 1 : 0 }}
               transition={
-                reduceMotion
+                still
                   ? { opacity: reducedTransition(), pathLength: { duration: 0 } }
                   : {
                       pathLength: liveSendMountRef.current
@@ -217,7 +228,7 @@ export function ReceiptGlyph({
             initial={false}
             animate={{ opacity: isRead ? 0 : 1 }}
             transition={{
-              duration: reduceMotion ? MOTION.reducedFade : MOTION.receiptRead,
+              duration: still ? MOTION.reducedFade : MOTION.receiptRead,
               ease: "easeOut",
             }}
           >
@@ -252,7 +263,7 @@ export function ReceiptGlyph({
             initial={false}
             animate={{ opacity: isRead ? 1 : 0 }}
             transition={{
-              duration: reduceMotion ? MOTION.reducedFade : MOTION.receiptRead,
+              duration: still ? MOTION.reducedFade : MOTION.receiptRead,
               ease: "easeOut",
             }}
           >

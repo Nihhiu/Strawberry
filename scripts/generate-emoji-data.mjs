@@ -128,10 +128,11 @@ writeFileSync(
   outPath,
   `// GERADO por scripts/generate-emoji-data.mjs — não editar à mão.\n` +
     `// Fonte: Unicode emoji-test.txt (fully-qualified) + anotações CLDR PT/EN.\n` +
-    `// Importado sob demanda (dynamic import) pelo ConversationComposer.\n\n` +
-    `import type { EmojiEntry } from "./emojis";\n\n` +
-    `const EMOJI_JSON = ${JSON.stringify(json)};\n\n` +
-    `export const EMOJI_ENTRIES: EmojiEntry[] = JSON.parse(EMOJI_JSON);\n`,
+    `// Importado sob demanda (dynamic import) pelo ConversationComposer; exporta\n` +
+    `// a string crua e o parse fica adiado para depois do import (ver ./emojis).\n\n` +
+    `export const EMOJI_JSON = ${JSON.stringify(json)};\n\n` +
+    `// Sem parse no module-eval (APP2): o composer faz o parse do EMOJI_JSON\n` +
+    `// acima só depois de o dynamic import resolver — ver parseEmojiData em ./emojis.\n`,
   "utf8",
 );
 console.log(`Gerados ${entries.length} emojis em ${outPath}`);

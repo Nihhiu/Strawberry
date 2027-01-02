@@ -10,7 +10,7 @@ import {
 } from "../../../lib/messageMotion";
 import { Avatar } from "../../ui/Avatar";
 import { Tooltip } from "../../ui/Tooltip";
-import { ReceiptGlyph } from "./ReceiptGlyph";
+import { ReceiptGlyph } from "../../ui/ReceiptGlyph";
 
 /** A origem da mensagem já está no cabeçalho da conversa: o meta só mostra
  *  a hora/estado, sem repetir "· WhatsApp" (ou outra plataforma). */

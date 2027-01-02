@@ -214,7 +214,7 @@ export function PlaybackSpeedDropdown({ compact = false }: { compact?: boolean }
           title={`${t("chat.playbackSpeed")}: ${speedLabel}`}
           onClick={(event) => event.stopPropagation()}
           className={cn(
-            "focus-aura group inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 font-mono font-medium leading-none tabular-nums opacity-80 outline-none transition-opacity hover:opacity-100",
+            "focus-aura group inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 font-mono font-medium leading-none tabular-nums opacity-80 outline-none transition-opacity hover:opacity-100 max-sm:min-h-8 max-sm:px-1.5 max-sm:py-1",
             compact ? "text-[10px]" : "text-[11px]",
           )}
         >

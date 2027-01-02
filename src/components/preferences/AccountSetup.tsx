@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Plug } from "lucide-react";
+import {
+  Check,
+  Cookie,
+  Download,
+  LoaderCircle,
+  LogIn,
+  LogOut,
+  Plug,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
 
@@ -8,9 +18,10 @@ import type { InstalledExtension } from "../../lib/extensions/manifest";
 import { useI18n } from "../../lib/i18n";
 import type { SetupInfo } from "../../lib/providers/types";
 import { adapterFor, useAppStore } from "../../lib/store";
-import { Badge } from "../ui/Badge";
+import { requestWebLogin } from "../../lib/webLogin";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { AccountSyncErrorNotice } from "../app/AccountSyncErrorNotice";
 
 function formatBytes(bytes: number | undefined, language: string): string | null {
   if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return null;
@@ -49,10 +60,12 @@ export function AccountSetup({
   ext,
   account,
   autoConnect = true,
+  showStatus = true,
 }: {
   ext: InstalledExtension;
   account: Account;
   autoConnect?: boolean;
+  showStatus?: boolean;
 }) {
   const { t, language } = useI18n();
   const auth = useAppStore((s) => s.authByAccount[account.id]);
@@ -66,19 +79,26 @@ export function AccountSetup({
   const installAccountSetup = useAppStore((s) => s.installAccountSetup);
   const cancelAccountSetup = useAppStore((s) => s.cancelAccountSetup);
   const [qr, setQr] = useState<string | null>(null);
+  const [qrExpiresAt, setQrExpiresAt] = useState<number | null>(null);
+  const [qrNow, setQrNow] = useState(() => Date.now());
+  const [qrBusy, setQrBusy] = useState(false);
   const [qrImage, setQrImage] = useState<string | null>(null);
   const [cookie, setCookie] = useState("");
   const [challengeValues, setChallengeValues] = useState<Record<string, string>>({});
   const [challengeBusy, setChallengeBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [webBusy, setWebBusy] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const authType = ext.manifest.auth.type;
   const isQr = authType === "qr";
   const isCookies = authType === "cookies";
-  const needsLogin = isQr || isCookies;
+  // Descritor genérico do manifesto (CONTRACT §3/§5): independente do
+  // `auth.type` — a sua presença basta para mostrar o login web.
+  const webLogin = ext.manifest.auth.webLogin;
+  const needsLogin = isQr || isCookies || Boolean(webLogin);
   const loggedIn = auth?.state === "logged_in";
   const setup: SetupInfo | undefined = auth?.setup;
-  // Bridge v1.8: passo adicional pendente (ex.: password 2FA do Telegram).
+  // Bridge v1.8: passo adicional pendente (ex.: password 2FA).
   // Só enquanto não houver sessão nem setup de dependências a correr.
   const challenge = !loggedIn && !setup ? auth?.challenge : undefined;
   const challengeId = challenge?.id;
@@ -112,7 +132,10 @@ export function AccountSetup({
         return;
       const adapter = adapterFor(ext, account);
       const value = await adapter.getAuthQr();
-      if (alive) setQr(value);
+      if (alive) {
+        setQr(value?.qr ?? null);
+        setQrExpiresAt(value?.expiresAt ?? null);
+      }
     };
     void tick();
     const timer = setInterval(tick, 3000);
@@ -150,21 +173,59 @@ export function AccountSetup({
     };
   }, [qr]);
 
+  // Contagem decrescente do QR (só quando a bridge devolve expiresAt).
+  useEffect(() => {
+    if (qrExpiresAt == null) return;
+    setQrNow(Date.now());
+    const timer = setInterval(() => setQrNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [qrExpiresAt]);
+
+  const qrSecondsLeft =
+    qrExpiresAt == null ? null : Math.max(0, Math.ceil((qrExpiresAt - qrNow) / 1000));
+
+  const onRefreshQr = async () => {
+    setQrBusy(true);
+    try {
+      const value = await adapterFor(ext, account).getAuthQr(true);
+      setQr(value?.qr ?? null);
+      setQrExpiresAt(value?.expiresAt ?? null);
+      setQrNow(Date.now());
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
   if (!needsLogin) {
-    if (!loggedIn && !connecting) {
+    const connectButton =
+      !loggedIn && !connecting ? (
+        <Button size="sm" variant="secondary" onClick={() => void connectAccount(account.id)}>
+          <Plug className="size-3.5" aria-hidden />
+          {t("ext.connect")}
+        </Button>
+      ) : null;
+    if (!showStatus) {
       return (
-        <div className="mt-2">
-          <Button size="sm" variant="secondary" onClick={() => void connectAccount(account.id)}>
-            <Plug className="size-3.5" aria-hidden />
-            {t("ext.connect")}
-          </Button>
+        <div className="empty:hidden space-y-2">
+          <AccountSyncErrorNotice accountId={account.id} variant="card" />
+          {connectButton}
         </div>
       );
     }
     return (
-      <p className="mt-2 text-[11px] text-ink-muted">
-        {connecting ? t("ext.connecting") : t("ext.connected")}
-      </p>
+      <div className="space-y-2">
+        <AccountSyncErrorNotice accountId={account.id} variant="card" />
+        {connectButton ?? (
+          <p className="flex items-center gap-2 text-[11px] font-medium text-ink-secondary">
+            {connecting ? (
+              <LoaderCircle className="size-3.5 animate-spin text-warning" aria-hidden />
+            ) : (
+              <span aria-hidden className="size-1.5 rounded-full bg-success" />
+            )}
+            {connecting ? t("ext.connecting") : t("ext.connected")}
+          </p>
+        )}
+      </div>
     );
   }
 
@@ -181,31 +242,6 @@ export function AccountSetup({
           ? Math.round((setup.progress.downloadedBytes / setup.progress.totalBytes) * 1000) / 10
           : 0))
     : 0;
-  const badgeVariant = loggedIn
-    ? "success"
-    : setup
-      ? setup.status === "error"
-        ? "error"
-        : setupRunning
-          ? "info"
-          : "warning"
-      : challenge
-        ? "warning"
-        : "soft";
-  const badgeLabel = setup
-    ? setup.status === "error"
-      ? t("ext.setupBadgeError")
-      : setupRunning
-        ? t("ext.setupBadgeRunning")
-        : t("ext.setupBadgeNeeded")
-    : auth
-      ? challenge
-        ? t("ext.waiting_step")
-        : t(`ext.${auth.state}`)
-      : connecting
-        ? t("ext.connecting")
-        : t("ext.pending");
-
   const onSubmitChallenge = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!challenge || challengeBusy) return;
@@ -243,25 +279,104 @@ export function AccountSetup({
     }
   };
 
+  const onWebLogin = async () => {
+    if (!webLogin || busy || webBusy) return;
+    setWebBusy(true);
+    // A string de cookie fica só nesta variável local: nunca vai para o
+    // estado do campo password nem para logs.
+    let cookieString: string;
+    try {
+      cookieString = await requestWebLogin(webLogin);
+    } catch (error) {
+      setWebBusy(false);
+      const message =
+        error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      // Fechar a janela de login é cancelar, não falhar: sem toast.
+      if (!message.includes("web-login-cancelled")) {
+        toast.error(t("ext.webLoginErrorDesc"));
+      }
+      return;
+    }
+    try {
+      await submitAccountCookie(account.id, cookieString);
+      toast.success(t("ext.cookieToast"), {
+        description: t("ext.cookieToastDesc", { name: ext.manifest.name }),
+      });
+    } catch {
+      toast.error(t("ext.cookieError"), { description: t("ext.cookieErrorDesc") });
+    } finally {
+      setWebBusy(false);
+    }
+  };
+
+  // Colar cookie à mão é o caminho avançado: com login web disponível fica
+  // recolhido atrás do resumo; sem login web é o único caminho e fica visível.
+  const manualCookieLogin = (
+    <div className="space-y-1.5">
+      <Input
+        type="password"
+        inputSize="sm"
+        value={cookie}
+        onChange={(e) => setCookie(e.currentTarget.value)}
+        placeholder="name=value; …"
+        aria-label={`${ext.manifest.name} — ${t("ext.accountOf", { platform: ext.manifest.platform.name })}`}
+        className="font-mono text-[11px]"
+      />
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={busy || webBusy || !cookie.trim()}
+        onClick={() => {
+          setBusy(true);
+          void submitAccountCookie(account.id, cookie)
+            .then(() => {
+              setCookie("");
+              toast.success(t("ext.cookieToast"), {
+                description: t("ext.cookieToastDesc", { name: ext.manifest.name }),
+              });
+            })
+            .catch(() =>
+              toast.error(t("ext.cookieError"), { description: t("ext.cookieErrorDesc") }),
+            )
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? (
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+        ) : (
+          <Cookie className="size-3.5" aria-hidden />
+        )}
+        {t("ext.importCookie")}
+      </Button>
+      <details className="rounded-[10px] border border-line-soft bg-inset/50 px-3 py-2 text-[11px] text-ink-muted">
+        <summary className="cursor-pointer font-medium text-ink-secondary">
+          {t("ext.moreInfo")}
+        </summary>
+        <p className="mt-2 leading-relaxed">{t("ext.cookieHelp")}</p>
+      </details>
+    </div>
+  );
+
   return (
-    <div className="mt-2 rounded-[14px] border border-line-soft bg-inset/70 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[11.5px] font-semibold text-ink-secondary">
-          {setup
-            ? t("ext.setupTitle", { platform: ext.manifest.platform.name })
-            : t("ext.accountOf", { platform: ext.manifest.platform.name })}
-        </p>
-        <Badge variant={badgeVariant}>{badgeLabel}</Badge>
-      </div>
+    <div className="space-y-3">
       {auth?.detail && !loggedIn && !setup && !challenge && (
-        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">{auth.detail}</p>
+        <p className="text-[11.5px] leading-relaxed text-ink-muted">{auth.detail}</p>
       )}
+      <AccountSyncErrorNotice accountId={account.id} variant="card" />
       {setup && (
-        <div className="mt-2 space-y-2">
+        <div className="space-y-3">
           {setup.status === "needed" && (
-            <p className="text-[11px] leading-relaxed text-ink-secondary">
-              {t("ext.setupIntro", { name: ext.manifest.name })}
-            </p>
+            <details className="rounded-[10px] border border-line-soft bg-inset/50 px-3 py-2 text-[11px] text-ink-muted">
+              <summary className="cursor-pointer font-medium text-ink-secondary">
+                {t("ext.moreInfo")}
+              </summary>
+              <p className="mt-2 leading-relaxed">
+                {t("ext.setupIntro", { name: ext.manifest.name })}
+              </p>
+              {setupCanInstall && (
+                <p className="mt-1.5 leading-relaxed">{t("ext.setupNote")}</p>
+              )}
+            </details>
           )}
           {setupRunning && setup.progress && (
             <div className="space-y-1">
@@ -366,9 +481,6 @@ export function AccountSetup({
               </ul>
             </div>
           )}
-          {setup.status === "needed" && setupCanInstall && (
-            <p className="text-[10px] leading-relaxed text-ink-muted">{t("ext.setupNote")}</p>
-          )}
           <div className="flex flex-wrap items-center gap-2">
             {!setupRunning && setupCanInstall && (
               <Button
@@ -377,6 +489,13 @@ export function AccountSetup({
                 disabled={setupBusy}
                 onClick={onInstallSetup}
               >
+                {setupBusy ? (
+                  <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+                ) : setup.status === "error" ? (
+                  <RefreshCw className="size-3.5" aria-hidden />
+                ) : (
+                  <Download className="size-3.5" aria-hidden />
+                )}
                 {setupBusy
                   ? t("ext.setupInstalling")
                   : setup.status === "error"
@@ -384,7 +503,8 @@ export function AccountSetup({
                     : t("ext.setupInstall")}
               </Button>
             )}
-            <Button size="sm" variant="ghost" disabled={setupBusy} onClick={onCancelSetup}>
+            <Button size="sm" variant="secondary" disabled={setupBusy} onClick={onCancelSetup}>
+              <X className="size-3.5" aria-hidden />
               {t("ext.setupCancel")}
             </Button>
           </div>
@@ -451,6 +571,11 @@ export function AccountSetup({
               )
             }
           >
+            {challengeBusy ? (
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+            ) : (
+              <Check className="size-3.5" aria-hidden />
+            )}
             {challengeBusy ? t("ext.authStepSubmitting") : t("ext.authStepSubmit")}
           </Button>
         </form>
@@ -467,68 +592,85 @@ export function AccountSetup({
         </Button>
       )}
       {isQr && !loggedIn && !setup && !challenge && account.enabled && (
-        <div className="mt-2">
+        <div className="flex flex-col items-center gap-2.5">
           {qrImgSrc ? (
-            <div>
-              <img src={qrImgSrc} alt={t("ext.qrAlt")} className="size-44 rounded-xl bg-white p-2" />
-              {qr && !qr.startsWith("data:") && (
-                <p className="mt-1 max-w-64 truncate font-mono text-[9px] text-ink-muted" title={qr}>
-                  {qr}
-                </p>
-              )}
-            </div>
+            <img
+              src={qrImgSrc}
+              alt={t("ext.qrAlt")}
+              className="size-48 rounded-[12px] bg-white p-2 sm:size-56"
+            />
           ) : qr ? (
-            <p className="max-h-24 overflow-auto break-all rounded-lg bg-panel px-2.5 py-2 font-mono text-[10px] leading-relaxed text-ink-secondary">
+            <p className="max-h-24 w-full overflow-auto break-all rounded-[10px] bg-inset/70 px-2.5 py-2 font-mono text-[10px] leading-relaxed text-ink-secondary">
               {qr}
             </p>
           ) : (
             <p className="text-[11px] text-ink-muted">{t("ext.qrWaiting")}</p>
           )}
-          <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-muted">{t("ext.qrHelp")}</p>
+          {qrSecondsLeft != null && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <p className="text-[11px] text-ink-muted">
+                {t("ext.qrExpiresIn", { seconds: String(qrSecondsLeft) })}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={qrBusy}
+                onClick={() => void onRefreshQr()}
+              >
+                {qrBusy ? (
+                  <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+                ) : (
+                  <RefreshCw className="size-3.5" aria-hidden />
+                )}
+                {t("ext.qrRefresh")}
+              </Button>
+            </div>
+          )}
+          <details className="w-full rounded-[10px] border border-line-soft bg-inset/50 px-3 py-2 text-[11px] text-ink-muted">
+            <summary className="cursor-pointer font-medium text-ink-secondary">
+              {t("ext.moreInfo")}
+            </summary>
+            <p className="mt-2 leading-relaxed">{t("ext.qrHelp")}</p>
+          </details>
         </div>
       )}
-      {isCookies && !loggedIn && !setup && !challenge && account.enabled && (
+      {(isCookies || webLogin) && !loggedIn && !setup && !challenge && account.enabled && (
         <div className="mt-2 space-y-1.5">
-          <Input
-            type="password"
-            inputSize="sm"
-            value={cookie}
-            onChange={(e) => setCookie(e.currentTarget.value)}
-            placeholder="sessionid=…; csrftoken=…"
-            aria-label={`${ext.manifest.name} — ${t("ext.accountOf", { platform: ext.manifest.platform.name })}`}
-            className="font-mono text-[11px]"
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy || !cookie.trim()}
-            onClick={() => {
-              setBusy(true);
-              void submitAccountCookie(account.id, cookie)
-                .then(() => {
-                  setCookie("");
-                  toast.success(t("ext.cookieToast"), {
-                    description: t("ext.cookieToastDesc", { name: ext.manifest.name }),
-                  });
-                })
-                .catch(() =>
-                  toast.error(t("ext.cookieError"), { description: t("ext.cookieErrorDesc") }),
-                )
-                .finally(() => setBusy(false));
-            }}
-          >
-            {t("ext.importCookie")}
-          </Button>
-          <p className="text-[10.5px] leading-relaxed text-ink-muted">{t("ext.cookieHelp")}</p>
+          {webLogin && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || webBusy}
+              onClick={() => void onWebLogin()}
+            >
+              {webBusy ? (
+                <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+              ) : (
+                <LogIn className="size-3.5" aria-hidden />
+              )}
+              {t("ext.webLogin")}
+            </Button>
+          )}
+          {webLogin ? (
+            <details>
+              <summary className="cursor-pointer text-[11px] font-medium text-ink-muted">
+                {t("ext.advancedSettings")}
+              </summary>
+              <div className="mt-1.5">{manualCookieLogin}</div>
+            </details>
+          ) : (
+            manualCookieLogin
+          )}
         </div>
       )}
       {loggedIn && (
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
-          className="mt-1 text-error"
+          className="mt-1"
           onClick={() => void logoutAccount(account.id).then(() => toast(t("ext.logoutToast")))}
         >
+          <LogOut className="size-3.5" aria-hidden />
           {t("ext.logout")}
         </Button>
       )}

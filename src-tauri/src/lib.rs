@@ -14,8 +14,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 mod app_badge;
 mod background;
-mod native_email;
-mod native_matrix;
+mod native_instagram;
+mod web_login;
 
 /// Supervisor central das bridges locais (Fase 3, arranques automáticos).
 ///
@@ -32,9 +32,11 @@ mod native_matrix;
 /// (NDJSON sobre stdin/stdout, zero portas — ver `bridge_rpc`); HTTP
 /// localhost continua disponível para bridges externas e para dev/browser.
 ///
-/// M5b: Matrix (`native_matrix`, thread de /sync) e Email (`native_email`,
-/// thread de polling IMAP + SMTP lettre) correm nativos em Rust in-process.
-/// Kill-switch STRAWBERRY_NATIVE=0 volta ao Node.
+/// WS-HOST (Wave 1, Android): Instagram (`native_instagram`) corre nativo
+/// in-process SÓ em `target_os = "android"` (lib core da extensão IG via
+/// `Arc<Core>`). Kill-switch STRAWBERRY_NATIVE_EXT=0 = erro claro no Android
+/// (sem fallback silencioso para `Process`); fora do Android não há
+/// interceção — o IG desktop continua sidecar `Process`, intacto.
 enum BridgeProc {
     Process {
         child: Child,
@@ -44,13 +46,11 @@ enum BridgeProc {
         pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>>,
         next_id: Arc<AtomicU64>,
     },
-    NativeMatrix {
-        stop: Arc<AtomicBool>,
-        state: Arc<Mutex<native_matrix::MatrixState>>,
-    },
-    NativeEmail {
-        stop: Arc<AtomicBool>,
-        state: Arc<Mutex<native_email::EmailState>>,
+    /// Instagram nativo Android: `state` guarda `Arc<Core>` + flag de parado
+    /// (ver `native_instagram`); `stop(state)` chama `core.stop()`.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    NativeInstagram {
+        state: Arc<native_instagram::InstagramState>,
     },
 }
 
@@ -86,6 +86,9 @@ struct Bridges {
     suspended: AtomicBool,
     /// Serializa start/stop/suspend/resume (evita corridas entre comandos).
     lifecycle: Mutex<()>,
+    /// `stop_all_bridges` já correu desde o último arranque: torna o fecho
+    /// (incl. fim de sessão repetido do SO) idempotente, sem `taskkill` a dobrar.
+    stopped: AtomicBool,
 }
 
 impl Bridges {
@@ -96,6 +99,7 @@ impl Bridges {
             suspended_specs: Mutex::new(HashMap::new()),
             suspended: AtomicBool::new(false),
             lifecycle: Mutex::new(()),
+            stopped: AtomicBool::new(false),
         }
     }
 }
@@ -180,10 +184,85 @@ fn resolve_session_dir(root: &Path, session_dir: Option<&str>) -> Result<Option<
     Ok(Some(strip_verbatim_prefix(abs_canon)))
 }
 
+/// Raiz das extensões em checkout (dev): `STRAWBERRY_DEV_EXTENSIONS_DIR`
+/// (opt-in explícito, qualquer build) ou, só em builds debug, a pasta-pai
+/// do repo da app — o layout workspace põe as repos de extensão como
+/// irmãs. Em release sem env devolve `None`: produção nunca sai da pasta
+/// de dados da app.
+fn dev_extensions_root() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("STRAWBERRY_DEV_EXTENSIONS_DIR") {
+        let clean = raw.trim();
+        if !clean.is_empty() {
+            return Some(PathBuf::from(clean));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+fn manifest_declares_id(dir: &Path, id: &str) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join("manifest.json")) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .as_deref()
+        == Some(id)
+}
+
+/// Procura uma extensão por id: a própria raiz (env a apontar à repo) ou
+/// um nível de filhos com `manifest.json` a declarar o id.
+fn find_extension_in_root(root: &Path, id: &str) -> Option<PathBuf> {
+    if manifest_declares_id(root, id) {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && manifest_declares_id(&path, id) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn find_dev_extension_dir(id: &str) -> Option<PathBuf> {
+    dev_extensions_root().and_then(|root| find_extension_in_root(&root, id))
+}
+
+fn is_dev_external_dir(dir: &Path) -> bool {
+    let Some(root) = dev_extensions_root() else {
+        return false;
+    };
+    let (Ok(dir_canon), Ok(root_canon)) = (dir.canonicalize(), root.canonicalize()) else {
+        return false;
+    };
+    dir_canon.starts_with(&root_canon)
+}
+
 /// Resolve e valida a pasta da bridge: tem de ficar dentro da pasta de dados
 /// da app e conter um entrypoint (ver `resolve_bridge_entrypoint`). O
-/// manifesto declara a pasta (`localBridgeDir`).
+/// manifesto declara a pasta (`localBridgeDir`). Exceção dev: um checkout
+/// irmão com o mesmo id (ver `find_dev_extension_dir`) tem precedência,
+/// para testar a repo externa sem reimportar pacotes.
 fn resolve_bridge_dir(id: &str, dir: Option<String>) -> Result<PathBuf, String> {
+    if let Some(dev_dir) = find_dev_extension_dir(id) {
+        if let Ok(canon) = dev_dir.canonicalize() {
+            if canon.is_dir() {
+                return Ok(strip_verbatim_prefix(canon));
+            }
+        }
+    }
     let root = app_data_root()?;
     let rel = dir.filter(|d| !d.trim().is_empty()).ok_or_else(|| {
         format!(
@@ -261,10 +340,26 @@ fn bridge_command(launch: &BridgeLaunch) -> Command {
 /// (um pacote declara `server`, o Windows traz `server.exe`) — no passo (1)
 /// aceita-se qualquer das duas grafias existentes na pasta.
 fn resolve_bridge_entrypoint(dir: &Path) -> Result<BridgeLaunch, String> {
+    // Raiz primeiro (pacote instalado); `target/…` só existe em checkouts
+    // dev de extensões Rust, nunca num pacote importado.
     #[cfg(windows)]
-    let probes = ["server.exe", "server"];
+    let probes = [
+        "server.exe",
+        "server",
+        "target/debug/server.exe",
+        "target/release/server.exe",
+        "target/debug/server",
+        "target/release/server",
+    ];
     #[cfg(not(windows))]
-    let probes = ["server", "server.exe"];
+    let probes = [
+        "server",
+        "server.exe",
+        "target/debug/server",
+        "target/release/server",
+        "target/debug/server.exe",
+        "target/release/server.exe",
+    ];
     if let Ok(raw) = std::fs::read_to_string(dir.join("manifest.json")) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             if let Some(ep) = v.get("entrypoint").and_then(|e| e.as_str()) {
@@ -293,6 +388,12 @@ fn resolve_bridge_entrypoint(dir: &Path) -> Result<BridgeLaunch, String> {
                         if path.is_file() {
                             return Ok(BridgeLaunch::Binary(path));
                         }
+                    }
+                    // Dev externo sem build do binário: arranca pelo script
+                    // Node irmão quando existir (só checkouts, nunca pacotes).
+                    let script = dir.join("server.mjs");
+                    if is_dev_external_dir(dir) && script.is_file() {
+                        return Ok(BridgeLaunch::Node(script));
                     }
                     return Err(format!(
                         "entrypoint declarado no manifesto não encontrado: {}",
@@ -604,13 +705,18 @@ fn kill_child_tree(child: &mut Child) {
 /// Pára todas as bridges geridas (árvore de processos ou threads nativas).
 /// Partilhado pelo fecho da app e pela preparação de uma actualização.
 fn stop_all_bridges(bridges: &Bridges) {
+    // Uma única vez desde o último arranque (o `drain` já era idempotente;
+    // a flag evita repetir `taskkill` em saídas repetidas, ex.: fim de
+    // sessão do SO confirmado no `ExitRequested` e outra vez no `Exit`).
+    if bridges.stopped.swap(true, Ordering::SeqCst) {
+        return;
+    }
     if let Ok(mut map) = bridges.procs.lock() {
         for (_, proc_) in map.drain() {
             match proc_ {
                 BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-                BridgeProc::NativeMatrix { stop, .. }
-                | BridgeProc::NativeEmail { stop, .. } => {
-                    stop.store(true, Ordering::SeqCst);
+                BridgeProc::NativeInstagram { state } => {
+                    native_instagram::stop(&state);
                 }
             }
         }
@@ -682,9 +788,8 @@ fn start_bridge_locked(
             Ok(None) => Some(format!("{id} já estava a correr (pid {})", child.id())),
             _ => None, // morreu entretanto: rearrancar abaixo
         },
-        Some(BridgeProc::NativeMatrix { stop, .. }
-                        | BridgeProc::NativeEmail { stop, .. }) => {
-            if stop.load(Ordering::SeqCst) {
+        Some(BridgeProc::NativeInstagram { state }) => {
+            if native_instagram::is_stopped(state) {
                 None
             } else {
                 Some(format!("{id} já estava a correr (nativo Rust)"))
@@ -695,14 +800,15 @@ fn start_bridge_locked(
     if let Some(msg) = already {
         return Ok(msg);
     }
+    // Há um arranque a caminho: o próximo fecho volta a parar as bridges.
+    bridges.stopped.store(false, Ordering::SeqCst);
     if let Some(old) = map.remove(&id) {
         // Se a entrada era um processo Node que já morreu (ou um nativo parado),
         // garante que a árvore inteira (ex.: signal-cli neto) não fica órfã.
         match old {
             BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-            BridgeProc::NativeMatrix { stop, .. }
-            | BridgeProc::NativeEmail { stop, .. } => {
-                stop.store(true, Ordering::SeqCst);
+            BridgeProc::NativeInstagram { state } => {
+                native_instagram::stop(&state);
             }
         }
         if let Ok(mut specs) = bridges.specs.lock() {
@@ -716,51 +822,31 @@ fn start_bridge_locked(
         }
     };
 
-    // M5b: Matrix e Email nativos em Rust in-process. O frontend pede stdio
-    // como para as outras bridges do harness; aqui intercetamos antes do
-    // spawn. STRAWBERRY_NATIVE=0 força o caminho Node (fallback).
-    let native_enabled = std::env::var("STRAWBERRY_NATIVE")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-
-    // M5b: Matrix nativo Rust in-process (thread de /sync, sem processo Node).
-    if spec.stdio && id == native_matrix::PROVIDER_ID && native_enabled {
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(native_matrix::MatrixState::new()));
-        {
-            let app2 = app.clone();
-            let st2 = Arc::clone(&state);
-            let stop2 = Arc::clone(&stop);
-            std::thread::spawn(move || native_matrix::poll_loop(app2, st2, stop2));
-        }
-        map.insert(
-            id.clone(),
-            BridgeProc::NativeMatrix { stop, state },
-        );
-        remember_spec(spec);
-        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
-    }
-
-    // M5b: Email nativo Rust in-process (polling IMAP + SMTP, sem processo Node).
-    if spec.stdio && id == native_email::PROVIDER_ID && native_enabled {
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(native_email::EmailState::new()));
-        {
-            let app2 = app.clone();
-            let st2 = Arc::clone(&state);
-            let stop2 = Arc::clone(&stop);
-            std::thread::spawn(move || native_email::poll_loop(app2, st2, stop2));
-        }
-        map.insert(
-            id.clone(),
-            BridgeProc::NativeEmail { stop, state },
-        );
-        remember_spec(spec);
-        return Ok(format!("{id} arrancou (nativo Rust in-process)"));
-    }
-
     let root = app_data_root()?;
     let session_abs = resolve_session_dir(&root, spec.session_dir.as_deref())?;
+
+    // WS-HOST (Wave 1): Instagram nativo in-process, SÓ Android. Interceção
+    // DEPOIS de `resolve_session_dir` (o `session_dir` validado sob a raiz de
+    // dados entra no `CoreConfig`) e ANTES de spawn/resolve de entrypoint:
+    // no Android o `spec.dir`/`localBridgeDir` é o sintético do frontend
+    // (`.strawberry-extensions/<id>`, sem ficheiros/binário) e é ignorado.
+    // Kill-switch `STRAWBERRY_NATIVE_EXT=0` é tratado dentro de
+    // `native_instagram::start` (erro claro, sem fallback silencioso).
+    // Fora de Android não há interceção: o IG continua o caminho `Process`
+    // (sidecar desktop intacto) e o stub `start` devolve o erro honesto.
+    #[cfg(target_os = "android")]
+    {
+        if spec.stdio && id == native_instagram::PROVIDER_ID {
+            let session_dir = session_abs.clone().unwrap_or_else(|| {
+                native_instagram::fallback_session_dir(&root, &id)
+            });
+            let state = native_instagram::start(app, &id, session_dir)?;
+            map.insert(id.clone(), BridgeProc::NativeInstagram { state });
+            remember_spec(spec);
+            return Ok(format!("{id} arrancou (nativo Rust in-process)"));
+        }
+    }
+
     let proc_ = if spec.stdio {
         spawn_bridge_stdio(&id, spec.dir.clone(), session_abs, app.clone())?
     } else {
@@ -768,7 +854,7 @@ fn start_bridge_locked(
     };
     let (pid, modo) = match &proc_ {
         BridgeProc::Process { child, .. } => (child.id(), if spec.stdio { "stdio" } else { "http" }),
-        BridgeProc::NativeMatrix { .. } | BridgeProc::NativeEmail { .. } => (0, "nativo"),
+        BridgeProc::NativeInstagram { .. } => (0, "nativo"),
     };
     map.insert(id.clone(), proc_);
     remember_spec(spec);
@@ -810,9 +896,8 @@ fn set_bridges_suspended(
             }
             match proc_ {
                 BridgeProc::Process { mut child, .. } => kill_child_tree(&mut child),
-                BridgeProc::NativeMatrix { stop, .. }
-                | BridgeProc::NativeEmail { stop, .. } => {
-                    stop.store(true, Ordering::SeqCst);
+                BridgeProc::NativeInstagram { state } => {
+                    native_instagram::stop(&state);
                 }
             }
         }
@@ -862,34 +947,19 @@ async fn bridge_rpc(
     params: Option<Value>,
     bridges: State<'_, Bridges>,
 ) -> Result<Value, String> {
-    // M5b: provider Matrix nativo despacha em memória (spawn_blocking), sem canal.
-    let matrix_state = {
+    // WS-HOST: Instagram nativo (Android) despacha para o `Core` da lib IG
+    // em memória (spawn_blocking), eventos via `bridge_event_name` no sink.
+    let instagram_state = {
         let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
         match map.get(&id) {
-            Some(BridgeProc::NativeMatrix { state, .. }) => Some(Arc::clone(state)),
+            Some(BridgeProc::NativeInstagram { state }) => Some(Arc::clone(state)),
             _ => None,
         }
     };
-    if let Some(state) = matrix_state {
+    if let Some(state) = instagram_state {
         let params = params.unwrap_or(Value::Null);
         return tauri::async_runtime::spawn_blocking(move || {
-            native_matrix::dispatch(&state, &method, params)
-        })
-        .await
-        .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
-    }
-    // M5b: provider Email nativo despacha em memória (spawn_blocking), sem canal.
-    let email_state = {
-        let map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
-        match map.get(&id) {
-            Some(BridgeProc::NativeEmail { state, .. }) => Some(Arc::clone(state)),
-            _ => None,
-        }
-    };
-    if let Some(state) = email_state {
-        let params = params.unwrap_or(Value::Null);
-        return tauri::async_runtime::spawn_blocking(move || {
-            native_email::dispatch(&state, &method, params)
+            native_instagram::dispatch(&state, &method, params)
         })
         .await
         .map_err(|_| "tarefa de dispatch nativo falhou".to_string())?;
@@ -981,9 +1051,8 @@ fn stop_bridge(id: String, bridges: State<'_, Bridges>) -> Result<String, String
             kill_child_tree(&mut child);
             Ok(format!("{id} parado"))
         }
-        Some(BridgeProc::NativeMatrix { stop, .. }
-                        | BridgeProc::NativeEmail { stop, .. }) => {
-            stop.store(true, Ordering::SeqCst);
+        Some(BridgeProc::NativeInstagram { state }) => {
+            native_instagram::stop(&state);
             Ok(format!("{id} parado (nativo Rust)"))
         }
         None if suspended_removed => Ok(format!("{id} parado (estava suspenso)")),
@@ -996,9 +1065,8 @@ fn bridge_status(id: String, bridges: State<'_, Bridges>) -> Result<bool, String
     let mut map = bridges.procs.lock().map_err(|_| "estado bloqueado".to_string())?;
     match map.get_mut(&id) {
         Some(BridgeProc::Process { child, .. }) => Ok(matches!(child.try_wait(), Ok(None))),
-        Some(BridgeProc::NativeMatrix { stop, .. }
-                        | BridgeProc::NativeEmail { stop, .. }) => {
-            Ok(!stop.load(Ordering::SeqCst))
+        Some(BridgeProc::NativeInstagram { state }) => {
+            Ok(!native_instagram::is_stopped(state))
         }
         None => Ok(false),
     }
@@ -1506,6 +1574,19 @@ fn validate_extension_id(id: &str) -> Result<(), String> {
 fn read_extension_manifest(id: String) -> Result<Option<String>, String> {
     const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
     validate_extension_id(&id)?;
+    // Dev: o manifesto do checkout irmão manda (capacidades novas sem
+    // reimportar o pacote); a pasta instalada continua fallback.
+    if let Some(dev_dir) = find_dev_extension_dir(&id) {
+        let candidate = dev_dir.join("manifest.json");
+        let metadata = std::fs::metadata(&candidate)
+            .map_err(|e| format!("ler manifesto dev falhou: {e}"))?;
+        if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+            return Err("manifesto dev inválido ou demasiado grande (máx. 512 KB)".into());
+        }
+        let text = std::fs::read_to_string(&candidate)
+            .map_err(|e| format!("ler manifesto dev falhou: {e}"))?;
+        return Ok(Some(text));
+    }
     let root = app_data_root()?;
     let root_canon = root
         .canonicalize()
@@ -1611,8 +1692,10 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Tem de ser o primeiro plugin: um segundo arranque reabre a janela
     // da instância que já está na bandeja em vez de duplicar a app. Só existe
-    // no desktop (o plugin não expõe `init` em Android/iOS).
-    #[cfg(desktop)]
+    // no desktop (o plugin não expõe `init` em Android/iOS). Em debug fica
+    // desligado: senão o `tauri dev` foca silenciosamente a build instalada
+    // (antiga) que esteja na bandeja e nunca corre o código novo.
+    #[cfg(all(desktop, not(debug_assertions)))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         background::show_main_window(app);
     }));
@@ -1650,6 +1733,10 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("[background] bandeja indisponível: {e}"),
             }
+            // Cliques em notificações do SO em Rust: continua a funcionar
+            // com a WebView destruída (modo de fundo) e faz o plugin usar o
+            // caminho tracked mesmo sem listener JS vivo.
+            background::register_notification_action_handler(app.handle());
             Ok(())
         })
         .manage(Bridges::new())
@@ -1670,7 +1757,9 @@ pub fn run() {
             clear_bridge_media_cache,
             prepare_for_update,
             app_badge::set_app_badge_count,
-            background::set_background_preferences
+            background::set_background_preferences,
+            background::take_pending_conversation,
+            web_login::web_login
         ])
         .build(tauri::generate_context!())
         .expect("error while building Strawberry");
@@ -1691,10 +1780,29 @@ pub fn run() {
             }
             // Sem janelas o Tauri pede para terminar; com o modo de fundo
             // ativo (bandeja pronta, utilizador não escolheu "Sair") fica vivo.
-            RunEvent::ExitRequested { ref api, code, .. }
-                if code.is_none() && background::should_prevent_exit(handle) =>
-            {
-                api.prevent_exit();
+            // Um segundo pedido sem código na mesma estada em background é o
+            // SO a insistir no fim da sessão (desligar/logoff no Windows,
+            // onde o `prevent_exit` do primeiro vetava o fim de sessão):
+            // então não vetar, e parar as bridges já aqui (o `Exit` a seguir
+            // chama `stop_all_bridges` outra vez, mas é idempotente — uma
+            // única vez desde o último arranque). Não há sinal fiável de fim
+            // de sessão no `RunEvent` do Tauri 2; intercetar
+            // `WM_QUERYENDSESSION` exigiria `windows` + subclassing da
+            // janela wry (que em background nem existe, já foi destruída),
+            // com risco de deadlock na recriação — fica a forma simples.
+            RunEvent::ExitRequested { ref api, code, .. } if code.is_none() => {
+                if background::should_prevent_exit(handle)
+                    && !background::note_uncoded_exit_request(handle)
+                {
+                    api.prevent_exit();
+                } else if background::is_session_ending(handle) {
+                    eprintln!(
+                        "[background] fim de sessão do SO: a deixar sair e a parar as bridges"
+                    );
+                    if let Some(state) = handle.try_state::<Bridges>() {
+                        stop_all_bridges(state.inner());
+                    }
+                }
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => background::show_main_window(handle),
@@ -1756,6 +1864,25 @@ mod tests {
                 .join("sessions")
                 .join("com.strawberry.whatsapp")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_extension_in_root_encontra_filho_e_raiz() {
+        let root = temp_root("dev-ext-root");
+        let child = root.join("alguma-extensao");
+        std::fs::create_dir_all(&child).expect("criar filho");
+        std::fs::write(
+            child.join("manifest.json"),
+            r#"{"id":"com.example.dev"}"#,
+        )
+        .expect("escrever manifesto");
+        assert_eq!(
+            find_extension_in_root(&root, "com.example.dev"),
+            Some(child.clone())
+        );
+        assert_eq!(find_extension_in_root(&child, "com.example.dev"), Some(child));
+        assert_eq!(find_extension_in_root(&root, "com.example.outra"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

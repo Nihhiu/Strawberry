@@ -4,31 +4,20 @@ import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { fetchCatalog, isNewerVersion, OFFICIAL_CATALOG_URL, type CatalogEntry } from "../../lib/extensions/catalog";
 import { extensionDescription } from "../../lib/extensions/description";
+import {
+  androidNativeInstall,
+  androidSidecarBlocked,
+} from "../../lib/extensions/nativeProviders";
 import { isAndroidRuntime } from "../../lib/platform";
 import { Button } from "../ui/Button";
 import { ExtensionIcon } from "../ui/ExtensionIcon";
 import { useExtensionInstall } from "./useExtensionInstall";
 
-const OFFICIAL_ORDER = [
-  "com.strawberry.whatsapp",
-  "com.strawberry.signal",
-  "com.strawberry.instagram",
-  "com.strawberry.messenger",
-  "com.strawberry.telegram-mtproto",
-];
-
-function sortOfficial(entries: CatalogEntry[]): CatalogEntry[] {
-  const rank = (entry: CatalogEntry) => {
-    const index = entry.manifest ? OFFICIAL_ORDER.indexOf(entry.manifest.id) : -1;
-    return index === -1 ? OFFICIAL_ORDER.length : index;
-  };
-  return [...entries].sort((a, b) => rank(a) - rank(b));
-}
-
 /**
  * Lista fixa das extensões oficiais, carregada do catálogo oficial. Não expõe
  * URL editável: serve o popup "Adicionar extensão" e o passo 3 do onboarding.
  */
+
 export function OfficialExtensions({
   onInstalled,
 }: {
@@ -48,7 +37,7 @@ export function OfficialExtensions({
     void fetchCatalog(OFFICIAL_CATALOG_URL)
       .then((result) => {
         if (cancelled) return;
-        setEntries(sortOfficial(result.entries));
+        setEntries(result.entries);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -84,7 +73,7 @@ export function OfficialExtensions({
       {loading ? (
         <>
           <span className="sr-only">{t("catalog.loading")}</span>
-          <div className="grid gap-2.5 sm:grid-cols-2" aria-hidden>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" aria-hidden>
             {Array.from({ length: 4 }).map((_, index) => (
               <div
                 key={index}
@@ -98,8 +87,8 @@ export function OfficialExtensions({
           role="alert"
           className="flex items-center justify-between gap-3 rounded-[14px] bg-error-bg px-3 py-2.5"
         >
-          <p className="text-[11.5px] leading-snug text-error">{errorText}</p>
-          <Button variant="secondary" size="sm" onClick={() => setAttempt((value) => value + 1)}>
+          <p className="min-w-0 flex-1 text-[11.5px] leading-snug text-error">{errorText}</p>
+          <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setAttempt((value) => value + 1)}>
             {t("catalog.retry")}
           </Button>
         </div>
@@ -108,7 +97,7 @@ export function OfficialExtensions({
           {t("catalog.officialEmpty")}
         </p>
       ) : (
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {entries.map((entry) => {
             const manifest = entry.manifest;
             if (!manifest) return null;
@@ -119,12 +108,15 @@ export function OfficialExtensions({
             );
             const busy = busyId === manifest.id;
             const description = extensionDescription(manifest, language);
-            const unavailable = entry.kind === "unavailable";
-            const androidBlocked = isAndroidRuntime() && manifest.transport === "sidecar";
+            const nativeOnAndroid = androidNativeInstall(manifest, isAndroidRuntime());
+            // Nativo no Android não precisa de pacote: "requer-pacote" não o
+            // torna indisponível (ver nativeProviders.ts).
+            const unavailable = entry.kind === "unavailable" && !nativeOnAndroid;
+            const androidBlocked = androidSidecarBlocked(manifest, isAndroidRuntime());
             return (
               <article
                 key={manifest.id}
-                className="flex flex-col rounded-[16px] border border-line-soft bg-panel p-3.5 shadow-card"
+                className="flex min-w-0 flex-col rounded-[16px] border border-line-soft bg-panel p-3.5 shadow-card"
               >
                 <div className="flex items-start gap-3">
                   <ExtensionIcon manifest={manifest} size={40} rounded="soft" />
@@ -137,6 +129,7 @@ export function OfficialExtensions({
                       {installed && installedVersion !== manifest.version
                         ? ` · ${t("catalog.installedVersion", { version: installedVersion })}`
                         : ""}
+                      {nativeOnAndroid ? ` · ${t("catalog.androidNative")}` : ""}
                     </p>
                   </div>
                   {installed && !updateAvailable && (
@@ -150,7 +143,7 @@ export function OfficialExtensions({
                   {description}
                 </p>
 
-                <div className="mt-3 border-t border-line-soft pt-2.5">
+                <div className="mt-3 min-w-0 border-t border-line-soft pt-2.5">
                   <p
                     className="truncate font-mono text-[9.5px] text-ink-muted"
                     title={manifest.permissions.join(" · ")}

@@ -20,6 +20,7 @@ import { RemoteBridgePairing } from "./RemoteBridgePairing";
 function AccountRow({ ext, account }: { ext: InstalledExtension; account: Account }) {
   const { t } = useI18n();
   const auth = useAppStore((s) => s.authByAccount[account.id]);
+  const syncError = useAppStore((s) => s.syncErrorByAccount[account.id]);
   const connecting = useAppStore((s) => Boolean(s.connectingByAccount[account.id]));
   const setAccountEnabled = useAppStore((s) => s.setAccountEnabled);
   const setAccountLabel = useAppStore((s) => s.setAccountLabel);
@@ -29,6 +30,26 @@ function AccountRow({ ext, account }: { ext: InstalledExtension; account: Accoun
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const loggedIn = auth?.state === "logged_in";
+  const hasError = Boolean(account.error || syncError);
+  const active = loggedIn || account.connected;
+  const statusLabel = hasError
+    ? syncError
+      ? t("ext.syncErrorBadge")
+      : t("ext.error")
+    : connecting
+      ? t("ext.connecting")
+      : !account.enabled
+        ? t("ext.disconnected")
+        : active
+          ? t("ext.connected")
+          : t("ext.pending");
+  const statusDot = hasError
+    ? "bg-error"
+    : connecting
+      ? "bg-warning"
+      : account.enabled && active
+        ? "bg-success"
+        : "bg-ink-muted/40";
 
   return (
     <>
@@ -40,38 +61,34 @@ function AccountRow({ ext, account }: { ext: InstalledExtension; account: Accoun
         toggleTitle={t("settings.details")}
         header={
           <>
-            <ExtensionIcon manifest={ext.manifest} size={30} rounded="soft" />
+            <ExtensionIcon manifest={ext.manifest} size={34} rounded="soft" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[12.5px] font-semibold text-ink">{account.label}</p>
-              <p className="truncate text-[10.5px] text-ink-muted">
-                {ext.manifest.platform.name}
-                {connecting ? ` · ${t("ext.connecting")}` : ""}
+              <p className="truncate text-[13px] font-semibold text-ink">{account.label}</p>
+              <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-ink-muted">
+                <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", statusDot)} />
+                <span
+                  className={cn(
+                    "shrink-0 font-medium",
+                    hasError ? "text-error" : connecting ? "text-warning" : "text-ink-secondary",
+                  )}
+                >
+                  {statusLabel}
+                </span>
+                <span aria-hidden className="shrink-0 text-ink-muted/40">
+                  ·
+                </span>
+                <span className="min-w-0 truncate">{ext.manifest.platform.name}</span>
               </p>
             </div>
           </>
         }
         actions={
-          <>
-            <span
-              aria-hidden
-              className={cn(
-                "size-1.5 shrink-0 rounded-full",
-                account.error
-                  ? "bg-error"
-                  : connecting
-                    ? "bg-warning"
-                    : loggedIn || account.connected
-                      ? "bg-success"
-                      : "bg-ink-muted/40",
-              )}
-            />
-            <Switch
-              checked={account.enabled}
-              disabled={connecting}
-              onCheckedChange={(v) => setAccountEnabled(account.id, v)}
-              aria-label={t("ext.enableAria", { name: account.label })}
-            />
-          </>
+          <Switch
+            checked={account.enabled}
+            disabled={connecting}
+            onCheckedChange={(v) => setAccountEnabled(account.id, v)}
+            aria-label={t("ext.enableAria", { name: account.label })}
+          />
         }
         banner={
           account.error && (
@@ -80,69 +97,79 @@ function AccountRow({ ext, account }: { ext: InstalledExtension; account: Accoun
             </p>
           )
         }
-        trailing={
-          <button
-            type="button"
-            aria-label={t("ext.removeAria", { name: account.label })}
-            title={t("accounts.remove")}
-            className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-error transition-colors hover:bg-error-bg"
-            onClick={() => setConfirmRemove(true)}
-          >
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        }
       >
-        <AccountSetup ext={ext} account={account} autoConnect={false} />
+        <AccountSetup ext={ext} account={account} autoConnect={false} showStatus={false} />
         <AccordionSection
           open={advancedOpen}
           onOpenChange={setAdvancedOpen}
           label={t("accounts.advanced")}
-          contentClassName="space-y-2.5 border-t border-line-soft pt-2.5"
+          contentClassName="space-y-3 border-t border-line-soft pt-3"
         >
-          <Input
-            key={`label-${account.label}`}
-            defaultValue={account.label}
-            inputSize="sm"
-            aria-label={t("accounts.renameAria")}
-            onBlur={(e) => {
-              const next = e.currentTarget.value.trim();
-              if (next && next !== account.label) setAccountLabel(account.id, next);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
-          <Input
-            key={account.endpoint}
-            defaultValue={account.endpoint}
-            inputSize="sm"
-            aria-label={t("ext.endpointAria", { name: account.label })}
-            className="font-mono text-[11px]"
-            onBlur={(e) => {
-              if (e.currentTarget.value.trim() !== account.endpoint) {
-                setAccountEndpoint(account.id, e.currentTarget.value);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-ink-secondary">
+              {t("accounts.labelLabel")}
+            </span>
+            <Input
+              key={`label-${account.label}`}
+              defaultValue={account.label}
+              inputSize="sm"
+              aria-label={t("accounts.renameAria")}
+              onBlur={(e) => {
+                const next = e.currentTarget.value.trim();
+                if (next && next !== account.label) setAccountLabel(account.id, next);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-ink-secondary">
+              {t("accounts.endpointLabel")}
+            </span>
+            <Input
+              key={account.endpoint}
+              defaultValue={account.endpoint}
+              inputSize="sm"
+              aria-label={t("ext.endpointAria", { name: account.label })}
+              className="font-mono text-[11px]"
+              onBlur={(e) => {
+                if (e.currentTarget.value.trim() !== account.endpoint) {
+                  setAccountEndpoint(account.id, e.currentTarget.value);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+          </label>
           <RemoteBridgePairing ext={ext} account={account} />
         </AccordionSection>
+        <div className="border-t border-line-soft pt-3">
+          <button
+            type="button"
+            aria-label={t("ext.removeAria", { name: account.label })}
+            className="focus-aura inline-flex w-full items-center justify-center gap-1.5 rounded-[10px] border border-line-soft px-3 py-2 text-[11.5px] font-medium text-error transition-colors hover:bg-error-bg"
+            onClick={() => setConfirmRemove(true)}
+          >
+            <Trash2 className="size-3.5" aria-hidden />
+            {t("accounts.remove")}
+          </button>
+        </div>
       </AccordionCard>
 
       {confirmRemove && (
         <AlertDialog.Root open onOpenChange={(next) => !next && setConfirmRemove(false)}>
           <AlertDialog.Portal>
             <AlertDialog.Overlay className="settings-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px]" />
-            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-panel p-6 text-ink shadow-float outline-none">
+            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] max-h-[calc(100dvh-32px)] w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[24px] border border-line bg-panel p-5 text-ink shadow-float outline-none sm:p-6">
               <AlertDialog.Title className="text-[17px] font-semibold text-ink">
                 {t("accounts.removeConfirmTitle", { name: account.label })}
               </AlertDialog.Title>
               <AlertDialog.Description className="mt-2 text-[12.5px] leading-relaxed text-ink-secondary">
                 {t("accounts.removeConfirmDesc")}
               </AlertDialog.Description>
-              <div className="mt-5 flex justify-end gap-2">
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
                 <AlertDialog.Cancel asChild>
                   <Button variant="ghost" size="sm">
                     {t("common.cancel")}
@@ -244,7 +271,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
       >
         <Dialog.Portal>
           <Dialog.Overlay className="settings-overlay fixed inset-0 z-[90] bg-[#120b0f]/55 backdrop-blur-[3px]" />
-          <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[22px] border border-line bg-panel p-5 text-ink shadow-float outline-none">
+          <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] max-h-[calc(100dvh-32px)] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[22px] border border-line bg-panel p-5 text-ink shadow-float outline-none">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <Dialog.Title className="text-[16px] font-semibold text-ink">
@@ -258,7 +285,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
                 <button
                   type="button"
                   aria-label={t("common.close")}
-                  className="focus-aura inline-flex size-8 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
+                  className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
                 >
                   <X className="size-4" aria-hidden />
                 </button>
@@ -325,7 +352,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
       >
         <Dialog.Portal>
           <Dialog.Overlay className="settings-overlay fixed inset-0 z-[90] bg-[#120b0f]/55 backdrop-blur-[3px]" />
-          <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] max-h-[calc(100dvh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] border border-line bg-panel p-5 text-ink shadow-float outline-none">
+          <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] max-h-[calc(100dvh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[22px] border border-line bg-panel p-5 text-ink shadow-float outline-none">
             {setupAccount && setupExt && (
               <>
                 <div className="flex items-start justify-between gap-2">
@@ -335,7 +362,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
                       <Dialog.Title className="truncate text-[16px] font-semibold text-ink">
                         {t("accounts.setupTitle", { platform: setupExt.manifest.platform.name })}
                       </Dialog.Title>
-                      <Dialog.Description className="text-[11px] text-ink-dim">
+                      <Dialog.Description className="sr-only">
                         {setupExt.manifest.platform.name}
                       </Dialog.Description>
                     </div>
@@ -344,7 +371,7 @@ export function AccountsTab({ onGoToExtensions }: { onGoToExtensions: () => void
                     <button
                       type="button"
                       aria-label={t("common.close")}
-                      className="focus-aura inline-flex size-8 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
+                      className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
                     >
                       <X className="size-4" aria-hidden />
                     </button>

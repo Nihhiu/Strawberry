@@ -7,7 +7,7 @@ import type { Conversation } from "./providers/types";
  * header ou sob o nome do contacto é redundante.
  *
  * Bridges antigas enviam `subtitle` como `"WhatsApp · online"` ou apenas
- * `"Telegram"`; o prefixo da plataforma e estados puros são descartados aqui
+ * `"Signal"`; o prefixo da plataforma e estados puros são descartados aqui
  * para que header e drawer partilhem a mesma regra.
  */
 export function conversationDetail(conversation: Conversation, groupLabel = "group"): string {
@@ -27,7 +27,7 @@ export function conversationDetail(conversation: Conversation, groupLabel = "gro
   // Presença é estado, não contexto: o header mostra a escrever/online e o
   // drawer tem o cartão «Estado».
   if (/^(?:online|offline)$/i.test(detail)) return "";
-  // Algumas bridges (ex.: Matrix) escrevem "grupo"/"group" no subtitle.
+  // Algumas bridges escrevem "grupo"/"group" no subtitle.
   if (/^(?:group|grupo)$/i.test(detail)) return groupLabel;
   return detail;
 }

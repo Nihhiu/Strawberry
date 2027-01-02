@@ -18,6 +18,14 @@
   /* Brand seed — overridden by accent presets or the custom colour picker */
   --brand: #ff2d55;
 
+  /* Safe areas: notch/status bar no topo, gesture bar em baixo. O conteúdo
+     corre até à borda (viewport-fit=cover) e estes tokens compensam os recortes
+     do sistema em webviews/PWA móveis. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
   /* Derived brand spectrum (defaults to Strawberry Aurora values below) */
   --accent-berry: var(--brand);
   --accent-rose: color-mix(in oklab, var(--brand) 78%, white);
@@ -42,11 +50,10 @@
 
   /* Platform identities */
   --platform-whatsapp: #25d366;
-  --platform-telegram: #2aabee;
   --platform-slack: #e01e5a;
   --platform-instagram: #e1306c;
+  --platform-messenger: #0064d1;
   --platform-signal: #3a76f0;
-  --platform-email: #e8a33d;
 
   /* Radii contract */
   --radius-xs: 6px;
@@ -292,11 +299,10 @@
 
   /* Platform identities */
   --color-whatsapp: var(--platform-whatsapp);
-  --color-telegram: var(--platform-telegram);
   --color-slack: var(--platform-slack);
   --color-instagram: var(--platform-instagram);
+  --color-messenger: var(--platform-messenger);
   --color-signal: var(--platform-signal);
-  --color-email: var(--platform-email);
 
   /* Typography scale — não existe token nem utilitário "eyebrow": a app não usa
      micro-labels em maiúsculas com mono e tracking largo. Ver secção UTILITIES. */
@@ -2371,6 +2377,14 @@
   animation: overlay-fade-out 140ms ease-in both;
 }
 
+/* Painéis/diálogos centrados: o topo e o fundo nunca entram na status bar ou
+   na gesture bar. Unlayered para vencer as utilities top-1/2/max-h do Tailwind;
+   com env() = 0 (desktop) fica exatamente no centro. */
+.settings-panel {
+  top: calc(50% + (var(--safe-top) - var(--safe-bottom)) / 2);
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+}
+
 .settings-panel[data-state="open"] {
   animation: dialog-pop-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -3891,6 +3905,34 @@ html.thick-caret-active :where(input, textarea):focus {
 [data-sonner-toast] [data-cancel]:hover {
   background: var(--surface-inset) !important;
   color: var(--text-primary) !important;
+}
+
+/* Em mobile o toast ocupa duas linhas: título/descrição a largura toda e as
+   ações por baixo, com alvos de toque confortáveis. Sem isto, dois botões ao
+   lado do texto esmagam o conteúdo numa coluna de poucos píxeis (ilegível a
+   320-390px). O ícone (quando existe) fica na mesma linha do conteúdo. */
+@media (max-width: 600px) {
+  [data-sonner-toast][data-styled="true"] {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 10px;
+    padding: 14px !important;
+  }
+  [data-sonner-toast][data-styled="true"] [data-content] {
+    flex: 1 1 calc(100% - 24px);
+    min-width: 0;
+  }
+  [data-sonner-toast][data-styled="true"] [data-title] {
+    line-height: 1.35;
+  }
+  [data-sonner-toast] [data-button],
+  [data-sonner-toast] [data-cancel] {
+    height: 38px !important;
+    min-height: 38px !important;
+    margin-left: 0 !important;
+    flex: 1 1 auto !important;
+    white-space: nowrap;
+  }
 }
 
 /* ========================= PERFORMANCE MODES ============================= */

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  conversationLastReceipt,
   conversationPreview,
   conversationSubtitle,
   filterMembers,
@@ -49,8 +50,8 @@ const dm = (externalId, extra = {}) => ({
   id: `simulator:${externalId}`,
   providerId: "simulator",
   externalId,
-  platformId: "email",
-  platformName: "Email",
+  platformId: "signal",
+  platformName: "Signal",
   title: externalId,
   initials: "XX",
   kind: "dm",
@@ -140,6 +141,45 @@ assert.equal(
   conversationPreview([msg("s1", "in", { text: "Olá" })], dmConv),
   "Olá",
 );
+
+// --- Checks da sidebar (última mensagem visível enviada pelo utilizador) ---
+assert.deepEqual(
+  conversationLastReceipt(
+    [msg("s1", "in", { text: "Olá" }), msg("s2", "out", { status: "read", clientId: "c2" })],
+    dmConv,
+  ),
+  { messageKey: "c2", status: "read" },
+);
+// Última mensagem de outra pessoa → sem checks.
+assert.equal(
+  conversationLastReceipt([msg("s1", "out", { status: "read" }), msg("s2", "in")], dmConv),
+  undefined,
+);
+// Mensagens apagadas e ocultas são ignoradas, tal como no preview.
+assert.deepEqual(
+  conversationLastReceipt(
+    [
+      msg("s1", "out", { status: "sent", clientId: "c1" }),
+      msg("s2", "in", { deleted: true, text: "[mensagem apagada]" }),
+      msg("s3", "out", { status: "delivered", clientId: "c3" }),
+    ],
+    dmConv,
+    ["s3"],
+  ),
+  { messageKey: "c1", status: "sent" },
+);
+// Em grupo, read sem leitores confirmados fica delivered; com leitores é read.
+assert.deepEqual(
+  conversationLastReceipt([msg("g1", "out", { status: "read", readBy: ["sofia"] })], group),
+  { messageKey: "g1", status: "read" },
+);
+assert.deepEqual(
+  conversationLastReceipt([msg("g2", "out", { status: "read" })], group),
+  { messageKey: "g2", status: "delivered" },
+);
+// Falhada ou sem mensagens carregadas → sem checks.
+assert.equal(conversationLastReceipt([msg("f1", "out", { status: "failed" })], dmConv), undefined);
+assert.equal(conversationLastReceipt(undefined, dmConv), undefined);
 
 // --- Leitores por membro / watermark --------------------------------------
 const readBySelf = msg("o1", "out", { status: "read", readBy: ["marina"] });

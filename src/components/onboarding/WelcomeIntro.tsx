@@ -52,7 +52,7 @@ export function WelcomeIntro({ onDone }: { onDone: () => void }) {
       initial={reduced ? false : { opacity: 0 }}
       animate={{ opacity: leaving ? 0 : 1 }}
       transition={{ duration: reduced ? 0.01 : leaving ? 0.22 : 0.4, ease: "easeOut" }}
-      className="grain relative flex h-dvh w-full overflow-hidden bg-canvas text-ink"
+      className="grain relative flex h-dvh w-full overflow-hidden bg-canvas pb-[var(--safe-bottom)] pt-[var(--safe-top)] text-ink"
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div

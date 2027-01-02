@@ -20,6 +20,8 @@ import {
   simulatorAdapter,
 } from "./providers/simulator";
 import type {
+  AccountSyncError,
+  AttachmentPage,
   AttachmentRef,
   AuthStatus,
   Capability,
@@ -29,6 +31,7 @@ import type {
   SendInput,
   TypingParticipant,
 } from "./providers/types";
+import { clearSyncError, recordSyncError, withoutSyncErrors } from "./syncError";
 import { isWindowFocused, notifyNewMessage } from "./notifications";
 import { spaceKeyOf } from "./spaces";
 import { mergeAttachmentMetadata } from "./attachments";
@@ -42,11 +45,18 @@ const DEV_SIMULATOR = import.meta.env.DEV;
 import { messageTimestamp } from "./messageGrouping";
 import { conversationPreview, groupMembers, visibleMessageText } from "./groupChat";
 import {
+  bumpLastNotifiedTs,
   bumpReadCutoff,
+  computeUnloadedConversationUnread,
+  enqueuePendingReadReceipts,
   isAlreadyReadLocally,
   isCoveredByReadCutoff,
+  isNotificationSuppressedByWatermark,
   maxMessageTs,
+  removePendingReadReceipts,
   sameNumberRecord,
+  seedLastNotifiedTsFromSnapshot,
+  seedReadCutoffFromLastOutboundTs,
 } from "./readState";
 import {
   messageMotionKey,
@@ -74,6 +84,8 @@ import {
 import {
   autoUnarchiveIdsOnNewMessage,
   cleanPeople,
+  collectAttachments,
+  type CollectedAttachment,
   isLinkableConversation,
   linkConversations as linkPeopleConversations,
   newPersonId,
@@ -140,11 +152,28 @@ export interface ConversationHistory {
   nextCursor?: string;
 }
 
+/** Paginação efémera de anexos por conversa (separado de `ConversationHistory`:
+ *  o cursor de anexos nunca avança nem lê o cursor principal). `source`
+ *  guarda a cadeia em curso — nunca se alimenta um cursor na outra cadeia. */
+export interface AttachmentsPageState {
+  nextCursor?: string;
+  hasMore: boolean;
+  initialized: boolean;
+  source: "messages" | "attachments";
+  unavailable?: boolean;
+}
+
 interface AppState {
   conversations: Conversation[];
   messages: Record<string, Message[]>;
   /** Estado de paginação por conversa carregada (Bridge v1.7+). */
   historyByConversation: Record<string, ConversationHistory>;
+  /** Cache efémero de anexos extraídos por conversa (só metadados; nunca
+   *  persiste — ver `buildPersistedState`). Não confundir com as mensagens:
+   *  alimentar este cache nunca escreve em `messages`. */
+  attachmentsByConversation: Record<string, CollectedAttachment[]>;
+  /** Cadeia de cursor de anexos por conversa (efémera, independente). */
+  attachmentsPageByConversation: Record<string, AttachmentsPageState>;
   /** Fetch inicial de mensagens em curso por conversa (efémero; UI mostra loader). */
   conversationLoading: Record<string, boolean>;
   selectedId: string;
@@ -173,6 +202,11 @@ interface AppState {
   authByAccount: Record<string, AuthStatus>;
   /** Arranque de bridge em curso por id de CONTA; efémero, não persiste. */
   connectingByAccount: Record<string, boolean>;
+  /** Erro do último sync de conversas com falha, por id de CONTA; efémero,
+   *  não persiste. Uma falha de sync fica visível aqui (nunca como
+   *  «conectado, zero conversas» em silêncio) e é limpa pelo próximo sync
+   *  com sucesso — as conversas anteriores são sempre preservadas. */
+  syncErrorByAccount: Record<string, AccountSyncError>;
   /** Mensagens removidas localmente pelo utilizador, por conversa. Persiste e
    * filtra todos os syncs: remover na app não apaga no provider, mas a
    * mensagem não volta a aparecer após reconnect. */
@@ -187,6 +221,16 @@ interface AppState {
    *  Cobre replays de histórico no reconnect e leituras/respostas noutro
    *  cliente. Nunca envia recibos ao servidor (privacidade). */
   readCutoffs: Record<string, number>;
+  /** Watermark de notificação por conversa (epoch ms, persiste junto dos
+   *  cutoffs): mensagem com `ts <= watermark` já foi notificada/lida ou estava
+   *  no snapshot de primeiro sync — reemiti-la noutra sessão nunca renotifica.
+   *  A guarda de arranque `INITIAL_SYNC_SUPPRESS_MS` mantém-se como extra. */
+  lastNotifiedTs: Record<string, number>;
+  /** Recibos de leitura por entregar, por conversa (persiste junto de
+   *  `readMessageIds`): ids cujo `markConversationRead` falhou, reenviados no
+   *  flush de fim de sync/abertura. Só sai da fila após sucesso (ou quando a
+   *  definição está desligada no flush — atrasados nunca saem). */
+  pendingReadReceipts: Record<string, string[]>;
   /** Ids de mensagens fixadas pelo utilizador, por conversa (ordem de fixação;
    *  a UI ordena pela ordem cronológica das mensagens). Persiste. */
   pinnedMessageIds: Record<string, string[]>;
@@ -281,6 +325,11 @@ interface AppState {
   loadConversationMessages: (conversationId: string) => Promise<void>;
   /** Carrega a página anterior usando o cursor da bridge (Bridge v1.7+). */
   loadOlderMessages: (conversationId: string) => Promise<boolean>;
+  /** Carrega UMA página de anexos para o cache efémero (Fase 2 se o adapter
+   *  tiver `listAttachmentsPage`, senão Fase 1 extrair-e-descartar via
+   *  `listMessagesPage` direto). Nunca escreve na lista de mensagens da
+   *  conversa nem avança o cursor principal. `true` se a página assentou. */
+  loadOlderAttachments: (conversationId: string) => Promise<boolean>;
   scheduleMessage: (conversationId: string, input: ScheduleMessageInput) => ScheduledMessage | null;
   rescheduleMessage: (id: string, sendAt: number) => void;
   cancelScheduled: (id: string) => void;
@@ -337,6 +386,10 @@ interface AppState {
   /** Ressincroniza (debounced/coalescido) todas as bridges já ligadas e
    *  com sessão iniciada — chamado ao voltar o foco/visibilidade à app. */
   syncConnectedAccounts: () => void;
+  /** Tenta de novo sincronizar as conversas de uma conta (botão «Tentar
+   *  novamente» do aviso de erro de sync). Coalescido como os outros
+   *  disparos; sem adapter vivo, religa a conta. O erro só sai no sucesso. */
+  retryAccountSync: (accountId: string) => void;
   refreshAccountAuth: (accountId: string) => Promise<AuthStatus | null>;
   /** Bridge v1.5: inicia a instalação das dependências da extensão (após consentimento). */
   installAccountSetup: (accountId: string) => Promise<void>;
@@ -430,6 +483,23 @@ function preserveLocalMessageFields(incoming: Message, previous?: Message): Mess
       // Edições locais não são confirmadas por bridges antigas: mantém o
       // marcador enquanto existir histórico guardado.
       if (previous.edited && !incoming.edited) local.edited = true;
+    } else if (
+      incoming.edited &&
+      !incoming.editHistory?.length &&
+      previous.text &&
+      incoming.text !== previous.text
+    ) {
+      // Defesa SIGNAL2 (lado app): edição remota de bridge/extensão antiga
+      // sem `editHistory`. Sintetiza anterior + atual a partir do texto
+      // local anterior — mesmo formato da edição local acima (~2890):
+      // `{ text, at }` com `at` = sentAt/editedAt anterior e
+      // editedAt/ts da mensagem (ou agora) para a versão nova. Com
+      // histórico incoming ou local (ramos acima), nunca duplica/sobrescreve.
+      const editedAt = incoming.editedAt ?? incoming.ts ?? Date.now();
+      local.editHistory = [
+        { text: previous.text, at: previous.sentAt ?? previous.editedAt ?? editedAt },
+        { text: incoming.text, at: editedAt },
+      ];
     }
     if (previous.editedAt !== undefined) local.editedAt = previous.editedAt;
     if (previous.readAt !== undefined) local.readAt = previous.readAt;
@@ -887,6 +957,8 @@ function activityTsFromMessages(list: Message[], hiddenIds?: string[]): number {
  *  as conversas mais recentes (LRU); o resto carrega ao abrir. */
 const MAX_LOADED_CONVERSATIONS = 24;
 const MESSAGE_PAGE_SIZE = 50;
+/** Fase 2 (anexos): a página conta entradas de anexo, não mensagens. */
+const ATTACHMENTS_PAGE_SIZE = 60;
 const PERSISTED_WINDOW_MESSAGES = 60;
 
 /** Ordem LRU das conversas carregadas (mais recente primeiro). */
@@ -924,9 +996,13 @@ function sanitizeRemoteMessages(
  * Devolve undefined quando não há nada para descarregar.
  */
 function evictionPatch(
-  s: Pick<AppState, "messages" | "historyByConversation" | "selectedId">,
+  s: Pick<AppState, "messages" | "historyByConversation" | "selectedId"> &
+    Partial<Pick<AppState, "attachmentsByConversation" | "attachmentsPageByConversation">>,
   keepId: string,
-): Pick<AppState, "messages" | "historyByConversation"> | undefined {
+):
+  | (Pick<AppState, "messages" | "historyByConversation"> &
+      Partial<Pick<AppState, "attachmentsByConversation" | "attachmentsPageByConversation">>)
+  | undefined {
   const order = touchLoadedConversation(keepId);
   const keys = Object.keys(s.messages);
   if (keys.length <= MAX_LOADED_CONVERSATIONS) return undefined;
@@ -949,14 +1025,30 @@ function evictionPatch(
   const evictedSet = new Set(evicted);
   const nextMessages = { ...s.messages };
   const nextHistory = { ...(s.historyByConversation ?? {}) };
+  // D6: o cache efémero de anexos da conversa evictada cai na mesma função
+  // (reabrir o Files re-pagina do início). Só quando o chamador passou os
+  // mapas — chamadores com objetos sintéticos não apagam caches alheios.
+  const nextAttachments =
+    s.attachmentsByConversation !== undefined ? { ...s.attachmentsByConversation } : undefined;
+  const nextAttachmentsPage =
+    s.attachmentsPageByConversation !== undefined
+      ? { ...s.attachmentsPageByConversation }
+      : undefined;
   for (const cid of evicted) {
     delete nextMessages[cid];
     delete nextHistory[cid];
+    if (nextAttachments) delete nextAttachments[cid];
+    if (nextAttachmentsPage) delete nextAttachmentsPage[cid];
   }
   loadedConversationOrder = loadedConversationOrder.filter(
     (cid) => !evictedSet.has(cid) && (cid === keepId || Object.prototype.hasOwnProperty.call(nextMessages, cid)),
   );
-  return { messages: nextMessages, historyByConversation: nextHistory };
+  return {
+    messages: nextMessages,
+    historyByConversation: nextHistory,
+    ...(nextAttachments ? { attachmentsByConversation: nextAttachments } : {}),
+    ...(nextAttachmentsPage ? { attachmentsPageByConversation: nextAttachmentsPage } : {}),
+  };
 }
 
 function sameConversationHistory(
@@ -968,6 +1060,105 @@ function sameConversationHistory(
 
 const conversationLoadsInFlight = new Set<string>();
 const olderLoadsInFlight = new Set<string>();
+const attachmentLoadsInFlight = new Set<string>();
+/** Contas cuja bridge rejeitou `listAttachmentsPage` com 501/404 nesta sessão:
+ *  no máximo uma chamada falhada por conta — daqui em diante só Fase 1. */
+const attachmentPhase2UnavailableAccounts = new Set<string>();
+
+/** 501/404/método desconhecido da bridge antiga: sinal para cair da Fase 2
+ *  para a Fase 1 (nunca para erros transitórios de rede). */
+function isAttachmentPageUnavailableError(err: unknown): boolean {
+  const detail = err instanceof Error ? err.message : String(err ?? "");
+  return /\b501\b|\b404\b|unknown method|method not found|not implemented|unsupported|não suport|sem handler|m[ée]todo desconhecido/i.test(
+    detail,
+  );
+}
+
+/** Cursor expirado/inválido (ex.: 410): fim desta cadeia de cursor de anexos. */
+function isAttachmentCursorError(err: unknown): boolean {
+  const detail = err instanceof Error ? err.message : String(err ?? "");
+  return /cursor|410/i.test(detail);
+}
+
+type AttachmentCacheEvent =
+  | { type: "message.created" | "message.updated"; message: Message }
+  | { type: "message.deleted"; messageId: string };
+
+/**
+ * Patch puro do cache efémero de anexos (D2): `created` faz upsert das
+ * entradas da mensagem, `updated` substitui todas as entradas desse
+ * `messageId` pelas derivadas do evento (`deleted` ⇒ remove) e `deleted`
+ * remove-as. Só atua se o Files já inicializou a conversa — antes disso a
+ * 1.ª página ao abrir já traz o estado atual. Devolve novo mapa ou
+ * `undefined` (sem mudança). Nunca escreve na lista de mensagens: deriva as
+ * chaves com `collectAttachments`, a mesma fonte de verdade do Files.
+ */
+function applyAttachmentCacheEvent(
+  cache: Record<string, CollectedAttachment[]>,
+  pageByConversation: Record<string, AttachmentsPageState> | undefined,
+  conversationId: string,
+  event: AttachmentCacheEvent,
+): Record<string, CollectedAttachment[]> | undefined {
+  const page = pageByConversation?.[conversationId];
+  if (!page?.initialized) return undefined;
+  const existing = cache[conversationId] ?? [];
+  const messageId = event.type === "message.deleted" ? event.messageId : event.message.id;
+  const derived: CollectedAttachment[] =
+    event.type === "message.deleted" ||
+    event.message.deleted ||
+    event.message.text === "[mensagem apagada]"
+      ? []
+      : collectAttachments(
+          { [conversationId]: [stripAttachmentBytes(event.message)] },
+          [conversationId],
+        );
+  const firstIndex = existing.findIndex((entry) => entry.messageId === messageId);
+  const without = existing.filter((entry) => entry.messageId !== messageId);
+  const next = [...without];
+  if (firstIndex >= 0) next.splice(Math.min(firstIndex, next.length), 0, ...derived);
+  else next.push(...derived);
+  const unchanged =
+    next.length === existing.length &&
+    next.every((entry, i) => {
+      const before = existing[i];
+      return (
+        Boolean(before) &&
+        before!.key === entry.key &&
+        before!.ts === entry.ts &&
+        before!.attachment === entry.attachment
+      );
+    });
+  if (unchanged) return undefined;
+  return { ...cache, [conversationId]: next };
+}
+
+/** Aplica `applyAttachmentCacheEvent` ao estado vivo nos pontos de dispatch
+ *  realtime (simulador e bridge). Conversa/mensagem escondida localmente:
+ *  as entradas do cache saem em vez de entrar. */
+function applyRealtimeAttachmentCacheEvent(
+  get: () => AppState,
+  set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
+  conversationId: string,
+  event: AttachmentCacheEvent,
+) {
+  const state = get();
+  if ((state.hiddenConversationIds ?? []).includes(conversationId)) return;
+  const messageId = event.type === "message.deleted" ? event.messageId : event.message.id;
+  const effective: AttachmentCacheEvent = isHiddenMessage(
+    state.hiddenMessageIds,
+    conversationId,
+    messageId,
+  )
+    ? { type: "message.deleted", messageId }
+    : event;
+  const next = applyAttachmentCacheEvent(
+    state.attachmentsByConversation ?? {},
+    state.attachmentsPageByConversation,
+    conversationId,
+    effective,
+  );
+  if (next) set({ attachmentsByConversation: next });
+}
 
 const bridgeAdapters = new Map<string, BridgeAdapter>();
 const bridgeUnsubs = new Map<string, () => void>();
@@ -1152,13 +1343,18 @@ function sendOutboundTyping(get: () => AppState, conversationId: string, typing:
   void adapter.setTyping(conversationId, typing).catch(() => {});
 }
 
-/** Ids (`conversa:messageId`) já tentados nesta sessão — dedupe em memória
- *  para o mesmo diff nunca ser enviado duas vezes (a falha engolida não
- *  reenvia; sem reenvio retroativo entre sessões graças ao diff contra
- *  `readMessageIds` persistido nos chamadores). Limitado: os mais antigos
- *  saem (em memória; o diff persistido continua a impedir reenvios antigos). */
+/** Ids (`conversa:messageId`) confirmados como entregues nesta sessão —
+ *  dedupe em memória para o mesmo diff nunca ser enviado duas vezes. Só
+ *  entra aqui DEPOIS de `markConversationRead` resolver; em falha os ids
+ *  ficam/markam em `pendingReadReceipts` (persistido) para o flush seguinte.
+ *  Limitado: os mais antigos saem (em memória; o sucesso também remove da
+ *  fila persistida, e o diff contra `readMessageIds` nos chamadores impede
+ *  reenvios antigos entre sessões). */
 const READ_RECEIPTS_SENT_MAX = 4096;
 const readReceiptsSent = new Set<string>();
+/** Entregas em curso nesta sessão: o mesmo id nunca tem duas tentativas em
+ *  paralelo (flush + despacho direto a correr ao mesmo tempo). */
+const readReceiptsInFlight = new Set<string>();
 function markReadReceiptSent(key: string): void {
   readReceiptsSent.add(key);
   while (readReceiptsSent.size > READ_RECEIPTS_SENT_MAX) {
@@ -1168,31 +1364,104 @@ function markReadReceiptSent(key: string): void {
   }
 }
 
+type StoreSet = (
+  partial: Partial<AppState> | ((s: AppState) => Partial<AppState>),
+) => void;
+
 /**
- * Confirmação de leitura de SAÍDA (Bridge v1.4): fire-and-forget como o
- * typing — só com a definição ligada, só em conversas com a capability
- * `readReceipts`, nunca no simulador; falhas (501 incluídas) são engolidas.
- * O estado local de leitura nunca depende disto. Quem chama passa só o DIFF
- * de ids recém-lidos localmente (ler desligado e ligar depois não reenvia
- * atrasados, porque o diff contra `readMessageIds` já os exclui).
+ * Confirmação de leitura de SAÍDA (Bridge v1.4): só com a definição ligada,
+ * só em conversas com a capability `readReceipts`, nunca no simulador nem em
+ * conversas bloqueadas. O estado local de leitura nunca depende disto. Quem
+ * chama passa só o DIFF de ids recém-lidos localmente.
+ *
+ * Só marca em `readReceiptsSent` (e remove da fila) depois de a bridge
+ * resolver; em rejeição (incl. 501) mantém/acrescenta os ids a
+ * `pendingReadReceipts` (dedupe, teto `MAX_READ_MESSAGE_IDS_PER_CONVERSATION`
+ * da store) para o flush no fim do sync/abertura. Portas fechadas à entrada
+ * (definição desligada, sem capability, bloqueada, simulador, sem adapter)
+ * não tentam nem enfileiram ids novos — a fila existente fica intacta para o
+ * flush decidir (limpar se desligado; manter se sem capability/bloqueada).
+ * Devolve true quando todos os ids ficaram entregues (ou já estavam).
  */
-function sendReadReceipt(get: () => AppState, conversationId: string, messageIds: string[]) {
-  if (!messageIds.length) return;
-  if (!useReadReceiptsSettings.getState().sendReadReceipts) return;
+async function sendReadReceipt(
+  get: () => AppState,
+  set: StoreSet,
+  conversationId: string,
+  messageIds: string[],
+): Promise<boolean> {
+  if (!messageIds.length) return true;
+  if (!useReadReceiptsSettings.getState().sendReadReceipts) return false;
   const conversation = get().conversations.find((c) => c.id === conversationId);
-  if (!conversation || conversation.blocked) return;
-  if (!conversationCapabilities(get(), conversation).includes("readReceipts")) return;
-  if (conversation.providerId === SIMULATOR_PROVIDER_ID) return;
+  if (!conversation || conversation.blocked) return false;
+  if (!conversationCapabilities(get(), conversation).includes("readReceipts")) return false;
+  if (conversation.providerId === SIMULATOR_PROVIDER_ID) return false;
   const adapter = bridgeAdapters.get(conversation.accountId ?? conversation.providerId);
-  if (!adapter?.markConversationRead) return;
+  if (!adapter?.markConversationRead) return false;
   const fresh = messageIds.filter((messageId) => {
     const key = `${conversationId}:${messageId}`;
-    if (readReceiptsSent.has(key)) return false;
-    markReadReceiptSent(key); // antes do envio: falha não reenvia nesta sessão
+    return !readReceiptsSent.has(key) && !readReceiptsInFlight.has(key);
+  });
+  if (!fresh.length) return true;
+  for (const messageId of fresh) readReceiptsInFlight.add(`${conversationId}:${messageId}`);
+  try {
+    await adapter.markConversationRead(conversationId, fresh);
+  } catch {
+    set((s) => {
+      const next = enqueuePendingReadReceipts(
+        s.pendingReadReceipts,
+        conversationId,
+        fresh,
+        MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+      );
+      return next === s.pendingReadReceipts ? {} : { pendingReadReceipts: next };
+    });
+    return false;
+  } finally {
+    for (const messageId of fresh) readReceiptsInFlight.delete(`${conversationId}:${messageId}`);
+  }
+  for (const messageId of fresh) markReadReceiptSent(`${conversationId}:${messageId}`);
+  set((s) => {
+    const next = removePendingReadReceipts(s.pendingReadReceipts, conversationId, fresh);
+    return next === s.pendingReadReceipts ? {} : { pendingReadReceipts: next };
+  });
+  return true;
+}
+
+/**
+ * Flush da fila de recibos pendentes. Chamado no fim de cada sync de conta
+ * concluído (inclui o sync disparado pelo reconnect), na abertura de
+ * conversa (só essa conversa) e antes dos despachos frescos desses caminhos.
+ * Definição desligada ⇒ não enviar e LIMPAR a fila toda (privacidade:
+ * atrasados nunca saem). Sem capability/simulador/bloqueada/sem adapter ⇒
+ * não enviar e manter a fila dessa conversa. Sucesso remove só os ids
+ * entregues; falha mantém/enfileira (lógica em `sendReadReceipt`).
+ */
+async function flushPendingReadReceipts(
+  get: () => AppState,
+  set: StoreSet,
+  scope?: { accountId?: string; conversationId?: string },
+): Promise<void> {
+  const queued = get().pendingReadReceipts ?? {};
+  if (!Object.keys(queued).length) return;
+  if (!useReadReceiptsSettings.getState().sendReadReceipts) {
+    set({ pendingReadReceipts: {} });
+    return;
+  }
+  const entries = Object.entries(queued).filter(([conversationId, ids]) => {
+    if (!ids.length) return false;
+    if (scope?.conversationId) return conversationId === scope.conversationId;
+    if (scope?.accountId) {
+      const conversation = get().conversations.find((c) => c.id === conversationId);
+      return (
+        !!conversation &&
+        (conversation.accountId ?? conversation.providerId) === scope.accountId
+      );
+    }
     return true;
   });
-  if (!fresh.length) return;
-  void adapter.markConversationRead(conversationId, fresh).catch(() => {});
+  for (const [conversationId, ids] of entries) {
+    await sendReadReceipt(get, set, conversationId, [...ids]);
+  }
 }
 
 function stopOutboundTyping(get: () => AppState, conversationId: string) {
@@ -1249,6 +1518,7 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     delete authByAccount[id];
     delete connectingByAccount[id];
   }
+  const syncErrorByAccount = withoutSyncErrors(state.syncErrorByAccount ?? {}, accountIds);
   for (const entry of state.scheduledMessages) {
     if (removedConvIds.has(entry.conversationId)) deleteScheduledAttachments(entry.id);
   }
@@ -1257,12 +1527,15 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     for (const cid of removedConvIds) {
       conversationLoadsInFlight.delete(cid);
       olderLoadsInFlight.delete(cid);
+      attachmentLoadsInFlight.delete(cid);
     }
   }
   return {
     conversations: remaining,
     messages: drop(state.messages),
     historyByConversation: drop(state.historyByConversation ?? {}),
+    attachmentsByConversation: drop(state.attachmentsByConversation ?? {}),
+    attachmentsPageByConversation: drop(state.attachmentsPageByConversation ?? {}),
     conversationLoading: drop(state.conversationLoading ?? {}),
     drafts: drop(state.drafts),
     draftSendAt: drop(state.draftSendAt),
@@ -1270,6 +1543,8 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     pendingSendInFlight,
     readMessageIds: drop(state.readMessageIds ?? {}),
     readCutoffs: drop(state.readCutoffs ?? {}),
+    lastNotifiedTs: drop(state.lastNotifiedTs ?? {}),
+    pendingReadReceipts: drop(state.pendingReadReceipts ?? {}),
     hiddenMessageIds: drop(state.hiddenMessageIds ?? {}),
     pinnedMessageIds: drop(state.pinnedMessageIds ?? {}),
     mutedConversationIds: (state.mutedConversationIds ?? []).filter((cid) => !removedConvIds.has(cid)),
@@ -1288,6 +1563,7 @@ function purgeAccounts(state: AppState, accountIds: Set<string>): Partial<AppSta
     selectedId: removedConvIds.has(state.selectedId) ? "" : state.selectedId,
     authByAccount,
     connectingByAccount,
+    syncErrorByAccount,
   };
 }
 
@@ -1525,8 +1801,21 @@ function wireSimulator(
     const state = get();
     if (event.type === "message.updated") {
       applyUpdatedMessage(state, set, event.conversationId, event.message);
+      applyRealtimeAttachmentCacheEvent(get, set, event.conversationId, {
+        type: "message.updated",
+        message: event.message,
+      });
     } else if (event.type === "message.created") {
       receiveMessage(state, set, event.conversationId, event.message);
+      applyRealtimeAttachmentCacheEvent(get, set, event.conversationId, {
+        type: "message.created",
+        message: event.message,
+      });
+    } else if (event.type === "message.deleted") {
+      applyRealtimeAttachmentCacheEvent(get, set, event.conversationId, {
+        type: "message.deleted",
+        messageId: event.messageId,
+      });
     } else if (event.type === "typing") {
       applyInboundTyping(set, event.conversationId, event.typing, typingActorFromEvent(event));
     }
@@ -1706,6 +1995,23 @@ function receiveMessage(
   const conv = state.conversations.find((c) => c.id === conversationId);
   const burst = nextReceiveBurst(conversationId);
   const sentAt = messageTimestamp(message);
+  // Watermark persistido (CONTRACT §2.1): reemissão com ts <= watermark nunca
+  // renotifica, mesmo passados os 10s da guarda de arranque e noutra sessão
+  // (o dedupe em memória de notifications.ts continua como primeira camada).
+  // O watermark avança quando a notificação é emitida por este caminho ou
+  // quando a mensagem fica lida localmente (vista agora / já lida).
+  const suppressedByWatermark =
+    isIncomingVisible(message) &&
+    isNotificationSuppressedByWatermark(state.lastNotifiedTs, conversationId, sentAt);
+  const willNotify =
+    isIncomingVisible(message) &&
+    !alreadyRead &&
+    !suppressedByWatermark &&
+    !options?.suppressNotification;
+  const nextLastNotifiedTs =
+    isIncomingVisible(message) && (markRead || alreadyRead || willNotify)
+      ? bumpLastNotifiedTs(state.lastNotifiedTs, conversationId, sentAt ?? 0)
+      : state.lastNotifiedTs;
   const storedMessage: Message = {
     ...message,
     ...(sentAt !== undefined ? { sentAt } : {}),
@@ -1716,7 +2022,10 @@ function receiveMessage(
         }
       : {}),
   };
-  let messagesPatch: Pick<AppState, "messages" | "historyByConversation"> | undefined;
+  let messagesPatch:
+    | (Pick<AppState, "messages" | "historyByConversation"> &
+        Partial<Pick<AppState, "attachmentsByConversation" | "attachmentsPageByConversation">>)
+    | undefined;
   if (loaded) {
     const withMessage = { ...state.messages, [conversationId]: [...list, storedMessage] };
     const evicted = evictionPatch(
@@ -1724,6 +2033,8 @@ function receiveMessage(
         messages: withMessage,
         historyByConversation: state.historyByConversation ?? {},
         selectedId: state.selectedId,
+        attachmentsByConversation: state.attachmentsByConversation ?? {},
+        attachmentsPageByConversation: state.attachmentsPageByConversation ?? {},
       },
       conversationId,
     );
@@ -1734,6 +2045,12 @@ function receiveMessage(
     ...(messagesPatch ? { messages: messagesPatch.messages } : {}),
     ...(loaded && messagesPatch && messagesPatch.historyByConversation !== state.historyByConversation
       ? { historyByConversation: messagesPatch.historyByConversation }
+      : {}),
+    ...(messagesPatch?.attachmentsByConversation
+      ? { attachmentsByConversation: messagesPatch.attachmentsByConversation }
+      : {}),
+    ...(messagesPatch?.attachmentsPageByConversation
+      ? { attachmentsPageByConversation: messagesPatch.attachmentsPageByConversation }
       : {}),
     ...(conversationArchiveOverrides ? { conversationArchiveOverrides } : {}),
     ...(registerReadId
@@ -1748,6 +2065,9 @@ function receiveMessage(
         }
       : {}),
     ...(nextReadCutoffs !== state.readCutoffs ? { readCutoffs: nextReadCutoffs } : {}),
+    ...(nextLastNotifiedTs !== state.lastNotifiedTs
+      ? { lastNotifiedTs: nextLastNotifiedTs }
+      : {}),
     conversations: state.conversations.map((c) => {
       if (c.id !== conversationId) {
         // Irmãs da mesma pessoa (incluindo noutra conta): também saem do Arquivo.
@@ -1770,12 +2090,38 @@ function receiveMessage(
       };
     }),
   });
+  // Defesa SIGNAL1 (lado app): mensagem real encerra o typing do autor —
+  // um STOP perdido não deixa "a escrever…" pendurado até à expiração (15s).
+  // Com atores associados limpa só quem casa com o autor da mensagem
+  // (participante construído tal como no evento typing: authorId preferencial,
+  // nome como fallback em typingActorKey, mais nome quando o ator guardado
+  // só traz nome); sem atores conhecidos, booleano legado da conversa.
+  // Mensagens próprias (outro dispositivo) nunca apagam typing alheio.
+  if (message.side !== "out") {
+    const typingActors = state.typingActorsByConversation[conversationId] ?? [];
+    const messageActor = typingActorFromEvent(message);
+    const messageName = message.authorName?.trim() ?? "";
+    const actorMatches =
+      messageActor !== null &&
+      typingActors.some(
+        (a) =>
+          typingActorKey(a) === typingActorKey(messageActor) ||
+          (a.name !== undefined && messageName !== "" && a.name === messageName),
+      );
+    if (actorMatches && messageActor) {
+      applyInboundTyping(set, conversationId, false, messageActor);
+    } else if (!typingActors.length && state.typingByConversation[conversationId]) {
+      applyInboundTyping(set, conversationId, false, null);
+    }
+  }
   // Conversa aberta e à vista ao chegar: a leitura local já ficou registada
-  // acima — avisar o provider (v1.4) é fire-and-forget e nunca a condiciona.
-  if (markRead) sendReadReceipt(() => state, conversationId, [message.id]);
+  // acima — avisar o provider (v1.4) nunca a condiciona; em falha o id fica
+  // na fila persistida para o flush do fim do sync/abertura.
+  if (markRead) void sendReadReceipt(() => state, set, conversationId, [message.id]);
   // Notificação de mensagem nova (toast/sonner + som ou aviso do SO); as
-  // regras de foco/conversa ativa/silêncio vivem em notifications.ts.
-  if (isIncomingVisible(message) && !alreadyRead && !options?.suppressNotification) {
+  // regras de foco/conversa ativa/silêncio vivem em notifications.ts. O
+  // watermark acima já avançou para este ts quando emitimos por aqui.
+  if (willNotify) {
     notifyNewMessage({
       conversationId,
       messageId: message.id,
@@ -1804,7 +2150,7 @@ function wireBridge(
   bridgeAdapters.set(accountId, adapter);
   const unsub = adapter.subscribe((event) => {
     const state = get();
-    // Ids externos podem conter ':' (ex.: salas Matrix "!x:matrix.org"),
+    // Ids externos podem conter ':' (ex.: ids compostos de algumas bridges),
     // por isso só tratamos como completo se já tiver o prefixo da conta.
     const raw = event.type === "login.updated" ? "" : event.conversationId;
     const cid =
@@ -1830,6 +2176,10 @@ function wireBridge(
           previewHint: visibleMessageText(event.message) ?? "",
         },
       );
+      applyRealtimeAttachmentCacheEvent(get, set, cid, {
+        type: "message.created",
+        message: { ...event.message, conversationId: cid },
+      });
       // Conversa desconhecida (primeira mensagem de um DM/grupo novo, ou
       // evento chegado antes do sync inicial): sem sync, a mensagem ficava
       // órfã — guardada mas invisível na sidebar até desligar/ligar.
@@ -1840,8 +2190,20 @@ function wireBridge(
     if (event.type === "conversation.updated" || (event.type as string) === "conversation.created") {
       scheduleAccountSync(accountId, get, set);
     }
-    if (event.type === "message.updated") applyUpdatedMessage(state, set, cid, { ...event.message, conversationId: cid });
-    if (event.type === "message.deleted") applyDeletedMessage(state, set, cid, event.messageId);
+    if (event.type === "message.updated") {
+      applyUpdatedMessage(state, set, cid, { ...event.message, conversationId: cid });
+      applyRealtimeAttachmentCacheEvent(get, set, cid, {
+        type: "message.updated",
+        message: { ...event.message, conversationId: cid },
+      });
+    }
+    if (event.type === "message.deleted") {
+      applyDeletedMessage(state, set, cid, event.messageId);
+      applyRealtimeAttachmentCacheEvent(get, set, cid, {
+        type: "message.deleted",
+        messageId: event.messageId,
+      });
+    }
     if (event.type === "typing") applyInboundTyping(set, cid, event.typing, typingActorFromEvent(event));
     if (event.type === "login.updated") {
       set({
@@ -1974,7 +2336,11 @@ async function runSyncAccountConversations(
       pageUpdates.get(cid)?.list ?? before.messages[cid] ?? [];
     const syncedIds = new Set(conversations.map((c) => c.id));
     const nextReadMessageIds: Record<string, string[]> = { ...(before.readMessageIds ?? {}) };
-    const nextReadCutoffs: Record<string, number> = { ...(before.readCutoffs ?? {}) };
+    let nextReadCutoffs: Record<string, number> = { ...(before.readCutoffs ?? {}) };
+    let nextLastNotifiedTs: Record<string, number> = { ...(before.lastNotifiedTs ?? {}) };
+    const nextPendingReadReceipts: Record<string, string[]> = {
+      ...(before.pendingReadReceipts ?? {}),
+    };
     const nextPinnedMessageIds: Record<string, string[]> = { ...(before.pinnedMessageIds ?? {}) };
     // Overrides locais de arquivo (precedência sobre `c.archived` da bridge);
     // mensagem nova numa conversa arquivada remove o override automaticamente.
@@ -2004,8 +2370,20 @@ async function runSyncAccountConversations(
       if ((old.accountId ?? old.providerId) === accountId && !syncedIds.has(old.id)) {
         delete nextReadMessageIds[old.id];
         delete nextReadCutoffs[old.id];
+        delete nextLastNotifiedTs[old.id];
+        delete nextPendingReadReceipts[old.id];
         delete nextPinnedMessageIds[old.id];
       }
+    }
+    // CONTRACT §1: a nossa saída mais recente conhecida pela bridge semeia o
+    // cutoff local (monotónico) — vale para carregadas (suplemento ao
+    // replyCutoff da janela) e não carregadas (regra do unread abaixo).
+    for (const c of conversations) {
+      nextReadCutoffs = seedReadCutoffFromLastOutboundTs(
+        nextReadCutoffs,
+        c.id,
+        c.lastOutboundTs,
+      );
     }
     // Pins só são removidos quando a mensagem está conhecidamente apagada na
     // janela carregada. Pins de mensagens fora da janela (histórico antigo)
@@ -2030,11 +2408,17 @@ async function runSyncAccountConversations(
       const archived = autoUnarchivedIds.has(c.id) ? false : (overrides[c.id] ?? c.archived);
       if (!isLoadedConversation(c.id)) {
         // Conversa não carregada: mantém preview/sortKey/atividade da bridge
-        // e aplica só a marcação manual de não-lida e o override de arquivo.
-        const remoteUnread = Math.max(0, c.unread ?? 0);
-        const markedUnread = remoteUnread === 0 && unreadIds.includes(c.id) ? 1 : remoteUnread;
+        // e aplica a marcação manual de não-lida e o override de arquivo.
+        // CONTRACT §1: última atividade nossa (lastOutboundTs >= sortKey > 0)
+        // ⇒ unread automático 0, com precedência do override manual (helper).
         const seenSelected = c.id === before.selectedId && isWindowFocused();
-        const unread = seenSelected ? 0 : markedUnread;
+        const unread = computeUnloadedConversationUnread({
+          remoteUnread: c.unread ?? 0,
+          sortKey: c.sortKey,
+          lastOutboundTs: c.lastOutboundTs,
+          manuallyUnread: unreadIds.includes(c.id),
+          seenSelected,
+        });
         return unread === c.unread && archived === c.archived
           ? c
           : { ...c, unread, archived };
@@ -2057,6 +2441,35 @@ async function runSyncAccountConversations(
       const prevCutoff = nextReadCutoffs[c.id] ?? 0;
       const cutoff = Math.max(prevCutoff, replyCutoff, activeCutoff);
       if (cutoff !== prevCutoff) nextReadCutoffs[c.id] = cutoff;
+      // Watermark (CONTRACT §2.1): conversa carregada sem watermark é
+      // semeada com o maior ts incoming do snapshot (reemissões dessas
+      // mensagens nunca renotificam, mesmo passados os 10s da guarda extra
+      // de arranque). Depois, avança monotonicamente até ao maior incoming
+      // já lido localmente neste sync: tudo se selecionada+focada, ou o que
+      // o cutoff (resposta nossa/semente lastOutboundTs) já prova lido.
+      const isIncomingInSnapshot = (m: Message) =>
+        isIncomingVisible(m) && !(hidden[c.id]?.includes(m.id) ?? false);
+      nextLastNotifiedTs = seedLastNotifiedTsFromSnapshot(
+        nextLastNotifiedTs,
+        c.id,
+        list,
+        isIncomingInSnapshot,
+      );
+      const locallyReadIncomingTs = seenSelected
+        ? maxMessageTs(list, isIncomingInSnapshot)
+        : maxMessageTs(
+            list,
+            (m) =>
+              isIncomingInSnapshot(m) &&
+              typeof m.ts === "number" &&
+              Number.isFinite(m.ts) &&
+              m.ts <= cutoff,
+          );
+      nextLastNotifiedTs = bumpLastNotifiedTs(
+        nextLastNotifiedTs,
+        c.id,
+        locallyReadIncomingTs,
+      );
       let readIds = nextReadMessageIds[c.id];
       const seeded = readIds === undefined;
       if (seeded) {
@@ -2179,6 +2592,12 @@ async function runSyncAccountConversations(
       const nextCutoffs = sameNumberRecord(s.readCutoffs, nextReadCutoffs)
         ? s.readCutoffs
         : nextReadCutoffs;
+      const nextWatermark = sameNumberRecord(s.lastNotifiedTs, nextLastNotifiedTs)
+        ? s.lastNotifiedTs
+        : nextLastNotifiedTs;
+      const nextPending = sameRecordOfArrays(s.pendingReadReceipts, nextPendingReadReceipts)
+        ? s.pendingReadReceipts
+        : nextPendingReadReceipts;
       const nextPins = sameRecordOfArrays(s.pinnedMessageIds, nextPinnedMessageIds)
         ? s.pinnedMessageIds
         : nextPinnedMessageIds;
@@ -2203,6 +2622,8 @@ async function runSyncAccountConversations(
       }
       if (nextRead !== s.readMessageIds) partial.readMessageIds = nextRead;
       if (nextCutoffs !== s.readCutoffs) partial.readCutoffs = nextCutoffs;
+      if (nextWatermark !== s.lastNotifiedTs) partial.lastNotifiedTs = nextWatermark;
+      if (nextPending !== s.pendingReadReceipts) partial.pendingReadReceipts = nextPending;
       if (nextPins !== s.pinnedMessageIds) partial.pinnedMessageIds = nextPins;
       if (cappedHidden) partial.hiddenMessageIds = cappedHidden;
       if (
@@ -2212,18 +2633,53 @@ async function runSyncAccountConversations(
         partial.conversationArchiveOverrides = nextOverrides;
       }
       if (nextAccounts !== s.accounts) partial.accounts = nextAccounts;
+      // Sync com sucesso: o erro anterior desta conta deixa de existir
+      // (mesmo quando a lista não mudou — o aviso tem de sair da UI).
+      if (s.syncErrorByAccount?.[accountId]) {
+        const cleared = clearSyncError(s.syncErrorByAccount, accountId);
+        if (cleared !== s.syncErrorByAccount) partial.syncErrorByAccount = cleared;
+      }
       return Object.keys(partial).length ? partial : s;
     });
+    // Fim de sync (inclui o sync disparado pelo reconnect): reenvia a fila
+    // pendente DESTA conta antes dos despachos frescos, para uma falha nova
+    // não ser tentada duas vezes no mesmo sync. Com a definição desligada o
+    // flush limpa a fila sem enviar; sem capability mantém-na.
+    await flushPendingReadReceipts(get, set, { accountId });
     // v1.4: confirmações de leitura dos ids recém-lidos na conversa
-    // selecionada (fire-and-forget; o estado local já ficou aplicado).
+    // selecionada (o estado local já ficou aplicado; falha enfileira retry).
     for (const [conversationId, messageIds] of readReceiptDispatches) {
-      sendReadReceipt(get, conversationId, messageIds);
+      void sendReadReceipt(get, set, conversationId, messageIds);
     }
     // Sync concluído: o cutoff local já reflete respostas nossas e conversas
     // abertas, pelo que futuros `message.created` podem voltar a notificar.
     clearInitialSyncPending(accountId);
-  } catch {
-    /* sincronização falhou: mantém estado anterior (SSE continua a tentar) */
+  } catch (error) {
+    // Conta desligada/removida durante o await: a purga já tratou do estado
+    // e o erro não pode ressuscitá-la.
+    if (!bridgeAdapters.has(accountId)) return;
+    // Sincronização falhou: mantém conversas/estado anteriores (nada aqui
+    // apaga) mas regista o erro por conta — sem isto, um primeiro sync
+    // falhado era indistinguível de «conectado, zero conversas». O registo
+    // só é limpo por um sync com sucesso (ver o `set` acima).
+    set((s) => {
+      const syncErrorByAccount = recordSyncError(s.syncErrorByAccount ?? {}, accountId, error);
+      // A bridge está viva e ligada (falhou o sync, não a ligação): marca a
+      // conta como tal, como no sucesso, para o polling de 60 s e o
+      // reconnect SSE (gateados por `canAutoSync`) continuarem a tentar —
+      // sem isto, a recuperação automática nunca disparava após um 1.º sync
+      // falhado. O aviso de erro continua visível até um sucesso.
+      const needsHeal = s.accounts.some(
+        (a) => a.id === accountId && !(a.enabled === true && a.connected === true),
+      );
+      const accounts = needsHeal
+        ? s.accounts.map((a) =>
+            a.id === accountId ? { ...a, enabled: true, connected: true } : a,
+          )
+        : s.accounts;
+      if (syncErrorByAccount === s.syncErrorByAccount && accounts === s.accounts) return s;
+      return { syncErrorByAccount, accounts };
+    });
   }
 }
 
@@ -2384,6 +2840,8 @@ export const useAppStore = create<AppState>()((set, get) => {
         conversations: DEV_SIMULATOR ? SEED_CONVERSATIONS : [],
         messages: DEV_SIMULATOR ? SEED_MESSAGES : {},
         historyByConversation: {},
+        attachmentsByConversation: {},
+        attachmentsPageByConversation: {},
         conversationLoading: {},
         selectedId: "",
         platformFilter: "all",
@@ -2402,9 +2860,12 @@ export const useAppStore = create<AppState>()((set, get) => {
         extensionsOpen: false,
         authByAccount: {},
         connectingByAccount: {},
+        syncErrorByAccount: {},
         hiddenMessageIds: {},
         readMessageIds: {},
         readCutoffs: {},
+        lastNotifiedTs: {},
+        pendingReadReceipts: {},
         pinnedMessageIds: {},
         mutedConversationIds: [],
         hiddenConversationIds: [],
@@ -2432,6 +2893,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           set((s) => {
             const opened = s.conversations.find((c) => c.id === id);
             const spaceKey = spaceKeyOf(opened);
+            const loadedAtOpen = Object.prototype.hasOwnProperty.call(s.messages, id);
             return {
               selectedId: id,
               ...(spaceKey
@@ -2457,10 +2919,26 @@ export const useAppStore = create<AppState>()((set, get) => {
                   MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
                 ),
               },
+              // Conversa ainda não carregada: NÃO bump de Date.now() aqui —
+              // o registo pós-load em loadConversationMessages faz isso com a
+              // lista real e mantém o cutoff pré-fetch genuíno (anterior à
+              // abertura) para o diff do recibo pós-load não sair vazio.
               readCutoffs: bumpReadCutoff(
                 s.readCutoffs,
                 id,
-                Math.max(Date.now(), maxMessageTs(s.messages[id])),
+                loadedAtOpen
+                  ? Math.max(Date.now(), maxMessageTs(s.messages[id]))
+                  : maxMessageTs(s.messages[id]),
+              ),
+              // Leitura local na abertura avança o watermark até ao maior
+              // incoming visível já carregado (nada a avançar se não carregada;
+              // o pós-load avança para a lista fetchada).
+              lastNotifiedTs: bumpLastNotifiedTs(
+                s.lastNotifiedTs,
+                id,
+                maxMessageTs(s.messages[id], (m) =>
+                  isIncomingVisible(m) && !(s.hiddenMessageIds?.[id]?.includes(m.id) ?? false),
+                ),
               ),
               ...(stampLocalRead(
                 s.messages,
@@ -2471,7 +2949,12 @@ export const useAppStore = create<AppState>()((set, get) => {
               ) ?? {}),
             };
           });
-          sendReadReceipt(get, id, freshReadIds);
+          // Abertura: flush da fila desta conversa antes do despacho fresco
+          // (com a definição desligada limpa a fila sem enviar).
+          void (async () => {
+            await flushPendingReadReceipts(get, set, { conversationId: id });
+            await sendReadReceipt(get, set, id, freshReadIds);
+          })();
           const evicted = evictionPatch(get(), id);
           if (evicted) set(evicted);
           void get().loadConversationMessages(id);
@@ -2536,6 +3019,15 @@ export const useAppStore = create<AppState>()((set, get) => {
                 id,
                 Math.max(Date.now(), maxMessageTs(s.messages[id])),
               ),
+              // Marcar lida localmente (sem recibos, como esta ação) também
+              // avança o watermark até ao maior incoming visível carregado.
+              lastNotifiedTs: bumpLastNotifiedTs(
+                s.lastNotifiedTs,
+                id,
+                maxMessageTs(s.messages[id], (m) =>
+                  isIncomingVisible(m) && !(s.hiddenMessageIds?.[id]?.includes(m.id) ?? false),
+                ),
+              ),
               conversations: s.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
               unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
             };
@@ -2594,6 +3086,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           if (get().selectedId === id) stopOutboundTyping(get, id);
           loadedConversationOrder = loadedConversationOrder.filter((cid) => cid !== id);
           olderLoadsInFlight.delete(id);
+          attachmentLoadsInFlight.delete(id);
           set((s) => {
             const messages = { ...s.messages };
             delete messages[id];
@@ -2603,10 +3096,20 @@ export const useAppStore = create<AppState>()((set, get) => {
               unreadConversationIds: withoutConversationId(s.unreadConversationIds, id),
               readMessageIds: withoutConversationKey(s.readMessageIds, id),
               readCutoffs: withoutConversationKey(s.readCutoffs, id),
+              lastNotifiedTs: withoutConversationKey(s.lastNotifiedTs, id),
+              pendingReadReceipts: withoutConversationKey(s.pendingReadReceipts, id),
               pinnedMessageIds: withoutConversationKey(s.pinnedMessageIds, id),
               conversationArchiveOverrides: withoutConversationKey(s.conversationArchiveOverrides, id),
               messages,
               historyByConversation: withoutConversationKey(s.historyByConversation, id),
+              attachmentsByConversation: withoutConversationKey(
+                s.attachmentsByConversation ?? {},
+                id,
+              ),
+              attachmentsPageByConversation: withoutConversationKey(
+                s.attachmentsPageByConversation ?? {},
+                id,
+              ),
               ...(s.selectedId === id ? { selectedId: "" } : {}),
             };
           });
@@ -3044,11 +3547,20 @@ export const useAppStore = create<AppState>()((set, get) => {
                   [...(s.hiddenMessageIds?.[conversationId] ?? []), messageId],
                   MAX_HIDDEN_MESSAGE_IDS_PER_CONVERSATION,
                 );
+            // D2 trivial: a remoção local também tira os anexos do cache
+            // efémero do Files (só se já inicializado; ver patch realtime).
+            const nextAttachments = applyAttachmentCacheEvent(
+              s.attachmentsByConversation ?? {},
+              s.attachmentsPageByConversation,
+              conversationId,
+              { type: "message.deleted", messageId },
+            );
             return {
               messages: {
                 ...s.messages,
                 [conversationId]: list,
               },
+              ...(nextAttachments ? { attachmentsByConversation: nextAttachments } : {}),
               hiddenMessageIds: {
                 ...s.hiddenMessageIds,
                 [conversationId]: hiddenList,
@@ -3136,6 +3648,13 @@ export const useAppStore = create<AppState>()((set, get) => {
           }));
           try {
             await adapter.deleteMessage(conversationId, messageId);
+            // Sucesso remoto: tira os anexos do cache efémero do Files. Em
+            // falha explícita a mensagem é reposta e o cache fica intacto;
+            // em 501 degrada para deleteMessage local (que também limpa).
+            applyRealtimeAttachmentCacheEvent(get, set, conversationId, {
+              type: "message.deleted",
+              messageId,
+            });
           } catch (err) {
             // Degrada para remoção local SÓ quando a bridge não sabe apagar
             // remotamente (501/sem handler). Uma recusa explícita (400/
@@ -3309,6 +3828,13 @@ export const useAppStore = create<AppState>()((set, get) => {
           const accountId = conversation.accountId ?? conversationId.split(":")[0];
           const adapter = bridgeAdapters.get(accountId);
           if (!adapter || (!adapter.listMessagesPage && !adapter.listMessages)) return;
+          // CONTRACT §2.2: snapshot pré-fetch dos ids já lidos e do cutoff
+          // pré-load — o diff do recibo pós-load exclui ambos. (Na abertura
+          // via selectConversation, conversa não carregada não leva bump de
+          // Date.now() antes desta chamada, pelo que o cutoff aqui é ainda o
+          // genuinamente anterior à abertura.)
+          const readIdsBeforeLoad = new Set(state.readMessageIds?.[conversationId] ?? []);
+          const cutoffBeforeLoad = state.readCutoffs?.[conversationId];
           conversationLoadsInFlight.add(conversationId);
           set((s) =>
             s.conversationLoading[conversationId]
@@ -3375,6 +3901,8 @@ export const useAppStore = create<AppState>()((set, get) => {
                   messages: withMessages,
                   historyByConversation: withHistory,
                   selectedId: s.selectedId,
+                  attachmentsByConversation: s.attachmentsByConversation ?? {},
+                  attachmentsPageByConversation: s.attachmentsPageByConversation ?? {},
                 },
                 conversationId,
               );
@@ -3391,6 +3919,12 @@ export const useAppStore = create<AppState>()((set, get) => {
               const partial: Partial<AppState> = {
                 messages: evicted?.messages ?? withMessages,
                 historyByConversation: evicted?.historyByConversation ?? withHistory,
+                ...(evicted?.attachmentsByConversation
+                  ? { attachmentsByConversation: evicted.attachmentsByConversation }
+                  : {}),
+                ...(evicted?.attachmentsPageByConversation
+                  ? { attachmentsPageByConversation: evicted.attachmentsPageByConversation }
+                  : {}),
               };
               if (Object.keys(convUpdates).length > 0) {
                 partial.conversations = s.conversations.map((c) =>
@@ -3399,6 +3933,61 @@ export const useAppStore = create<AppState>()((set, get) => {
               }
               return partial;
             });
+            // CONTRACT §2.2 recibo pós-load: só se a conversa continua
+            // selecionada. O registo local (ids lidos + cutoff + watermark)
+            // espelha o clique em selectConversation para qualquer foco —
+            // protege o badge no próximo sync; o envio do recibo ao provider
+            // exige adicionalmente janela focada, tal como especificado.
+            const afterLoad = get();
+            if (
+              afterLoad.selectedId === conversationId &&
+              afterLoad.conversations.some((c) => c.id === conversationId)
+            ) {
+              const loadedList = afterLoad.messages[conversationId] ?? [];
+              const byIdAfterLoad = new Map(loadedList.map((m) => [m.id, m] as const));
+              const incomingAfterLoad = incomingVisibleIds(
+                loadedList,
+                afterLoad.hiddenMessageIds?.[conversationId],
+              );
+              const postLoadReceiptIds = incomingAfterLoad.filter(
+                (mid) =>
+                  !readIdsBeforeLoad.has(mid) &&
+                  !isCoveredByReadCutoff(cutoffBeforeLoad, byIdAfterLoad.get(mid)),
+              );
+              if (incomingAfterLoad.length > 0) {
+                set((s) => ({
+                  readMessageIds: {
+                    ...s.readMessageIds,
+                    [conversationId]: capIdList(
+                      unionIds(
+                        s.readMessageIds?.[conversationId] ?? [],
+                        incomingVisibleIds(
+                          s.messages[conversationId],
+                          s.hiddenMessageIds?.[conversationId],
+                        ),
+                      ),
+                      MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+                    ),
+                  },
+                  readCutoffs: bumpReadCutoff(
+                    s.readCutoffs,
+                    conversationId,
+                    Math.max(Date.now(), maxMessageTs(s.messages[conversationId])),
+                  ),
+                  lastNotifiedTs: bumpLastNotifiedTs(
+                    s.lastNotifiedTs,
+                    conversationId,
+                    maxMessageTs(s.messages[conversationId], (m) =>
+                      isIncomingVisible(m) &&
+                      !(s.hiddenMessageIds?.[conversationId]?.includes(m.id) ?? false),
+                    ),
+                  ),
+                }));
+              }
+              if (isWindowFocused() && postLoadReceiptIds.length > 0) {
+                void sendReadReceipt(get, set, conversationId, postLoadReceiptIds);
+              }
+            }
           } finally {
             conversationLoadsInFlight.delete(conversationId);
             set((s) => {
@@ -3486,6 +4075,8 @@ export const useAppStore = create<AppState>()((set, get) => {
                   messages: withMessages,
                   historyByConversation: withHistory,
                   selectedId: s.selectedId,
+                  attachmentsByConversation: s.attachmentsByConversation ?? {},
+                  attachmentsPageByConversation: s.attachmentsPageByConversation ?? {},
                 },
                 conversationId,
               );
@@ -3494,11 +4085,255 @@ export const useAppStore = create<AppState>()((set, get) => {
                 partial.messages = evicted?.messages ?? withMessages;
               }
               partial.historyByConversation = evicted?.historyByConversation ?? withHistory;
+              if (evicted?.attachmentsByConversation) {
+                partial.attachmentsByConversation = evicted.attachmentsByConversation;
+              }
+              if (evicted?.attachmentsPageByConversation) {
+                partial.attachmentsPageByConversation = evicted.attachmentsPageByConversation;
+              }
               return partial;
             });
             return applied;
           } finally {
             olderLoadsInFlight.delete(conversationId);
+          }
+        },
+
+        loadOlderAttachments: async (conversationId) => {
+          if (attachmentLoadsInFlight.has(conversationId)) return false;
+          const initialState = get();
+          const conversation = initialState.conversations.find((c) => c.id === conversationId);
+          if (!conversation) return false;
+          if ((initialState.hiddenConversationIds ?? []).includes(conversationId)) return false;
+          const accountId = conversation.accountId ?? conversationId.split(":")[0];
+          const adapter = bridgeAdapters.get(accountId);
+          let pageState: AttachmentsPageState | undefined =
+            initialState.attachmentsPageByConversation?.[conversationId];
+          // A conta foi marcada indisponível para a Fase 2 noutra conversa a
+          // meio desta cadeia: reinício limpo pela Fase 1, sem misturar cursores.
+          if (
+            pageState?.source === "attachments" &&
+            attachmentPhase2UnavailableAccounts.has(accountId)
+          ) {
+            set((s) => ({
+              attachmentsByConversation: withoutConversationKey(
+                s.attachmentsByConversation ?? {},
+                conversationId,
+              ),
+              attachmentsPageByConversation: withoutConversationKey(
+                s.attachmentsPageByConversation ?? {},
+                conversationId,
+              ),
+            }));
+            pageState = undefined;
+          }
+          if (pageState?.initialized && !pageState.hasMore) return false;
+          const phase2Available =
+            Boolean(adapter?.listAttachmentsPage) &&
+            !attachmentPhase2UnavailableAccounts.has(accountId);
+          const source: AttachmentsPageState["source"] =
+            pageState?.source ?? (phase2Available ? "attachments" : "messages");
+
+          const markUnavailable = () => {
+            set((s) => {
+              if (!s.conversations.some((c) => c.id === conversationId)) return s;
+              return {
+                attachmentsPageByConversation: {
+                  ...(s.attachmentsPageByConversation ?? {}),
+                  [conversationId]: {
+                    source: "messages",
+                    hasMore: false,
+                    initialized: true,
+                    unavailable: true,
+                  } satisfies AttachmentsPageState,
+                },
+              };
+            });
+          };
+          const finishChain = (chainSource: AttachmentsPageState["source"]) => {
+            set((s) => {
+              if (!s.conversations.some((c) => c.id === conversationId)) return s;
+              const existing = s.attachmentsPageByConversation?.[conversationId];
+              return {
+                attachmentsPageByConversation: {
+                  ...(s.attachmentsPageByConversation ?? {}),
+                  [conversationId]: {
+                    ...(existing?.unavailable ? { unavailable: true } : {}),
+                    hasMore: false,
+                    initialized: true,
+                    source: chainSource,
+                  } satisfies AttachmentsPageState,
+                },
+              };
+            });
+          };
+
+          if (
+            !adapter ||
+            (source === "attachments" && !adapter.listAttachmentsPage) ||
+            (source === "messages" && !adapter.listMessagesPage)
+          ) {
+            markUnavailable();
+            return false;
+          }
+
+          attachmentLoadsInFlight.add(conversationId);
+          try {
+            const resetChain = () => {
+              set((s) => ({
+                attachmentsByConversation: withoutConversationKey(
+                  s.attachmentsByConversation ?? {},
+                  conversationId,
+                ),
+                attachmentsPageByConversation: withoutConversationKey(
+                  s.attachmentsPageByConversation ?? {},
+                  conversationId,
+                ),
+              }));
+            };
+
+            // Fase 1 extrair-e-descartar: página direta do adapter, higienizada
+            // e extraída para o cache; a página em si é descartada.
+            const loadMessagesPhase = async (): Promise<boolean> => {
+              if (!adapter.listMessagesPage) {
+                markUnavailable();
+                return false;
+              }
+              const before = get().attachmentsPageByConversation?.[conversationId]?.nextCursor;
+              const loadedAtStart = get().messages[conversationId] ?? [];
+              let page: MessagePage;
+              try {
+                page = await adapter.listMessagesPage(
+                  conversationId,
+                  { limit: MESSAGE_PAGE_SIZE, ...(before ? { before } : {}) },
+                  knownMediaFromMessages(loadedAtStart),
+                );
+              } catch (err) {
+                if (isAttachmentCursorError(err)) finishChain("messages");
+                else if (isAttachmentPageUnavailableError(err)) markUnavailable();
+                return false;
+              }
+              let applied = false;
+              set((s) => {
+                if (!s.conversations.some((c) => c.id === conversationId)) return s;
+                applied = true;
+                const loadedNow = s.messages[conversationId] ?? [];
+                const loadedById = new Map(loadedNow.map((m) => [m.id, m] as const));
+                const cleanPage = sanitizeRemoteMessages(
+                  page.messages,
+                  conversationId,
+                  s.hiddenMessageIds ?? {},
+                  loadedById,
+                );
+                const extracted = collectAttachments(
+                  { [conversationId]: cleanPage },
+                  [conversationId],
+                );
+                const existingCache = s.attachmentsByConversation?.[conversationId] ?? [];
+                const cacheKeys = new Set(existingCache.map((entry) => entry.key));
+                const loadedKeys = new Set(
+                  collectAttachments({ [conversationId]: loadedNow }, [conversationId]).map(
+                    (entry) => entry.key,
+                  ),
+                );
+                const fresh = extracted.filter(
+                  (entry) => !cacheKeys.has(entry.key) && !loadedKeys.has(entry.key),
+                );
+                const nextPage: AttachmentsPageState = {
+                  hasMore: page.hasMore === true && Boolean(page.nextCursor),
+                  ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                  initialized: true,
+                  source: "messages",
+                };
+                return {
+                  attachmentsByConversation: {
+                    ...(s.attachmentsByConversation ?? {}),
+                    [conversationId]: [...existingCache, ...fresh],
+                  },
+                  attachmentsPageByConversation: {
+                    ...(s.attachmentsPageByConversation ?? {}),
+                    [conversationId]: nextPage,
+                  },
+                };
+              });
+              return applied;
+            };
+
+            if (source === "attachments") {
+              const before = pageState?.nextCursor;
+              let result: AttachmentPage;
+              try {
+                result = await adapter.listAttachmentsPage!(conversationId, {
+                  limit: ATTACHMENTS_PAGE_SIZE,
+                  ...(before ? { before } : {}),
+                });
+              } catch (err) {
+                if (isAttachmentPageUnavailableError(err)) {
+                  // 501/404 ao primeiro contacto (ou a meio): marca a conta,
+                  // limpa esta cadeia e recomeça pela Fase 1 na mesma chamada.
+                  attachmentPhase2UnavailableAccounts.add(accountId);
+                  resetChain();
+                  return loadMessagesPhase();
+                }
+                if (isAttachmentCursorError(err)) finishChain("attachments");
+                return false;
+              }
+              let applied = false;
+              set((s) => {
+                if (!s.conversations.some((c) => c.id === conversationId)) return s;
+                applied = true;
+                const existingCache = s.attachmentsByConversation?.[conversationId] ?? [];
+                const cacheKeys = new Set(existingCache.map((entry) => entry.key));
+                const loadedNow = s.messages[conversationId] ?? [];
+                const loadedKeys = new Set(
+                  collectAttachments({ [conversationId]: loadedNow }, [conversationId]).map(
+                    (entry) => entry.key,
+                  ),
+                );
+                const hiddenNow = new Set(s.hiddenMessageIds?.[conversationId] ?? []);
+                const counters = new Map<string, number>();
+                const derived: CollectedAttachment[] = [];
+                for (const entry of result.entries) {
+                  const index = counters.get(entry.messageId) ?? 0;
+                  counters.set(entry.messageId, index + 1);
+                  if (hiddenNow.has(entry.messageId)) continue;
+                  derived.push({
+                    key: `${conversationId}:${entry.messageId}:${index}`,
+                    conversationId,
+                    messageId: entry.messageId,
+                    attachment: entry.attachment,
+                    ts: entry.ts ?? 0,
+                  });
+                }
+                const fresh = derived.filter(
+                  (entry) => !cacheKeys.has(entry.key) && !loadedKeys.has(entry.key),
+                );
+                const derivedCursor =
+                  result.nextCursor ??
+                  result.entries[result.entries.length - 1]?.messageId;
+                const nextPage: AttachmentsPageState = {
+                  hasMore: result.hasMore === true && Boolean(derivedCursor),
+                  ...(derivedCursor ? { nextCursor: derivedCursor } : {}),
+                  initialized: true,
+                  source: "attachments",
+                };
+                return {
+                  attachmentsByConversation: {
+                    ...(s.attachmentsByConversation ?? {}),
+                    [conversationId]: [...existingCache, ...fresh],
+                  },
+                  attachmentsPageByConversation: {
+                    ...(s.attachmentsPageByConversation ?? {}),
+                    [conversationId]: nextPage,
+                  },
+                };
+              });
+              return applied;
+            }
+
+            return loadMessagesPhase();
+          } finally {
+            attachmentLoadsInFlight.delete(conversationId);
           }
         },
 
@@ -3821,12 +4656,20 @@ export const useAppStore = create<AppState>()((set, get) => {
             if (canAutoSync(get(), id)) scheduleAccountSync(id, get, set);
           }
         },
+        retryAccountSync: (accountId) => {
+          if (bridgeAdapters.has(accountId)) {
+            void syncAccountConversations(accountId, get, set);
+          } else {
+            void get().connectAccount(accountId);
+          }
+        },
         disconnectAccount: (accountId) => {
           clearBridgeMediaCache(accountId);
           unwireBridge(accountId);
           void stopBridgeProcess(accountId);
           set((s) => ({
             authByAccount: { ...s.authByAccount, [accountId]: { state: "logged_out" as const } },
+            syncErrorByAccount: clearSyncError(s.syncErrorByAccount ?? {}, accountId),
             accounts: s.accounts.map((a) =>
               a.id === accountId ? { ...a, enabled: false, connected: false } : a,
             ),
@@ -3849,6 +4692,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             }
             return {
               authByAccount,
+              syncErrorByAccount: withoutSyncErrors(s.syncErrorByAccount ?? {}, accountIds),
               accounts: s.accounts.map((a) =>
                 accountIds.includes(a.id) ? { ...a, enabled: false, connected: false } : a,
               ),
@@ -3869,6 +4713,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             delete authByAccount[accountId];
             return {
               authByAccount,
+              syncErrorByAccount: clearSyncError(s.syncErrorByAccount ?? {}, accountId),
               accounts: s.accounts.map((a) =>
                 a.id === accountId
                   ? { ...a, endpoint: clean, remote, enabled: false, connected: false, error: undefined }
@@ -3889,6 +4734,9 @@ export const useAppStore = create<AppState>()((set, get) => {
           const task = (async () => {
             set((s) => ({
               connectingByAccount: { ...s.connectingByAccount, [accountId]: true },
+              // Nova tentativa de ligação: o erro de sync anterior caduca
+              // aqui; se o sync desta ligação falhar, o catch volta a pô-lo.
+              syncErrorByAccount: clearSyncError(s.syncErrorByAccount ?? {}, accountId),
               accounts: s.accounts.map((a) =>
                 a.id === accountId ? { ...a, enabled: true, error: undefined } : a,
               ),
@@ -4190,6 +5038,8 @@ function buildPersistedState(s: AppState) {
     hiddenMessageIds: s.hiddenMessageIds,
     readMessageIds: s.readMessageIds,
     readCutoffs: s.readCutoffs,
+    lastNotifiedTs: s.lastNotifiedTs ?? {},
+    pendingReadReceipts: s.pendingReadReceipts ?? {},
     pinnedMessageIds: s.pinnedMessageIds ?? {},
     mutedConversationIds: s.mutedConversationIds ?? [],
     hiddenConversationIds: s.hiddenConversationIds ?? [],
@@ -4322,6 +5172,27 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
             ([, at]) => typeof at === "number" && Number.isFinite(at),
           ),
         );
+        // Watermark de notificação: mesma disciplina dos cutoffs (conversas
+        // existentes, valores finite). Estado antigo sem o campo ⇒ {}.
+        const lastNotifiedTs = Object.fromEntries(
+          Object.entries(onlyForConversations(saved.lastNotifiedTs ?? current.lastNotifiedTs ?? {})).filter(
+            ([, at]) => typeof at === "number" && Number.isFinite(at),
+          ),
+        );
+        // Fila de recibos pendentes: junto de readMessageIds (strings não
+        // vazias, dedupe pelo helper, teto por conversa da store).
+        let pendingReadReceipts: Record<string, string[]> = {};
+        for (const [cid, ids] of Object.entries(
+          onlyForConversations(saved.pendingReadReceipts ?? current.pendingReadReceipts ?? {}),
+        )) {
+          if (!Array.isArray(ids)) continue;
+          pendingReadReceipts = enqueuePendingReadReceipts(
+            pendingReadReceipts,
+            cid,
+            ids.filter((mid): mid is string => typeof mid === "string" && mid.length > 0),
+            MAX_READ_MESSAGE_IDS_PER_CONVERSATION,
+          );
+        }
         // Pins persistidos: só conversas existentes, sem duplicados e sem
         // mensagens conhecidamente apagadas na janela. Pins de mensagens fora
         // da janela persistida mantêm-se; listas vazias somem.
@@ -4340,15 +5211,9 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           }
           if (clean.length > 0) pinnedMessageIds[cid] = clean;
         }
-        // IDs de extensões antigas removidas do produto (o Telegram atual usa
-        // `com.strawberry.telegram-mtproto`): não voltam mesmo que existam no
-        // estado persistido antigo.
-        const REMOVED_IDS = new Set([
-          "com.strawberry.telegram",
-          "com.strawberry.matrix",
-          "com.strawberry.email",
-          "com.strawberry.echo",
-        ]);
+        // IDs de extensões antigas removidas do produto: não voltam mesmo que
+        // existam no estado persistido antigo.
+        const REMOVED_IDS = new Set(["com.strawberry.echo"]);
         // As extensões oficiais deixaram de estar empacotadas em `bridges/`:
         // registos antigos que apontam para lá são removidos para serem
         // reinstalados a partir do catálogo (pasta de dados da app).
@@ -4526,9 +5391,14 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           conversations: refreshedConversations,
           messages,
           historyByConversation,
+          // Cache de anexos é efémero: nunca vem do disco nem persiste.
+          attachmentsByConversation: {},
+          attachmentsPageByConversation: {},
           hiddenMessageIds,
           readMessageIds,
           readCutoffs,
+          lastNotifiedTs,
+          pendingReadReceipts,
           pinnedMessageIds,
           mutedConversationIds: (Array.isArray(saved.mutedConversationIds)
             ? saved.mutedConversationIds
@@ -4574,6 +5444,8 @@ function mergePersistedState(persisted: unknown, current: AppState): AppState {
           accounts,
           authByAccount: {},
           connectingByAccount: {},
+          // Erro de sync é efémero (como o auth): nunca sobrevive a restart.
+          syncErrorByAccount: {},
         };
 }
 
@@ -4671,6 +5543,8 @@ function persistedSlicesChanged(a: AppState, b: AppState): boolean {
     a.hiddenMessageIds !== b.hiddenMessageIds ||
     a.readMessageIds !== b.readMessageIds ||
     a.readCutoffs !== b.readCutoffs ||
+    a.lastNotifiedTs !== b.lastNotifiedTs ||
+    a.pendingReadReceipts !== b.pendingReadReceipts ||
     a.pinnedMessageIds !== b.pinnedMessageIds ||
     a.mutedConversationIds !== b.mutedConversationIds ||
     a.hiddenConversationIds !== b.hiddenConversationIds ||

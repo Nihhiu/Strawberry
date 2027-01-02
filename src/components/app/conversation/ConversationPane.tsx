@@ -1180,6 +1180,7 @@ export function ConversationPane({
         anchor={mentionDetails?.anchor}
         conversation={conversation}
         onShowMessages={(member) => search.openAuthorSearch(member)}
+        onOpenImage={onOpenImage}
         onClose={() => setMentionDetails(null)}
       />
 

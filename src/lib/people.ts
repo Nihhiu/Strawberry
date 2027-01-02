@@ -503,3 +503,28 @@ export function collectAttachments(
   collected.sort((a, b) => b.ts - a.ts || b.order - a.order || a.index - b.index);
   return collected.map(({ order: _order, index: _index, ...rest }) => rest);
 }
+
+/**
+ * Funde o cache efémero de anexos (páginas extraídas sem guardar as
+ * mensagens) com os anexos derivados das mensagens já carregadas em store.
+ * Dedupe por `key` (`cid:messageId:index`, a mesma de `collectAttachments`):
+ * em empate, a entrada derivada das carregadas vence (é a fresca localmente);
+ * as restantes do cache mantêm-se. Ordem final `ts` desc; dentro do mesmo
+ * `ts`, a ordem de chegada é estável (cache primeiro, só-derivadas depois
+ * pela ordem derivada) — suficiente para v1.
+ */
+export function mergeCollectedAttachments(
+  cached: readonly CollectedAttachment[],
+  derived: readonly CollectedAttachment[],
+): CollectedAttachment[] {
+  const byKey = new Map<string, CollectedAttachment>();
+  for (const entry of cached) {
+    if (!byKey.has(entry.key)) byKey.set(entry.key, entry);
+  }
+  for (const entry of derived) {
+    byKey.set(entry.key, entry);
+  }
+  const merged = [...byKey.values()];
+  merged.sort((a, b) => b.ts - a.ts);
+  return merged;
+}

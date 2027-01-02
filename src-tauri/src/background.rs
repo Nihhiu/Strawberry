@@ -4,8 +4,8 @@
 //! notificações. Abrir pela bandeja (ou segunda instância) recria a janela.
 //! "Sair" na bandeja (ou desligar a opção nas definições) volta ao fecho normal.
 
-use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -30,6 +30,16 @@ struct RecentMessageIds {
     set: HashSet<String>,
 }
 
+/// Mapa id de notificação do SO → conversa, limitado como os ids de
+/// mensagens recentes (512): o clique resolve a conversa certa mesmo quando
+/// o toast foi mostrado já sem WebView, e notificações antigas não ficam
+/// referenciadas para sempre.
+#[derive(Default)]
+struct NotificationConversations {
+    order: VecDeque<i32>,
+    map: HashMap<i32, String>,
+}
+
 /// Estado do modo de fundo, gerido pelo Tauri. O frontend sincroniza
 /// preferências, idioma, estado não lido e identidade das conversas via
 /// `set_background_preferences`; as bridges alimentam o estado não lido
@@ -48,6 +58,16 @@ pub struct BackgroundState {
     show_preview: AtomicBool,
     sound: Mutex<String>,
     recent_messages: Mutex<RecentMessageIds>,
+    /// Pedidos de saída sem código recebidos na estada atual em background.
+    exit_requests_without_code: AtomicU32,
+    /// Verdadeiro quando o SO insiste em terminar (fim de sessão): a partir
+    /// daí já nada veta a saída, nem que a bandeja esteja pronta.
+    session_ending: AtomicBool,
+    /// Conversa a abrir quando a janela for recriada (clique em notificação
+    /// mostrada sem WebView): consumida via `take_pending_conversation`.
+    pending_conversation: Mutex<Option<String>>,
+    notification_conversations: Mutex<NotificationConversations>,
+    next_notification_id: AtomicI32,
 }
 
 impl Default for BackgroundState {
@@ -68,6 +88,13 @@ impl Default for BackgroundState {
             show_preview: AtomicBool::new(true),
             sound: Mutex::new("strawberry-1".to_string()),
             recent_messages: Mutex::new(RecentMessageIds::default()),
+            exit_requests_without_code: AtomicU32::new(0),
+            session_ending: AtomicBool::new(false),
+            pending_conversation: Mutex::new(None),
+            notification_conversations: Mutex::new(NotificationConversations::default()),
+            // Gama alta para não colidir com os ids pequenos que o frontend
+            // atribui às notificações em primeiro plano (a partir de 1).
+            next_notification_id: AtomicI32::new(1_500_000_000),
         }
     }
 }
@@ -88,6 +115,34 @@ impl BackgroundState {
         self.keep_running.load(Ordering::SeqCst)
             && self.tray_ready.load(Ordering::SeqCst)
             && !self.quitting.load(Ordering::SeqCst)
+            && !self.session_ending.load(Ordering::SeqCst)
+    }
+
+    /// Regista um `ExitRequested` sem código (última janela fechada ou
+    /// pedido do SO). Devolve `true` quando é repetido na mesma estada em
+    /// background: o fecho normal da última janela só produz um pedido (o do
+    /// `destroy()` ao esconder para a bandeja), por isso um segundo sem
+    /// código é o sistema operativo a insistir no fim da sessão
+    /// (desligar/logoff) depois de o primeiro ter sido vetado — nesse caso
+    /// marca o fim de sessão e a saída deve passar.
+    fn note_uncoded_exit_request(&self) -> bool {
+        if self.exit_requests_without_code.fetch_add(1, Ordering::SeqCst) >= 1 {
+            self.session_ending.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Nova estada (esconder para a bandeja ou reabrir a janela): volta a
+    /// aceitar um primeiro pedido de saída vetado, como no arranque.
+    fn reset_exit_requests(&self) {
+        self.exit_requests_without_code.store(0, Ordering::SeqCst);
+        self.session_ending.store(false, Ordering::SeqCst);
+    }
+
+    fn is_session_ending(&self) -> bool {
+        self.session_ending.load(Ordering::SeqCst)
     }
 
     fn begin_recreate(&self) -> bool {
@@ -115,6 +170,40 @@ impl BackgroundState {
         }
         true
     }
+
+    /// Id novo para uma notificação de fundo (gama alta: sem colisão com os
+    /// ids do frontend em primeiro plano).
+    fn allocate_notification_id(&self) -> i32 {
+        self.next_notification_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Associa um id de notificação à sua conversa (limite de 512, como
+    /// `remember_message`): o clique resolve pelo id quando o payload
+    /// `extra` não vem disponível.
+    fn remember_notification(&self, id: i32, conversation_id: String) {
+        let mut notifications = lock(&self.notification_conversations);
+        if notifications.map.insert(id, conversation_id).is_none() {
+            notifications.order.push_back(id);
+        }
+        while notifications.order.len() > MAX_RECENT_MESSAGE_IDS {
+            if let Some(oldest) = notifications.order.pop_front() {
+                notifications.map.remove(&oldest);
+            }
+        }
+    }
+
+    /// Consome a associação de um id clicado (um clique, uma abertura).
+    fn take_notification_conversation(&self, id: i32) -> Option<String> {
+        lock(&self.notification_conversations).map.remove(&id)
+    }
+
+    fn stash_pending_conversation(&self, conversation_id: String) {
+        *lock(&self.pending_conversation) = Some(conversation_id);
+    }
+
+    fn take_pending_conversation(&self) -> Option<String> {
+        lock(&self.pending_conversation).take()
+    }
 }
 
 /// Verdadeiro quando fechar a janela principal deve libertar o WebView e
@@ -133,6 +222,81 @@ pub fn should_prevent_exit(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+/// Regista um `ExitRequested` sem código; `true` se for repetido na mesma
+/// estada em background (fim de sessão do SO — ver `note_uncoded_exit_request`).
+pub fn note_uncoded_exit_request(app: &AppHandle) -> bool {
+    app.try_state::<BackgroundState>()
+        .map(|state| state.note_uncoded_exit_request())
+        .unwrap_or(false)
+}
+
+/// Verdadeiro quando um pedido repetido marcou o fim de sessão do SO.
+pub fn is_session_ending(app: &AppHandle) -> bool {
+    app.try_state::<BackgroundState>()
+        .map(|state| state.is_session_ending())
+        .unwrap_or(false)
+}
+
+/// Regista o handler Rust de cliques em notificações do plugin
+/// (`Notification::on_action`, plugin-notification 2.8.1). É este registo
+/// que faz o plugin usar o caminho tracked mesmo com a WebView destruída:
+/// os listeners JS são removidos quando a janela morre, este não.
+/// No clique (`tap`): resolve a conversa pelo `extra.conversationId` da
+/// notificação (enviado sempre pelo frontend e pelo Rust em background),
+/// com fallback para o mapa id→conversa; traz a janela à frente e, se não
+/// havia janela viva para o frontend receber o clique, guarda a conversa
+/// como pendente para ela ser consumida ao recriar a janela
+/// (`take_pending_conversation`). Com janela viva é o `onAction` do
+/// frontend que abre a conversa — não guardar pendente aqui evitaria uma
+/// abertura atrasada e errada na próxima recriação.
+#[cfg(desktop)]
+pub fn register_notification_action_handler(app: &AppHandle) {
+    use tauri::Manager as _;
+
+    let Some(notification) =
+        app.try_state::<tauri_plugin_notification::Notification<tauri::Wry>>()
+    else {
+        eprintln!("[background] plugin de notificações indisponível para cliques");
+        return;
+    };
+    let app = app.clone();
+    let _ = notification.on_action(move |performed| {
+        if performed.action_id() != "tap" {
+            return;
+        }
+        let Some(state) = app.try_state::<BackgroundState>() else {
+            return;
+        };
+        let notification = performed.notification();
+        let mapped = notification
+            .map(|n| n.id())
+            .and_then(|id| state.take_notification_conversation(id));
+        let conversation_id = notification
+            .and_then(|n| n.extra().get("conversationId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or(mapped);
+        let Some(conversation_id) = conversation_id else {
+            return;
+        };
+        if app.get_webview_window(MAIN_WINDOW).is_none() {
+            state.stash_pending_conversation(conversation_id);
+        }
+        show_main_window(&app);
+    });
+}
+
+#[cfg(not(desktop))]
+pub fn register_notification_action_handler(_app: &AppHandle) {}
+
+/// Conversa pendente de um clique em notificação mostrada sem janela viva;
+/// o frontend consome-a uma vez ao (re)criar a janela principal.
+#[tauri::command]
+pub fn take_pending_conversation(state: State<'_, BackgroundState>) -> Option<String> {
+    state.take_pending_conversation()
+}
+
 /// Marca "a sair de propósito" (actualização): sem isto, o modo de fundo
 /// bloqueia o ExitRequested e o relaunch colide com o single-instance.
 pub fn begin_quit(app: &AppHandle) {
@@ -147,6 +311,9 @@ pub fn begin_quit(app: &AppHandle) {
 pub fn hide_to_background(app: &AppHandle) {
     if let Some(state) = app.try_state::<BackgroundState>() {
         state.backgrounded.store(true, Ordering::SeqCst);
+        // O `destroy()` abaixo gera um `ExitRequested` sem código: é o
+        // primeiro desta estada e deve ser vetado para ficar na bandeja.
+        state.reset_exit_requests();
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         // O listener `pagehide` da store grava o estado pendente em
@@ -179,6 +346,7 @@ pub fn hide_to_background(app: &AppHandle) {
 pub fn show_main_window(app: &AppHandle) {
     if let Some(state) = app.try_state::<BackgroundState>() {
         state.backgrounded.store(false, Ordering::SeqCst);
+        state.reset_exit_requests();
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.show();
@@ -438,21 +606,107 @@ fn truncate_preview(text: &str) -> String {
     }
 }
 
+/// Sons Strawberry customizados (1–4) embutidos no binário: são os mesmos
+/// mp3 que o frontend toca em primeiro plano (`public/`), para o fundo os
+/// tocar nativamente sem WebView.
 #[cfg(desktop)]
-fn send_background_notification(app: &AppHandle, title: &str, body: &str, sound: &str) {
+const STRAWBERRY_SOUNDS: [&[u8]; 4] = [
+    include_bytes!("../../public/Strawberry_notification_1.mp3"),
+    include_bytes!("../../public/Strawberry_notification_2.mp3"),
+    include_bytes!("../../public/Strawberry_notification_3.mp3"),
+    include_bytes!("../../public/Strawberry_notification_4.mp3"),
+];
+
+/// Número 1–4 de um som `strawberry-N`; qualquer outro valor não é
+/// personalizado (e nunca deve cair no ding genérico "Default").
+fn strawberry_sound_number(sound: &str) -> Option<u8> {
+    sound
+        .strip_prefix("strawberry-")?
+        .parse()
+        .ok()
+        .filter(|n: &u8| (1..=4).contains(n))
+}
+
+/// Toca o mp3 Strawberry N em thread própria: nunca bloqueia a thread que
+/// processa o evento da bridge nem a que mostra o toast. Com throttle de
+/// 1s como o frontend (`playStrawberrySound`), para uma rajada de mensagens
+/// não virar coro.
+#[cfg(desktop)]
+fn play_strawberry_sound(n: u8) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_SOUND_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let previous_ms = LAST_SOUND_MS.swap(now_ms, Ordering::SeqCst);
+    if now_ms.saturating_sub(previous_ms) < 1000 {
+        return;
+    }
+    let Some(&data) = n
+        .checked_sub(1)
+        .and_then(|index| STRAWBERRY_SOUNDS.get(index as usize))
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let handle = match rodio::DeviceSinkBuilder::open_default_sink() {
+            Ok(handle) => handle,
+            Err(err) => {
+                eprintln!("[background] saída de áudio indisponível: {err}");
+                return;
+            }
+        };
+        let source = match rodio::Decoder::new_mp3(std::io::Cursor::new(data)) {
+            Ok(source) => source,
+            Err(err) => {
+                eprintln!("[background] som Strawberry inválido: {err}");
+                return;
+            }
+        };
+        let player = rodio::Player::connect_new(handle.mixer());
+        player.append(source);
+        player.sleep_until_end();
+    });
+}
+
+#[cfg(desktop)]
+fn send_background_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    sound: &str,
+    conversation_id: &str,
+) {
     use tauri_plugin_notification::NotificationExt;
 
-    let builder = app.notification().builder().title(title).body(body);
+    let mut builder = app.notification().builder().title(title).body(body);
+    // Clique (handler Rust em `register_notification_action_handler`):
+    // id + conversa no payload, resolvível também pelo mapa id→conversa
+    // guardado antes de mostrar.
+    if let Some(state) = app.try_state::<BackgroundState>() {
+        let id = state.allocate_notification_id();
+        state.remember_notification(id, conversation_id.to_string());
+        builder = builder.id(id).extra("conversationId", conversation_id);
+    }
     // No Windows o toast sem `sound` é silencioso (tal como no frontend).
-    // "none" fica em silêncio; "system" usa o som clássico (IM); os sons
-    // personalizados Strawberry não existem no SO, por isso usam o som base.
+    // "none" fica em silêncio total; "system" usa o som clássico do SO (IM
+    // no Windows, como em primeiro plano); "strawberry-N" NUNCA usa som do
+    // SO (era o ding "Default" errado) — toast silencioso e o mp3
+    // personalizado toca em Rust logo abaixo.
+    let custom_sound = strawberry_sound_number(sound);
     let builder = match sound {
         "none" => builder,
         "system" if cfg!(windows) => builder.sound("IM"),
-        _ => builder.sound("Default"),
+        "system" => builder.sound("Default"),
+        _ => builder,
     };
     if let Err(err) = builder.show() {
         eprintln!("[background] notificação falhou: {err}");
+    }
+    if let Some(n) = custom_sound {
+        play_strawberry_sound(n);
     }
 }
 
@@ -565,7 +819,7 @@ pub fn handle_bridge_event(app: &AppHandle, account_id: &str, params: &Value) {
         } else {
             fallback.to_string()
         };
-        send_background_notification(app, title, &body, &sound);
+        send_background_notification(app, title, &body, &sound, &conversation_id);
     }
     #[cfg(not(desktop))]
     let _ = (app, account_id, params);
@@ -615,4 +869,83 @@ pub fn set_background_preferences(
     let _ = &app;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_sem_codigo_primeiro_veta_repetido_marca_fim_de_sessao() {
+        let state = BackgroundState::default();
+        state.mark_tray_ready();
+        // Fecho normal da última janela (esconder para a bandeja): primeiro
+        // pedido sem código é vetado e não é fim de sessão.
+        assert!(state.should_prevent_exit());
+        assert!(!state.note_uncoded_exit_request());
+        assert!(state.should_prevent_exit());
+        assert!(!state.is_session_ending());
+        // O SO a insistir (shutdown/logoff): segundo pedido deixa passar.
+        assert!(state.note_uncoded_exit_request());
+        assert!(state.is_session_ending());
+        assert!(!state.should_prevent_exit());
+        // Nova estada (reabrir/esconder outra vez) repõe o veto do primeiro.
+        state.reset_exit_requests();
+        assert!(!state.is_session_ending());
+        assert!(state.should_prevent_exit());
+        assert!(!state.note_uncoded_exit_request());
+    }
+
+    #[test]
+    fn mapa_notificacoes_limitado_a_512_e_clique_consome() {
+        let state = BackgroundState::default();
+        for id in 0..(MAX_RECENT_MESSAGE_IDS as i32 + 1) {
+            state.remember_notification(id, format!("conv-{id}"));
+        }
+        // O mais antigo caiu do limite; o mais recente resolve e consome-se.
+        assert_eq!(state.take_notification_conversation(0), None);
+        let newest = MAX_RECENT_MESSAGE_IDS as i32;
+        assert_eq!(
+            state.take_notification_conversation(newest),
+            Some(format!("conv-{newest}"))
+        );
+        assert_eq!(state.take_notification_conversation(newest), None);
+        assert_eq!(
+            state.take_notification_conversation(1),
+            Some("conv-1".to_string())
+        );
+    }
+
+    #[test]
+    fn pending_conversation_consume_se_uma_vez() {
+        let state = BackgroundState::default();
+        assert_eq!(state.take_pending_conversation(), None);
+        state.stash_pending_conversation("conv-42".to_string());
+        assert_eq!(
+            state.take_pending_conversation(),
+            Some("conv-42".to_string())
+        );
+        assert_eq!(state.take_pending_conversation(), None);
+    }
+
+    #[test]
+    fn som_strawberry_so_aceita_1_a_4() {
+        assert_eq!(strawberry_sound_number("strawberry-1"), Some(1));
+        assert_eq!(strawberry_sound_number("strawberry-4"), Some(4));
+        assert_eq!(strawberry_sound_number("none"), None);
+        assert_eq!(strawberry_sound_number("system"), None);
+        assert_eq!(strawberry_sound_number("Default"), None);
+        assert_eq!(strawberry_sound_number("strawberry-0"), None);
+        assert_eq!(strawberry_sound_number("strawberry-5"), None);
+        assert_eq!(strawberry_sound_number("strawberry-x"), None);
+    }
+
+    #[test]
+    fn exit_sem_codigo_nao_veta_sem_bandeja_ou_a_sair() {
+        let state = BackgroundState::default();
+        assert!(!state.should_prevent_exit()); // sem bandeja pronta
+        state.mark_tray_ready();
+        state.quitting.store(true, Ordering::SeqCst);
+        assert!(!state.should_prevent_exit());
+    }
 }

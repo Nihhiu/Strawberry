@@ -87,8 +87,8 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { title: "Ana (WhatsApp)", platformId: "whatsapp", unread: 2, sortKey: 30, lastPreview: "oi", lastAtLabel: "10:30" }),
-    conv("tg", { title: "Ana (Telegram)", platformId: "telegram", platformName: "Telegram", unread: 1, sortKey: 10, lastPreview: "old", lastAtLabel: "09:00", groupLabel: "Yesterday" }),
-    conv("t", { title: "Telegram", groupLabel: "Yesterday" }),
+    conv("tg", { title: "Ana (Signal)", platformId: "signal", platformName: "Signal", unread: 1, sortKey: 10, lastPreview: "old", lastAtLabel: "09:00", groupLabel: "Yesterday" }),
+    conv("t", { title: "Signal", groupLabel: "Yesterday" }),
     conv("solo", { title: "Sofia", unread: 4, sortKey: 20 }),
   ];
   const people = [{ id: "p1", conversationIds: ["tg", "wa"] }];
@@ -99,7 +99,7 @@ const ids = (rows) =>
 
   const row = groups.Today[0];
   assert.equal(row.kind, "person");
-  assert.equal(row.name, "Ana (Telegram)"); // nome automático = PRIMEIRA ligada
+  assert.equal(row.name, "Ana (Signal)"); // nome automático = PRIMEIRA ligada
   assert.equal(row.primary.id, "wa");
   assert.equal(row.unread, 3);
   assert.equal(row.muted, false);
@@ -107,7 +107,7 @@ const ids = (rows) =>
   // Membros representados por ordem de atividade.
   assert.deepEqual(row.members.map((c) => c.id), ["wa", "tg"]);
   // Badges: uma por plataforma distinta, pela ordem de ligação.
-  assert.deepEqual(row.platforms.map((c) => c.platformId), ["telegram", "whatsapp"]);
+  assert.deepEqual(row.platforms.map((c) => c.platformId), ["signal", "whatsapp"]);
   // Avatar automático = primeira ligada (tg), estável.
   assert.equal(row.avatar.source.id, "tg");
   // Abrir: não-lida mais recente.
@@ -140,7 +140,7 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { title: "Ana", subtitle: "Ana W", lastPreview: "combinado", sortKey: 30 }),
-    conv("tg", { title: "@anamartins", subtitle: "@anamartins", platformId: "telegram", platformName: "Telegram", lastPreview: "ok", sortKey: 10 }),
+    conv("tg", { title: "@anamartins", subtitle: "@anamartins", platformId: "signal", platformName: "Signal", lastPreview: "ok", sortKey: 10 }),
     conv("other", { title: "Rui", lastPreview: "fala com a Ana", sortKey: 20 }),
     conv("arch", { title: "@anamartins old", archived: true, sortKey: 5 }),
   ];
@@ -216,7 +216,7 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { archived: false, unread: 1, sortKey: 30, lastPreview: "ativo" }),
-    conv("tg", { title: "Telegram", archived: true, unread: 9, sortKey: 40, lastPreview: "arquivado" }),
+    conv("tg", { title: "Signal", archived: true, unread: 9, sortKey: 40, lastPreview: "arquivado" }),
     conv("both1", { archived: true, sortKey: 50 }),
     conv("both2", { archived: true, sortKey: 60 }),
   ];
@@ -233,7 +233,7 @@ const ids = (rows) =>
   assert.equal(row.allMembers.length, 2);
   // Pesquisa: a parte arquivada aparece na secção Arquivados como uma linha
   // (título de uma conversa ligada, mesmo arquivada).
-  const q = run({ conversations: list, people, query: "telegram" });
+  const q = run({ conversations: list, people, query: "signal" });
   assert.deepEqual(ids(q.groups.Archived), ["p:p1"]);
   assert.deepEqual(q.groups.Archived[0].members.map((c) => c.id), ["tg"]);
   // O preview sozinho não encontra a pessoa.
@@ -244,7 +244,7 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { sortKey: 30 }),
-    conv("tg", { sortKey: 10, platformId: "telegram", platformName: "Telegram" }),
+    conv("tg", { sortKey: 10, platformId: "signal", platformName: "Signal" }),
     conv("solo", { sortKey: 20 }),
     conv("grp", { kind: "group", sortKey: 40 }),
     conv("arch", { archived: true, sortKey: 50 }),
@@ -285,9 +285,9 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { platformId: "whatsapp", unread: 0, sortKey: 30 }),
-    conv("tg", { platformId: "telegram", platformName: "Telegram", unread: 2, sortKey: 20 }),
+    conv("tg", { platformId: "signal", platformName: "Signal", unread: 2, sortKey: 20 }),
     conv("solo", { platformId: "whatsapp", unread: 1, sortKey: 10 }),
-    conv("grp", { kind: "group", platformId: "telegram", unread: 3, sortKey: 40 }),
+    conv("grp", { kind: "group", platformId: "signal", unread: 3, sortKey: 40 }),
   ];
   const people = [{ id: "p1", conversationIds: ["wa", "tg"] }];
   const unread = run({ conversations: list, people, filter: "unread" });
@@ -298,14 +298,14 @@ const ids = (rows) =>
   assert.deepEqual(unreadRow.members.map((c) => c.id), ["tg"]);
 
   // Filtro por provedor: só os membros desse provedor representam a pessoa.
-  const tgOnly = run({ conversations: list, people, providerId: "telegram" });
+  const tgOnly = run({ conversations: list, people, providerId: "signal" });
   assert.deepEqual(ids(tgOnly.groups.Today), ["grp", "p:p1"]);
   const tgRow = tgOnly.groups.Today[1];
   assert.deepEqual(tgRow.members.map((c) => c.id), ["tg"]);
   assert.equal(tgRow.unread, 2);
   assert.equal(tgRow.primary.id, "tg");
   // Badges continuam a mostrar todas as plataformas ligadas.
-  assert.deepEqual(tgRow.platforms.map((c) => c.platformId), ["whatsapp", "telegram"]);
+  assert.deepEqual(tgRow.platforms.map((c) => c.platformId), ["whatsapp", "signal"]);
 
   const waOnly = run({ conversations: list, people, providerId: "whatsapp" });
   assert.deepEqual(ids(waOnly.groups.Today), ["p:p1", "solo"]);
@@ -323,7 +323,7 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { unread: 2, sortKey: 30 }),
-    conv("tg", { unread: 1, sortKey: 20, platformId: "telegram" }),
+    conv("tg", { unread: 1, sortKey: 20, platformId: "signal" }),
     conv("solo", { unread: 4, sortKey: 10 }),
     conv("grp", { kind: "group", unread: 5, sortKey: 15 }),
     conv("archP1", { archived: true, unread: 3 }),
@@ -346,9 +346,9 @@ const ids = (rows) =>
 {
   const list = [
     conv("wa", { platformId: "whatsapp", unread: 1, sortKey: 30 }),
-    conv("tg", { platformId: "telegram", platformName: "Telegram", unread: 0, sortKey: 20 }),
+    conv("tg", { platformId: "signal", platformName: "Signal", unread: 0, sortKey: 20 }),
     conv("solo", { platformId: "whatsapp", unread: 0, sortKey: 10 }),
-    conv("grp", { kind: "group", platformId: "telegram", platformName: "Telegram", unread: 2, sortKey: 40 }),
+    conv("grp", { kind: "group", platformId: "signal", platformName: "Signal", unread: 2, sortKey: 40 }),
     conv("arch", { archived: true, platformId: "whatsapp", unread: 9 }),
   ];
   const counts = selectSidebarFilterCounts({
@@ -356,11 +356,11 @@ const ids = (rows) =>
     people: [{ id: "p1", conversationIds: ["wa", "tg"] }],
     now: NOW,
   });
-  // 3 linhas ativas: pessoa (wa+tg), grupo (telegram), solo (whatsapp).
+  // 3 linhas ativas: pessoa (wa+signal), grupo (signal), solo (whatsapp).
   assert.equal(counts.all, 3);
   assert.equal(counts.unread, 2);
   const byId = Object.fromEntries(counts.providers.map((p) => [p.id, p.count]));
-  assert.deepEqual(byId, { whatsapp: 2, telegram: 2 });
+  assert.deepEqual(byId, { whatsapp: 2, signal: 2 });
   assert.equal(counts.providers[0].name.length > 0, true);
   assert.equal(counts.providers[0].color.startsWith("var(") || counts.providers[0].color.startsWith("#"), true);
 }
@@ -403,7 +403,7 @@ const ids = (rows) =>
   for (let i = 0; i < 55; i++) list.push(conv(`c${i}`, { sortKey: NOW - 100 - i }));
   // Pessoa com duas conversas muito recentes conta como UMA linha.
   list.push(conv("pwa", { sortKey: NOW - 1, title: "Ana" }));
-  list.push(conv("ptg", { sortKey: NOW - 2, title: "Ana TG", platformId: "telegram", platformName: "Telegram" }));
+  list.push(conv("ptg", { sortKey: NOW - 2, title: "Ana Signal", platformId: "signal", platformName: "Signal" }));
   list.push(conv("oldUnread", { sortKey: oldKey(), unread: 1, groupLabel: "Earlier" }));
   list.push(conv("oldRead", { sortKey: oldKey(5), groupLabel: "Earlier" }));
   const people = [{ id: "p1", conversationIds: ["pwa", "ptg"] }];
@@ -481,7 +481,7 @@ const ids = (rows) =>
   const list = [
     conv("recent", { platformId: "whatsapp", unread: 1, sortKey: NOW - 1 }),
     conv("oldRead", { platformId: "whatsapp", unread: 0, sortKey: oldKey() }),
-    conv("oldUnread", { platformId: "telegram", platformName: "Telegram", unread: 2, sortKey: oldKey(5), groupLabel: "Earlier" }),
+    conv("oldUnread", { platformId: "signal", platformName: "Signal", unread: 2, sortKey: oldKey(5), groupLabel: "Earlier" }),
     conv("oldSelected", { platformId: "whatsapp", sortKey: oldKey(10), groupLabel: "Earlier" }),
   ];
   const counts = selectSidebarFilterCounts({ conversations: list, people: [], now: NOW });
@@ -489,7 +489,7 @@ const ids = (rows) =>
   assert.equal(counts.unread, 2);
   assert.deepEqual(
     Object.fromEntries(counts.providers.map((p) => [p.id, p.count])),
-    { whatsapp: 1, telegram: 1 },
+    { whatsapp: 1, signal: 1 },
   );
   const withSelected = selectSidebarFilterCounts({
     conversations: list,
@@ -514,8 +514,8 @@ const ids = (rows) =>
     g("general", { title: "General", unread: 3, sortKey: 30 }),
     g("audio", { title: "Audio Tracks", unread: 0, sortKey: 20 }),
     g("lyrics", { title: "Lyrics", unread: 2, sortKey: 10, description: "Letras das músicas" }),
-    conv("solo-grp", { kind: "group", title: "Solo Group", sortKey: 35, platformId: "telegram", platformName: "Telegram" }),
-    conv("dm1", { title: "Ana", sortKey: 5, platformId: "telegram", platformName: "Telegram" }),
+    conv("solo-grp", { kind: "group", title: "Solo Group", sortKey: 35, platformId: "signal", platformName: "Signal" }),
+    conv("dm1", { title: "Ana", sortKey: 5, platformId: "signal", platformName: "Signal" }),
   ];
   const { groups, unreadCount } = run({ conversations: list });
   const rows = flat(groups);

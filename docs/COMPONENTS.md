@@ -56,7 +56,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Textarea / Composer** | Raio 22, borda `border/soft`, foco com anel gradiente animado + glow ao escrever, placeholder “Message Ana on WhatsApp…”, draft real, cursor, toolbar (anexo / voz / Schedule / Send), estado Reply e Edit com `ReplyHeader` no mesmo sheet/outline | `Composer` (18×), `Typing / Composer`, `Reply / Composer`, `Input hit area`, `Draft text`, `Cursor` (5×) | 🧩 composição no `InboxPreview` (textarea controlada + `.focus-gradient` + sheet partilhado com `ReplyHeader` + envio/reply/edit) — extrair para `Composer` |
 | **Switch / Toggle** | Ligado/desligado; knob; “Focus mode”, “Mute notifications”; `Toggle` no drawer | `Toggle`, `Knob` (fundo de `Contact info drawer example`); `Account Card`/sidebars (estado IA) | ✅ `Switch` (Radix; `tooltip`, `tooltipSide`, `tooltipAlign`, `tooltipDelayDuration` opcionais) |
 | **Tabs / FilterTab** | Conjunto nativo `Tab`: State (Active/Default) × Size (Sm 68 / Md 84); filtros All · 6 / Unread · 3 / Scheduled · 2; variantes de sidebar | `Tab` (4 variantes), `Tab / All · 6`, `Tab / Unread · 3`, `Tab / Scheduled · 2`, `Tab / Scheduled · 2`; `Tabs` na sidebar Traditional | ✅ `Tabs` (Radix, pill); `TabsTrigger` disabled com `pointer-events-none` e texto AA por `color-mix` de tokens (sem opacidade); filtro de inbox 🧩 |
-| **Search field (inbox list)** | Campo da coluna Inbox list / filtros `Filter / Priority`, `Filter / Unread`, `Filter / Scheduled`, `Filter / All` | Boards `Inbox - Light (Email)` / `(Traditional)` | ⬜ variante `FilterChip` |
+| **Search field (inbox list)** | Campo da coluna Inbox list / filtros `Filter / Priority`, `Filter / Unread`, `Filter / Scheduled`, `Filter / All` | Boards `Inbox - Light (ThreeColumn)` / `(Traditional)` | ⬜ variante `FilterChip` |
 | **Select / Dropdown** | Não existe como controlo nativo; o menu de anexos é um painel de opções; “tabs”/menus implícitos em filtros | `Panel / Attachment tray`, `Option / Photos & files`, `Option / Document`, `Option / Voice note`, `Option / Contact card` | ✅ `Dropdown` (Radix `DropdownMenu`; trigger, items, radio/checkbox, label, separador; item desativado sem opacidade: título/descrição `text-ink-secondary`, ícone `text-ink-muted`; `description` `text-ink-secondary` e `text-ink` em `data-highlighted`; `modal` passthrough, por omissão modal; `surface="sidebar"` opt-in porta a superfície escura da sidebar + `.sidebar-popover` para menus ancorados no header/sidebar, com `DropdownItemShell` para linhas bespoke) |
 | **Accordion / Details card** | Cartão de cabeçalho + acção de detalhes com chevro e conteúdo expansível; usado em Contas (com secção aninhada «Avançado») e Extensões | Definições (`Accounts`, `Extensions`) | ✅ `ui/AccordionCard` (`AccordionCard`, `AccordionSection`, `AccordionCollapse`, `AccordionChevron`; height 0↔auto + fade com as curvas do dropdown e do welcome, reduced motion) |
 | **Calendar / DatePicker / TimePicker** | Não desenhado no Penpot; havia `Icon / calendar`, `Next send card` (“Today, 20:00 · Ana Martins”), `Scheduled strip` (“Today, 17:30”, Edit) e `Edit time` | `Sidebar` kitchen sink (`Card / Next send`), `Schedule & attachments example`, `Contact info drawer example` | ✅ `ui/Calendar` (grelha mensal compacta, semana a começar na segunda, navegação por teclado, seleção em tokens `berry` do tema, dias passados desativados por tokens) + `SchedulePopover` (só inputs e botões: campo livre PT/EN cuja zona de opções são botões — presets quando vazio, sugestão interpretada clicável quando se escreve — e abas `Sugestões`/`Calendário` com calendário + hora `HH:MM`). Sem dependência externa. |
@@ -69,12 +69,12 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 
 | Componente | Variantes / estados | Evidência | Estado |
 | --- | --- | --- | --- |
-| **Sidebar** | **Componente nativo**: Type (Email · Traditional · Kitchen Sink) × Theme (Light · Dark) = 6 variantes, 288×900; instâncias em 10 boards (Inbox ×6, Typing ×2, Reply ×2) | `Sidebar` (1040×1960), `Components / Sidebar — Guide`, `Anatomy / Sidebar Variants` | 🧩 reconstruída no `InboxPreview`; extrair como componente paramétrico ⬜ |
+| **Sidebar** | **Componente nativo**: Type (ThreeColumn · Traditional · Kitchen Sink) × Theme (Light · Dark) = 6 variantes, 288×900; instâncias em 10 boards (Inbox ×6, Typing ×2, Reply ×2) | `Sidebar` (1040×1960), `Components / Sidebar — Guide`, `Anatomy / Sidebar Variants` | 🧩 reconstruída no `InboxPreview`; extrair como componente paramétrico ⬜ |
 | **Brand / Logo** | Berry Bubble (bolha de fala com sementes) + palavra `strawberry` em Instrument Serif; tagline `UNIFIED INBOX`; variantes app icon / monochrome / wordmark | Página 01 secção 02; `Brand / Logo` (25×), `Brand / Berry Bubble` (12×), `Berry Bubble` (37×) | ✅ `BrandMark` + wordmark; favicon/ícones Tauri gerados |
 | **WorkspaceSwitch** | “strawberry · trocar workspace” (chevron) | `Workspace switch` (13×) | ⬜ |
 | **NewMessageButton** | CTA Aurora + keycap `N`/`⌘N` (248 px) | `New message` (13×), `CTA / New message` | 🧩 no `InboxPreview` |
 | **NavItem** | Inbox / Priority / Scheduled / Archive / People / AI / All messages; ativo com `bg-sidebar-raised` + count pill Aurora; ícone + label + count | `Nav / Inbox`, `Nav / Priority`, `Nav / Scheduled`, `Nav / Archive`, `Nav / AI`, `Active bar` (22×), `Count` (13×) | 🧩 preferir `NavItem` reutilizável ⬜ |
-| **PlatformRow / PlatformList** | All messages (dot gradiente) + WhatsApp 2 · Telegram 1 · Slack 4 · Instagram 1 · Email 2 · Signal 2; dot colorido | Sidebars (blocos “PLATFORMS”), `Platform / * dot` | 🧩 no `InboxPreview` + tokens de plataforma ✅ |
+| **PlatformRow / PlatformList** | All messages (dot gradiente) + WhatsApp 2 · Slack 4 · Instagram 1 · Signal 2; dot colorido | Sidebars (blocos “PLATFORMS”), `Platform / * dot` | 🧩 no `InboxPreview` + tokens de plataforma ✅ |
 | **ConversationRow / ChatRow** | Avatar + iniciais + dot de plataforma + nome + preview + hora + unread badge; ativo e não-lido | `Chat row / Ana Martins`, `Chat row / Design Team`, `Chat row / Sofia Ribeiro`, … (9×), `Inbox list` (9×), `Row divider` (54×) | ⬜ |
 | **RecentItem / RecentList** | Avatar + badge de plataforma + nome + preview + hora + unread; agrupado `TODAY`/`YESTERDAY`; barra ativa | `Recent / Ana Martins` (6×), `Recent / *` (Kitchen Sink) | ⬜ |
 | **NextSendCard** | Cabeçalho “Next send”, “Today, 20:00 · Ana Martins”, “Final files · v2”, relógio | `Card / Next send` (6×), `Next send / Clock disc` | ⬜ |
@@ -105,7 +105,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Voice note** | Gravador (até 5:00), bolha de voz (“Voice message · 0:24”) | `Voice / Card` (página 01), `Option / Voice note`, `Voice` (18×) | ⬜ |
 | **EncryptionNote** | Lock + “Encrypted in transit on WhatsApp” | `Encryption` (5×), `Encryption icon` (13×) | 🧩 no `InboxPreview` |
 | **KeyHints** | “Enter ↵ to send · Shift Enter new line” | `Key hints` (18×) | 🧩 no `InboxPreview` |
-| **InboxList** | Coluna 376×900 exclusiva da variante Email; header, pesquisa, filtros, lista de conversas | `Inbox list` (9×), `Inbox - * (Email)` | 🧩 dropdown de filtro único (Todos / Não lidos / por provedor, sempre visível no trigger) com contagem estável de não lidos na sidebar; coluna 376×900 ⬜ |
+| **InboxList** | Coluna 376×900 exclusiva da variante ThreeColumn; header, pesquisa, filtros, lista de conversas | `Inbox list` (9×), `Inbox - * (ThreeColumn)` | 🧩 dropdown de filtro único (Todos / Não lidos / por provedor, sempre visível no trigger) com contagem estável de não lidos na sidebar; coluna 376×900 ⬜ |
 | **NoteCard / Note** | Notas e cartões de destaque (ex.: “Note card”, “Note / grouping”) | `Note card`, `Note` (2×) | ⬜ P2 |
 | **Attachment/FilePreview** | Preview de imagem/PDF antes de enviar (não desenhado; inferido do tray) | — | ⬜ P2 |
 
@@ -140,7 +140,7 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 | **Divider / Rule** | Divisores horizontais/verticais, header rule, row divider | `Row divider` (54×), `Header rule` (16×), `Rule / *` | ⬜ componente `Separator` (simples) |
 | **AccountCard** | Ver 2.3 | — | 🧩 |
 | **TokenSwatch / SwatchRow** | Apenas no Design OS (documentação de tokens); não é UI de produto | `Design Tokens / Core` | 🧩 Foundations (não generalizar para a app) |
-| **DataTable / KeyValue** | Tabelas de especificações/tokens apenas na documentação | `Specs / Variants Matrix`, `Design Tokens / Core` | ⬜ P2 se houver página de definições |
+| **DataTable / KeyValue** | Tabelas de especificações/tokens apenas na documentação | `Specs / Variants Table`, `Design Tokens / Core` | ⬜ P2 se houver página de definições |
 | **RichText / Markdown** | Mensagens com formatação (negrito/itálico/riscado/código/citação) via `formatting` do manifesto; parser em `src/lib/formatting.ts`. Listas/markdown completo ainda não | `formatting` no manifesto (ver `docs/EXTENSIONS.md`) | 🟡 parcial |
 
 ### 2.7 Fundações visuais (não são componentes de produto, mas reutilizáveis)
@@ -159,12 +159,12 @@ variantes e estados consistentes em Light/Dark e com qualquer cor de marca.
 ## 3. Contratos de comportamento a preservar
 
 Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
-`Specs / Variants Matrix`:
+`Specs / Variants Table`:
 
 1. **Temas:** Light e Dark partilham os mesmos nomes de tokens; a sidebar é sempre escura
    em ambos (superfícies plum), com texto claro. Não duplicar componentes por tema.
-2. **Variantes estruturais:** Email = 3 colunas (`288 + 376 + 776`), Traditional e Kitchen
-   Sink = 2 colunas (`288 + 1152`). A `Inbox list` só existe em Email; nas outras a lista
+2. **Variantes estruturais:** ThreeColumn = 3 colunas (`288 + 376 + 776`), Traditional e Kitchen
+   Sink = 2 colunas (`288 + 1152`). A `Inbox list` só existe em ThreeColumn; nas outras a lista
    vive na Sidebar. No mobile, a sidebar colapsa (drawer) e a conversa ocupa 100%.
 3. **Mensagens agrupadas:** mesmo remetente, sem avatar repetido, bolhas com raio 18
    (canto “tail” 6 px), gap 4 px, **um único meta/timestamp** por grupo.
@@ -241,7 +241,7 @@ Extraídos de `Specs / States & Content Contract`, `Specs / Naming & Grouping` e
 11. **Pessoas (ligação manual, estilo Beeper) e linhas da sidebar:** uma pessoa
     é um grupo **criado pelo utilizador** (`people: Person[]` na store, persistido):
     `{ id, conversationIds[], name?, avatar?, note? }`. Nunca há associação
-    automática por nome/telefone/email; só DMs entram numa pessoa e grupos nunca
+    automática por nome/telefone/endereço de correio; só DMs entram numa pessoa e grupos nunca
     são fundidos. Ligações órfãs (conversas que já não existem) são limpas na
     hidratação; uma pessoa sem conversas desaparece; um avatar escolhido a partir
     de uma conversa desassociada volta a automático. Na sidebar há **uma linha

@@ -8,12 +8,10 @@
 
 export type PlatformId =
   | "whatsapp"
-  | "telegram"
   | "slack"
   | "instagram"
-  | "email"
+  | "messenger"
   | "signal"
-  | "matrix"
   | "strawberry"
   | "custom";
 
@@ -27,12 +25,10 @@ export interface PlatformMeta {
 /** Cores canónicas do Penpot (docs/THEME.md). */
 export const PLATFORMS: Record<string, PlatformMeta> = {
   whatsapp: { id: "whatsapp", name: "WhatsApp", color: "var(--platform-whatsapp)" },
-  telegram: { id: "telegram", name: "Telegram", color: "var(--platform-telegram)" },
   slack: { id: "slack", name: "Slack", color: "var(--platform-slack)" },
   instagram: { id: "instagram", name: "Instagram", color: "var(--platform-instagram)" },
-  email: { id: "email", name: "Email", color: "var(--platform-email)" },
+  messenger: { id: "messenger", name: "Messenger", color: "var(--platform-messenger)" },
   signal: { id: "signal", name: "Signal", color: "var(--platform-signal)" },
-  matrix: { id: "matrix", name: "Matrix", color: "#0DBD8B" },
   strawberry: { id: "strawberry", name: "Strawberry", color: "#FF2D55" },
 };
 
@@ -157,6 +153,9 @@ export interface Conversation {
   lastAtLabel: string;
   /** Ordenação decrescente na sidebar. */
   sortKey: number;
+  /** Epoch ms da mensagem de saída mais recente conhecida pela bridge para
+   *  esta conversa. Ausente = desconhecido (bridges antigas não o enviam). */
+  lastOutboundTs?: number;
   encryptionNote?: string;
   /** Capacidades efetivas desta conversa (já intersectadas com o manifesto
    *  pela bridge; Bridge v1.8). Ausentes em bridges antigas. */
@@ -305,9 +304,42 @@ export interface MessagePage {
   total?: number;
 }
 
+/** Categoria de apresentação de um anexo para filtro de página (espelho de
+ *  `people.AttachmentCategory`; precedência sticker → image → video → audio
+ *  → file, a mesma de `attachmentCategory`). A app v1 não envia `kind`. */
+export type AttachmentPageKind = "image" | "video" | "audio" | "sticker" | "file";
+
+/** Opções de `listAttachmentsPage` (extensão opcional sobre o protocolo
+ *  `bridge/1.7`, sem bump nem `Capability` nova). `limit` conta ENTRADAS de
+ *  anexo (pós-filtro `kind`), não mensagens; `before` é o cursor opaco da
+ *  página anterior (`nextCursor` = messageId da última mensagem incluída). */
+export interface ListAttachmentsOptions {
+  limit?: number;
+  before?: string;
+  kind?: AttachmentPageKind;
+}
+
+/** Uma entrada de anexo de `AttachmentPage`: só metadados allowlist do anexo
+ *  (nunca texto da mensagem, `editHistory` nem bytes). Entradas da mesma
+ *  mensagem vêm contíguas, pela ordem original dos anexos. */
+export interface AttachmentPageEntry {
+  messageId: string;
+  ts?: number;
+  attachment: AttachmentRef;
+}
+
+/** Página de anexos da mais recente para a mais antiga. Uma mensagem nunca é
+ *  cortada entre páginas (a 1.ª da página pode exceder o `limit` inteira). */
+export interface AttachmentPage {
+  entries: AttachmentPageEntry[];
+  hasMore: boolean;
+  nextCursor?: string;
+  total?: number;
+}
+
 /** Estado de login de uma extensão com sessão pessoal (Bridge v1.1).
  *  `waiting_step` (Bridge v1.8): o provider pediu um passo adicional (ex.:
- *  password 2FA do Telegram) descrito em `AuthStatus.challenge`. */
+ *  password 2FA) descrito em `AuthStatus.challenge`. */
 export type AuthState = "logged_out" | "waiting_qr" | "waiting_step" | "logged_in" | "error";
 
 /** Campo de um desafio de autenticação em vários passos (Bridge v1.8). */
@@ -373,6 +405,27 @@ export interface AuthStatus {
   challenge?: AuthChallenge;
 }
 
+/** Categoria de apresentação de uma falha de sync de conversas por conta. */
+export type AccountSyncErrorKind = "session_expired" | "sync_failed";
+
+/**
+ * Erro do último sync de conversas com falha, por conta (efémero na store,
+ * nunca persiste — ver `syncErrorByAccount` em `store.ts`). Existe para uma
+ * falha de sync não parecer «conectado, zero conversas»: sucesso limpa o
+ * registo; falha preserva as conversas já conhecidas. `message` é o detalhe
+ * técnico da bridge (limitado); o título visível vem dos locales conforme
+ * `kind` (`session_expired` só com evidência: código `SESSION_EXPIRED`,
+ * 401/403 ou palavras de sessão/checkpoint na mensagem).
+ */
+export interface AccountSyncError {
+  message: string;
+  status?: number;
+  code?: string;
+  kind: AccountSyncErrorKind;
+  /** Epoch ms da primeira falha desta assinatura (deduplicada por poll). */
+  at: number;
+}
+
 /** Eventos normalizados vindos de um provider (push). */
 export type ProviderEvent =
   | {
@@ -420,6 +473,14 @@ export interface ProviderAdapter {
     options?: ListMessagesOptions,
     knownMedia?: ReadonlyMap<string, string>,
   ): Promise<MessagePage>;
+  /** Extensão opcional (protocolo continua `bridge/1.7`): página de anexos
+   *  sem carregar as mensagens. A presença do método é o sinal, como em
+   *  `listMessagesPage` — sem `Capability` nova. Bridges sem o handler
+   *  rejeitam com 501/404 e a store cai para extrair de `listMessagesPage`. */
+  listAttachmentsPage?(
+    conversationId: string,
+    options?: ListAttachmentsOptions,
+  ): Promise<AttachmentPage>;
   sendMessage(conversationId: string, input: SendInput): Promise<Message>;
   editMessage(messageId: string, text: string): Promise<void>;
   /** Apaga a mensagem NO provider (capability `delete`). Distinto de remover
@@ -441,7 +502,7 @@ export interface ProviderAdapter {
    *  (501/404 em bridges sem handler são esperadas e invisíveis) e o estado
    *  local de leitura nunca depende deste envio. Só faz sentido com a
    *  capability `readReceipts`; `messageIds` são os ids recém-lidos
-   *  localmente — bridges com recibo cumulativo (Matrix) podem usar só o
+   *  localmente — bridges com recibo cumulativo podem usar só o
    *  último. Sem reenvio retroativo: só leituras novas contam. */
   markConversationRead?(conversationId: string, messageIds: string[]): Promise<void>;
   /** Bridge v1.8 (opcional): bloqueia/desbloqueia uma DM (capability `block`).

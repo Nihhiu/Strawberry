@@ -14,7 +14,7 @@ import {
   isCompressibleImage,
 } from "../media/imagePolicy.ts";
 
-/** Lado maior máximo de um sticker (padrão 512×512 do WhatsApp/Telegram). */
+/** Lado maior máximo de um sticker (padrão 512×512). */
 export const MAX_STICKER_EDGE = 512;
 /** Teto do resultado de um sticker estático já convertido. */
 export const MAX_STATIC_STICKER_BYTES = 512 * 1024;

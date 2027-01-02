@@ -1,7 +1,11 @@
 import type {
+  AttachmentPage,
+  AttachmentPageEntry,
+  AttachmentPageKind,
   AttachmentRef,
   AuthStatus,
   Conversation,
+  ListAttachmentsOptions,
   ListMessagesOptions,
   Message,
   MessagePage,
@@ -33,12 +37,46 @@ function absolutizeUrl(baseUrl: string, url?: string): string | undefined {
   return url.startsWith("/") ? `${baseUrl}${url}` : `${baseUrl}/${url}`;
 }
 
+type ReplyToContract = NonNullable<Message["replyTo"]>;
+
+/** `replyTo` do contrato: objeto {id?, author, text}. Bridges que emitem só o
+ *  id (string solta) são convertidas com author/text vazios; campos não-string
+ *  são coagidos para "" em vez de propagarem undefined à UI. */
+function sanitizeReplyTo(raw: unknown): ReplyToContract | undefined {
+  if (typeof raw === "string") return raw ? { id: raw, author: "", text: "" } : undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === "string" && obj.id ? obj.id : undefined;
+  const author = typeof obj.author === "string" ? obj.author : "";
+  const text = typeof obj.text === "string" ? obj.text : "";
+  if (!id && !author && !text) return undefined;
+  return {
+    ...(id ? { id } : {}),
+    author,
+    text,
+    ...(obj.authorIsYou === true ? { authorIsYou: true } : {}),
+  };
+}
+
+/** Garante `text` string e `replyTo` no formato do contrato em mensagens vindas
+ *  do wire, para nenhuma bridge rebentar o render com campos em falta. */
+function sanitizeBridgeMessage(message: Message): Message {
+  if (!message || typeof message !== "object") return message;
+  const replyTo = sanitizeReplyTo((message as { replyTo?: unknown }).replyTo);
+  const text = typeof message.text === "string" ? message.text : "";
+  if (text === message.text && replyTo === message.replyTo) return message;
+  return { ...message, text, replyTo };
+}
+
 /** Normaliza a resposta de `messages`: array (bridge legada) ou página v1.7. */
 function normalizeMessagePage(raw: unknown): MessagePage {
-  if (Array.isArray(raw)) return { messages: raw as Message[], hasMore: false };
+  if (Array.isArray(raw))
+    return { messages: (raw as Message[]).map(sanitizeBridgeMessage), hasMore: false };
   if (raw && typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
-    const messages = Array.isArray(obj.messages) ? (obj.messages as Message[]) : [];
+    const messages = Array.isArray(obj.messages)
+      ? (obj.messages as Message[]).map(sanitizeBridgeMessage)
+      : [];
     let hasMore = obj.hasMore === true;
     let nextCursor =
       typeof obj.nextCursor === "string" && obj.nextCursor ? obj.nextCursor : undefined;
@@ -55,6 +93,96 @@ function normalizeMessagePage(raw: unknown): MessagePage {
     };
   }
   return { messages: [], hasMore: false };
+}
+
+const ATTACHMENT_PAGE_KINDS: AttachmentPageKind[] = ["image", "video", "audio", "sticker", "file"];
+
+/** Anexo da página de anexos: só a allowlist de metadados do contrato
+ *  (campos ausentes omitidos; nunca texto/bytes vindos do wire). */
+function normalizePageAttachment(raw: unknown): AttachmentRef | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const kind =
+    typeof obj.kind === "string" && (ATTACHMENT_PAGE_KINDS as string[]).includes(obj.kind)
+      ? (obj.kind as AttachmentPageKind)
+      : obj.kind === "voice"
+        ? "voice"
+        : undefined;
+  const waveform = Array.isArray(obj.waveform)
+    ? obj.waveform.filter((v): v is number => typeof v === "number")
+    : undefined;
+  return {
+    name: typeof obj.name === "string" ? obj.name : "",
+    meta: typeof obj.meta === "string" ? obj.meta : "",
+    ...(kind ? { kind } : {}),
+    ...(typeof obj.mimeType === "string" ? { mimeType: obj.mimeType } : {}),
+    ...(typeof obj.url === "string" ? { url: obj.url } : {}),
+    ...(typeof obj.sizeBytes === "number" ? { sizeBytes: obj.sizeBytes } : {}),
+    ...(typeof obj.durationMs === "number" ? { durationMs: obj.durationMs } : {}),
+    ...(waveform?.length ? { waveform } : {}),
+  };
+}
+
+/** Normaliza a resposta de `attachments`: entradas válidas na ordem do
+ *  servidor (mais recente → mais antiga, mesma mensagem contígua). Sem
+ *  `nextCursor` com `hasMore`, deriva-o do `messageId` da última entrada. */
+function normalizeAttachmentPage(raw: unknown): AttachmentPage {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { entries: [], hasMore: false };
+  }
+  const obj = raw as Record<string, unknown>;
+  const entries: AttachmentPageEntry[] = [];
+  if (Array.isArray(obj.entries)) {
+    for (const item of obj.entries) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+      const attachment = normalizePageAttachment(entry.attachment);
+      if (!messageId || !attachment) continue;
+      entries.push({
+        messageId,
+        ...(typeof entry.ts === "number" ? { ts: entry.ts } : {}),
+        attachment,
+      });
+    }
+  }
+  let hasMore = obj.hasMore === true;
+  let nextCursor =
+    typeof obj.nextCursor === "string" && obj.nextCursor ? obj.nextCursor : undefined;
+  if (hasMore && !nextCursor) {
+    const last = entries[entries.length - 1]?.messageId;
+    if (last) nextCursor = last;
+    else hasMore = false;
+  }
+  return {
+    entries,
+    hasMore,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(typeof obj.total === "number" ? { total: obj.total } : {}),
+  };
+}
+
+/** Conversas cuja bridge respondeu sem paginação (array legado em vez de
+ *  `{messages,hasMore,nextCursor}`): o histórico fica com `hasMore=false` e
+ *  não há páginas antigas para carregar além das mensagens já carregadas. */
+const conversationsWithoutPagination = new Set<string>();
+
+/** `true` quando a última resposta de mensagens desta conversa caiu no
+ *  fallback sem paginação da bridge (array legado, `hasMore=false`). */
+export function messagePaginationUnavailable(conversationId: string): boolean {
+  return conversationsWithoutPagination.has(conversationId);
+}
+
+function noteMessagePagePagination(conversationId: string, raw: unknown): void {
+  if (!Array.isArray(raw)) {
+    conversationsWithoutPagination.delete(conversationId);
+    return;
+  }
+  if (conversationsWithoutPagination.has(conversationId)) return;
+  conversationsWithoutPagination.add(conversationId);
+  console.warn(
+    `[bridge] extensão sem paginação de mensagens na conversa ${conversationId}: fallback hasMore=false; só estão disponíveis as mensagens já carregadas`,
+  );
 }
 
 function withAbsoluteAttachmentUrls(baseUrl: string, message: Message): Message {
@@ -269,6 +397,50 @@ export class BridgeAdapter implements ProviderAdapter {
     return this.resolveMediaUrls(messages, knownMedia);
   }
 
+  /** Resolve as URLs dos anexos da página como no caminho de mensagens:
+   *  agrupa as entradas contíguas de cada mensagem em mensagens sintéticas
+   *  e passa-as por `mapRemoteMessages` (HTTP: absolutize; stdio lazy:
+   *  rewrite `sbmedia:`; stdio legado: data URLs via RPC/cache). */
+  private async mapRemoteAttachmentEntries(
+    entries: AttachmentPageEntry[],
+    lazy: boolean,
+  ): Promise<AttachmentPageEntry[]> {
+    if (!entries.length) return entries;
+    const synthetic: Message[] = [];
+    const runByEntry: number[] = [];
+    const indexByEntry: number[] = [];
+    for (const entry of entries) {
+      const run = synthetic.length - 1;
+      const last = synthetic[run];
+      if (last && last.id === entry.messageId) {
+        const index = last.attachments?.length ?? 0;
+        last.attachments = [...(last.attachments ?? []), entry.attachment];
+        runByEntry.push(run);
+        indexByEntry.push(index);
+      } else {
+        synthetic.push({
+          id: entry.messageId,
+          conversationId: "",
+          side: "in",
+          authorName: "",
+          text: "",
+          atLabel: "",
+          status: "received",
+          ...(entry.ts != null ? { ts: entry.ts } : {}),
+          attachments: [entry.attachment],
+        });
+        runByEntry.push(synthetic.length - 1);
+        indexByEntry.push(0);
+      }
+    }
+    const resolved = await this.mapRemoteMessages(synthetic, lazy);
+    return entries.map((entry, i) => ({
+      ...entry,
+      attachment:
+        resolved[runByEntry[i] ?? -1]?.attachments?.[indexByEntry[i] ?? -1] ?? entry.attachment,
+    }));
+  }
+
   private externalId(conversationId: string): string {
     return conversationId.split(":").slice(1).join(":");
   }
@@ -369,11 +541,31 @@ export class BridgeAdapter implements ProviderAdapter {
     return this.token ? { Authorization: `Bearer ${this.token}` } : {};
   }
 
+  /**
+   * Erro de resposta HTTP não-ok: propaga o `{ error }`/`{ message }` da
+   * bridge com o status no fim, em vez de um genérico "Bridge 5xx". É a
+   * única pista visível no tooltip "Failed" da mensagem — e no estado de
+   * erro de sync por conta (`lib/syncError.ts`), onde o detalhe distingue
+   * expiração de sessão (`SESSION_EXPIRED`) de uma falha genérica.
+   */
+  private async responseError(res: Response, path: string): Promise<Error> {
+    let detail = "";
+    try {
+      const data = (await res.json()) as { error?: string; message?: string };
+      detail = data.error ?? data.message ?? "";
+    } catch {
+      detail = "";
+    }
+    return new Error(
+      detail ? `${detail} (Bridge ${res.status} em ${path})` : `Bridge ${res.status} em ${path}`,
+    );
+  }
+
   private async get<T>(path: string): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       headers: { Accept: "application/json", ...this.authHeaders() },
     });
-    if (!res.ok) throw new Error(`Bridge ${res.status} em ${path}`);
+    if (!res.ok) throw await this.responseError(res, path);
     return (await res.json()) as T;
   }
 
@@ -383,18 +575,7 @@ export class BridgeAdapter implements ProviderAdapter {
       headers: { "Content-Type": "application/json", Accept: "application/json", ...this.authHeaders() },
       body: JSON.stringify(body),
     });
-    if (!res.ok) {
-      // Propaga o { error } da bridge em vez de um genérico "Bridge 5xx":
-      // é a única pista visível no tooltip "Failed" da mensagem.
-      let detail = "";
-      try {
-        const data = (await res.json()) as { error?: string; message?: string };
-        detail = data.error ?? data.message ?? "";
-      } catch {
-        detail = "";
-      }
-      throw new Error(detail ? `${detail} (Bridge ${res.status} em ${path})` : `Bridge ${res.status} em ${path}`);
-    }
+    if (!res.ok) throw await this.responseError(res, path);
     return (await res.json()) as T;
   }
 
@@ -443,6 +624,7 @@ export class BridgeAdapter implements ProviderAdapter {
       // inválido vindo do wire.
       delete base.blocked;
       delete base.sendRestriction;
+      delete base.lastOutboundTs;
       const spaceRaw = rawSpace?.id ?? "";
       const spaceColon = spaceRaw.indexOf(":");
       const spaceExternal =
@@ -463,6 +645,12 @@ export class BridgeAdapter implements ProviderAdapter {
       const capabilities = effectiveCapabilities(this.capabilities, declaredCaps);
       const blocked = c.blocked === true;
       const sendRestriction = normalizeSendRestriction(c.sendRestriction, blocked);
+      const lastOutboundTs =
+        typeof c.lastOutboundTs === "number" &&
+        Number.isFinite(c.lastOutboundTs) &&
+        c.lastOutboundTs > 0
+          ? c.lastOutboundTs
+          : undefined;
       const members = c.members
         ? await Promise.all(
             c.members.map(async (m) => {
@@ -481,6 +669,7 @@ export class BridgeAdapter implements ProviderAdapter {
         avatarUrl,
         ...(blocked ? { blocked: true } : {}),
         ...(sendRestriction ? { sendRestriction } : {}),
+        ...(lastOutboundTs !== undefined ? { lastOutboundTs } : {}),
         ...(members ? { members } : {}),
         ...(space ? { space } : {}),
         ...(isSpaceAnnounce ? { isSpaceAnnounce: true } : {}),
@@ -516,6 +705,7 @@ export class BridgeAdapter implements ProviderAdapter {
         ...(options?.before ? { before: options.before } : {}),
       });
       const page = normalizeMessagePage(raw);
+      noteMessagePagePagination(conversationId, raw);
       const messages = await this.mapRemoteMessages(page.messages, lazy, knownMedia);
       return { ...page, messages };
     }
@@ -527,8 +717,42 @@ export class BridgeAdapter implements ProviderAdapter {
       `/conversations/${encodeURIComponent(externalId)}/messages${suffix}`,
     );
     const page = normalizeMessagePage(raw);
+    noteMessagePagePagination(conversationId, raw);
     const messages = await this.mapRemoteMessages(page.messages, lazy, knownMedia);
     return { ...page, messages };
+  }
+
+  /** Extensão opcional sobre `bridge/1.7` (sem bump): página de anexos por
+   *  stdio (`attachments`) ou HTTP (`GET .../attachments`). Campos opcionais
+   *  omitidos quando ausentes. Bridge sem handler rejeita 501/404 (ou método
+   *  desconhecido no stdio) — quem chama (store) decide o fallback Fase 1.
+   *  As URLs já vêm resolvidas como no caminho de mensagens. */
+  async listAttachmentsPage(
+    conversationId: string,
+    options?: ListAttachmentsOptions,
+  ): Promise<AttachmentPage> {
+    const externalId = this.externalId(conversationId);
+    const lazy = await this.usesLazyMedia();
+    if (this.stdio) {
+      const raw = await this.rpc<unknown>("attachments", {
+        conversationId: externalId,
+        ...(options?.limit != null ? { limit: options.limit } : {}),
+        ...(options?.before ? { before: options.before } : {}),
+        ...(options?.kind ? { kind: options.kind } : {}),
+      });
+      const page = normalizeAttachmentPage(raw);
+      return { ...page, entries: await this.mapRemoteAttachmentEntries(page.entries, lazy) };
+    }
+    const qs = new URLSearchParams();
+    if (options?.limit != null) qs.set("limit", String(options.limit));
+    if (options?.before) qs.set("before", options.before);
+    if (options?.kind) qs.set("kind", options.kind);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await this.get<unknown>(
+      `/conversations/${encodeURIComponent(externalId)}/attachments${suffix}`,
+    );
+    const page = normalizeAttachmentPage(raw);
+    return { ...page, entries: await this.mapRemoteAttachmentEntries(page.entries, lazy) };
   }
 
   /** Bridge v1.3 (opcional): pesquisa no histórico do provider. Rejeita com
@@ -660,13 +884,30 @@ export class BridgeAdapter implements ProviderAdapter {
     }
   }
 
-  /** Bridge v1.1: QR atual (data URL ou URI em texto); `null` se indisponível. */
-  async getAuthQr(): Promise<string | null> {
+  /**
+   * Bridge v1.1: QR atual (data URL ou URI em texto); `null` se indisponível.
+   * Aditivo: a bridge pode devolver `expiresAt` (epoch ms) para a UI mostrar
+   * a contagem decrescente, e aceitar `force` (stdio) para gerar um código
+   * novo em vez do cacheado quando o utilizador pede refresh.
+   */
+  async getAuthQr(
+    force: boolean = false,
+  ): Promise<{ qr: string; expiresAt?: number } | null> {
     try {
       const data = this.stdio
-        ? await this.rpc<{ qr?: string }>("authQr")
-        : await this.get<{ qr?: string }>("/auth/qr");
-      return data.qr ?? null;
+        ? await this.rpc<{ qr?: string; expiresAt?: number }>(
+            "authQr",
+            force ? { force: true } : {},
+          )
+        : await this.get<{ qr?: string; expiresAt?: number }>("/auth/qr");
+      if (!data.qr) return null;
+      return {
+        qr: data.qr,
+        expiresAt:
+          typeof data.expiresAt === "number" && Number.isFinite(data.expiresAt)
+            ? data.expiresAt
+            : undefined,
+      };
     } catch {
       return null;
     }
@@ -680,7 +921,7 @@ export class BridgeAdapter implements ProviderAdapter {
   }
 
   /** Bridge v1.8: submete um passo de autenticação (ex.: password 2FA do
-   *  Telegram) descrito em `AuthStatus.challenge`. */
+   *  password 2FA) descrito em `AuthStatus.challenge`. */
   async submitAuthStep(challengeId: string, values: Record<string, string>): Promise<AuthStatus> {
     return this.stdio
       ? this.rpc<AuthStatus>("authStep", { challengeId, values })

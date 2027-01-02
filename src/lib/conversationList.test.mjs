@@ -142,7 +142,7 @@ const mainIds = (groups) => [
 {
   const list = [
     conv("wa1", { platformId: "whatsapp", unread: 1, sortKey: 30 }),
-    conv("tg1", { platformId: "telegram", unread: 2, sortKey: 20 }),
+    conv("sig1", { platformId: "signal", unread: 2, sortKey: 20 }),
     conv("wa2", { platformId: "whatsapp", unread: 0, sortKey: 10 }),
     conv("waArch", { platformId: "whatsapp", archived: true, unread: 4, sortKey: 40 }),
   ];
@@ -155,12 +155,12 @@ const mainIds = (groups) => [
   // unreadCount mantém-se estável e a pesquisa aplica-se ao provedor.
   assert.equal(run(list, { providerId: "whatsapp" }).unreadCount, 2);
   assert.deepEqual(
-    mainIds(run(list, { providerId: "whatsapp", query: "tg1" }).groups),
+    mainIds(run(list, { providerId: "whatsapp", query: "sig1" }).groups),
     [],
   );
   // Na vista Arquivo o filtro não se aplica.
   assert.deepEqual(
-    mainIds(run(list, { view: "archive", providerId: "telegram" }).groups),
+    mainIds(run(list, { view: "archive", providerId: "signal" }).groups),
     ["waArch"],
   );
 }

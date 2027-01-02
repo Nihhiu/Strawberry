@@ -10,11 +10,12 @@ import { buildSpaceIndex, spaceKeyOf } from "../../../lib/spaces";
 import { personDisplayName, personOfConversation } from "../../../lib/people";
 import type { Capability, Conversation } from "../../../lib/providers/types";
 import { useAppStore } from "../../../lib/store";
-import { Avatar } from "../../ui/Avatar";
+import { Avatar, AvatarPhotoButton } from "../../ui/Avatar";
 import { IconButton } from "../../ui/Button";
 import { Keycap } from "../../ui/Keycap";
 import { PhoneText } from "../../ui/PhoneText";
 import { PlatformBadge } from "../ChatAvatars";
+import type { LightboxImage } from "../chat/BubbleImage";
 import { SpaceGroupSwitcher } from "./SpaceGroupSwitcher";
 import { PersonChatSwitcher } from "./PersonChatSwitcher";
 import { IS_MAC, SEARCH_SHORTCUT } from "./ConversationSearch";
@@ -67,6 +68,9 @@ interface ConversationHeaderProps {
   onToggleContact: () => void;
   headerSwitcher: HeaderSwitcherState;
   onHeaderSwitcherChange: (state: HeaderSwitcherState) => void;
+  /** Abrir a foto do avatar da conversa no lightbox; sem isto (ou sem foto)
+   *  o avatar do header fica estático. */
+  onOpenImage?: (image: LightboxImage) => void;
   onOpenMobile?: () => void;
   onOpenSettings?: () => void;
 }
@@ -89,6 +93,7 @@ export function ConversationHeader({
   onToggleContact,
   headerSwitcher,
   onHeaderSwitcherChange,
+  onOpenImage,
   onOpenMobile,
   onOpenSettings,
 }: ConversationHeaderProps) {
@@ -153,6 +158,41 @@ export function ConversationHeader({
         transition: { duration: 0.14, ease: "easeIn" as const },
       };
 
+  // Avatar da conversa ativa: com foto e handler, clicar abre a foto no
+  // lightbox; sem foto (só iniciais) fica estático.
+  const headerAvatarNode = (
+    <span className="relative inline-flex shrink-0">
+      <Avatar
+        initials={conversation.initials}
+        size="header"
+        tone={conversation.tone}
+        src={conversation.avatarUrl}
+      />
+      <PlatformBadge
+        conversation={conversation}
+        size={15}
+        className="absolute -bottom-0.5 -right-0.5 border-[1.6px] border-canvas"
+      />
+    </span>
+  );
+  const headerAvatar =
+    conversation.avatarUrl && onOpenImage ? (
+      <AvatarPhotoButton
+        label={t("chat.openAvatarPhotoAria", { name: conversation.title })}
+        onOpen={() =>
+          onOpenImage({
+            url: conversation.avatarUrl as string,
+            name: conversation.title,
+            meta: conversation.platformName,
+          })
+        }
+      >
+        {headerAvatarNode}
+      </AvatarPhotoButton>
+    ) : (
+      headerAvatarNode
+    );
+
   return (
     <header className="glass app-header-glass pointer-events-auto absolute inset-x-0 top-0 z-20 flex h-[72px] items-center md:h-[88px]">
       <div className={cn(columnClass, "flex h-full items-center gap-2 sm:gap-3")}>
@@ -163,7 +203,7 @@ export function ConversationHeader({
             aria-label={t("chat.openConversations")}
             tooltip={t("chat.openConversations")}
             onClick={onOpenMobile}
-            className="md:hidden"
+            className="md:hidden max-[359px]:size-8 max-[359px]:[&_svg]:size-4"
           >
             <Menu />
           </IconButton>
@@ -185,19 +225,7 @@ export function ConversationHeader({
                   pertence a uma pessoa): identifica de onde vem a mensagem. O badge
                   fica em baixo à direita, como em todo o lado (ConversationAvatar);
                   a presença lê-se no texto sob o título, sem dot no avatar. */}
-              <span className="relative inline-flex shrink-0">
-                <Avatar
-                  initials={conversation.initials}
-                  size="header"
-                  tone={conversation.tone}
-                  src={conversation.avatarUrl}
-                />
-                <PlatformBadge
-                  conversation={conversation}
-                  size={15}
-                  className="absolute -bottom-0.5 -right-0.5 border-[1.6px] border-canvas"
-                />
-              </span>
+              {headerAvatar}
               <div className="min-w-0 flex-1">
                 {conversation.space && (
                   <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold leading-none text-ink-muted">
@@ -268,7 +296,11 @@ export function ConversationHeader({
                             />
                             <span
                               className={cn(
-                                "truncate font-semibold",
+                                // Presença curta ("online") nunca é cortada;
+                                // quem cede espaço é o detalhe longo ao lado.
+                                // Em "a escrever" o rótulo pode ser longo e trunca.
+                                typing ? "min-w-0 truncate" : "shrink-0",
+                                "font-semibold",
                                 typing ? "text-berry" : "text-ink",
                               )}
                             >
@@ -357,7 +389,7 @@ export function ConversationHeader({
             aria-controls="conversation-search"
             aria-keyshortcuts={SEARCH_SHORTCUT}
             onClick={onToggleSearch}
-            className={cn(searchOpen && "border-berry/30 text-berry")}
+            className={cn(searchOpen && "border-berry/30 text-berry", "max-[359px]:size-8 max-[359px]:[&_svg]:size-4")}
           >
             <Search />
           </IconButton>
@@ -370,7 +402,7 @@ export function ConversationHeader({
             aria-expanded={pinsOpen}
             aria-controls="conversation-pins"
             onClick={onTogglePins}
-            className={cn(pinsOpen && "border-berry/30 text-berry")}
+            className={cn(pinsOpen && "border-berry/30 text-berry", "max-[359px]:size-8 max-[359px]:[&_svg]:size-4")}
           >
             <Pin />
           </IconButton>
@@ -381,7 +413,10 @@ export function ConversationHeader({
             tooltip={t("chat.contactInfo")}
             aria-pressed={contactOpen}
             onClick={onToggleContact}
-            className={cn(contactOpen && "border-berry/30 text-berry")}
+            // Em ecrãs muito estreitos (320px) o botão de info sai do header
+            // para o título/switchers respirarem; continua acessível pelo
+            // menu «⋯» de cada conversa no drawer.
+            className={cn(contactOpen && "border-berry/30 text-berry", "max-[359px]:hidden")}
           >
             <Info />
           </IconButton>

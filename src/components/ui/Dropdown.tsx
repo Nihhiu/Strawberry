@@ -97,7 +97,7 @@ export function DropdownContent({
         collisionPadding={collisionPadding}
         sticky={sticky}
         className={cn(
-          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] rounded-[16px] border p-1.5 outline-none",
+          "dropdown-popover z-[95] min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[calc(100vw-24px)] rounded-[16px] border p-1.5 outline-none",
           CONTENT_SURFACE_CLASSES[surface],
           className,
         )}

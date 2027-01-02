@@ -449,6 +449,7 @@ type ToolbarAnchorProps = {
   tabIndex?: number;
   onPointerEnter?: PointerEventHandler<HTMLDivElement>;
   onPointerLeave?: PointerEventHandler<HTMLDivElement>;
+  onPointerDown?: PointerEventHandler<HTMLDivElement>;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onClick?: MouseEventHandler<HTMLDivElement>;
@@ -784,11 +785,20 @@ export function MessageBubble({
   // contam como texto nem como legenda.
   const displayText = displayMessageText(message);
   const hasDisplayText = Boolean(displayText);
+  // Bridges antigas/persistidas podem trazer replyTo sem text/author strings
+  // (ex.: id solto); coagir para "" em vez de propagar undefined ao parser/UI.
+  const replyTextRaw =
+    message.replyTo && typeof message.replyTo.text === "string" ? message.replyTo.text : "";
   const replyText = message.replyTo
-    ? isAttachmentPlaceholderText(message.replyTo.text)
+    ? isAttachmentPlaceholderText(replyTextRaw)
       ? "📎"
-      : message.replyTo.text
+      : replyTextRaw
     : "";
+  const replyAuthor = message.replyTo?.authorIsYou
+    ? selfLabel
+    : typeof message.replyTo?.author === "string"
+      ? message.replyTo.author
+      : "";
   const stickerAttachments = allAttachments.filter((a) => isStickerAttachment(a));
   // Sticker sozinho (sem texto/resposta): sem chrome de bolha, só a mídia.
   const stickerOnly =
@@ -956,7 +966,7 @@ export function MessageBubble({
             />
             <span className="min-w-0 truncate">
               <span className="font-semibold text-ink-secondary">
-                <PhoneText value={message.replyTo.authorIsYou ? selfLabel : message.replyTo.author} />
+                <PhoneText value={replyAuthor} />
               </span>{" "}
               <span>{formatting ? stripFormatting(replyText, formatting) : replyText}</span>
             </span>
@@ -984,7 +994,7 @@ export function MessageBubble({
                   isOutgoing ? "text-white" : "text-berry",
                 )}
               >
-                <PhoneText value={message.replyTo.authorIsYou ? selfLabel : message.replyTo.author} />
+                <PhoneText value={replyAuthor} />
               </span>
               <span
                 className={cn(

@@ -10,6 +10,11 @@ import { detectHostTarget } from "../../lib/extensions/hostTarget";
 import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
 import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
 import type { ExtensionManifest, InstalledExtension } from "../../lib/extensions/manifest";
+import {
+  androidNativeInstall,
+  androidSidecarBlocked,
+  nativeAndroidLocalBridgeDir,
+} from "../../lib/extensions/nativeProviders";
 import { isAndroidRuntime } from "../../lib/platform";
 import { useAppStore } from "../../lib/store";
 
@@ -74,20 +79,25 @@ export function useExtensionInstall(onInstalled?: (name: string) => void) {
   async function installEntry(entry: CatalogEntry) {
     const manifest = entry.manifest;
     if (!manifest) return;
-    // Sidecars correm via Node local: impossíveis no Android (sem runtime
-    // Node). Bridges remotas (transport "bridge") continuam instaláveis.
-    if (isAndroidRuntime() && manifest.transport === "sidecar") {
+    // Sidecars sem provider nativo correm via Node local: impossíveis no
+    // Android (sem runtime Node). Bridges remotas (transport "bridge")
+    // continuam instaláveis; ids nativos Android (nativeProviders.ts) saltam
+    // o pacote e arrancam via host — ver ramo nativeOnAndroid abaixo.
+    if (androidSidecarBlocked(manifest, isAndroidRuntime())) {
       setStatus({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
       return;
     }
+    const nativeOnAndroid = androidNativeInstall(manifest, isAndroidRuntime());
     setBusyId(manifest.id);
     setStatus(null);
     try {
-      if (entry.kind === "remote" && manifest.endpoint) {
+      if (nativeOnAndroid || (entry.kind === "remote" && manifest.endpoint)) {
         const previous = installedVersions.get(manifest.id);
         const isUpdate = Boolean(previous && isNewerVersion(manifest.version, previous));
         installExtension({
-          manifest: { ...manifest, endpoint: manifest.endpoint },
+          manifest: nativeOnAndroid
+            ? { ...manifest, localBridgeDir: nativeAndroidLocalBridgeDir(manifest.id) }
+            : { ...manifest, endpoint: manifest.endpoint },
         } satisfies InstalledExtension);
         if (isUpdate) {
           const text = t("catalog.updated", { name: manifest.name, version: manifest.version });
@@ -133,6 +143,8 @@ export function useExtensionInstall(onInstalled?: (name: string) => void) {
   async function installLocalZip(file: File | undefined) {
     if (!file) return;
     // Pacotes .zip são sempre sidecars (server.mjs): não correm no Android.
+    // O id nativo também não vem daqui — instala-se da lista, sem pacote
+    // (nativeProviders.ts); por isso este bloqueio continua total.
     if (isAndroidRuntime()) {
       setStatus({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
       return;

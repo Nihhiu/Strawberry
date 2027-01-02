@@ -70,11 +70,11 @@ export function ImageLightbox({
                 transition={leave}
               />
             </Dialog.Overlay>
-            <div className="pointer-events-none fixed inset-0 z-[91] flex items-center justify-center p-3">
+            <div className="pointer-events-none fixed inset-0 z-[91] flex items-center justify-center pb-[calc(12px+var(--safe-bottom))] pl-[calc(12px+var(--safe-left))] pr-[calc(12px+var(--safe-right))] pt-[calc(12px+var(--safe-top))]">
               <Dialog.Content asChild forceMount>
                 <motion.div
                   aria-describedby="lightbox-caption"
-                  className="glass-smoked pointer-events-auto flex max-h-[94vh] w-[min(94vw,1120px)] flex-col gap-2.5 rounded-[22px] border border-line p-3 shadow-float outline-none data-[state=closed]:pointer-events-none"
+                  className="glass-smoked pointer-events-auto flex max-h-[calc(94dvh-var(--safe-top)-var(--safe-bottom))] w-[min(94vw,1120px)] flex-col gap-2.5 rounded-[22px] border border-line p-3 shadow-float outline-none data-[state=closed]:pointer-events-none"
                   initial={
                     reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 8 }
                   }

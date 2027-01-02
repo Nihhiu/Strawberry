@@ -69,7 +69,7 @@ import {
   PersonAvatar,
   PlatformBadge,
 } from "../ChatAvatars";
-import { Avatar } from "../../ui/Avatar";
+import { Avatar, AvatarPhotoButton } from "../../ui/Avatar";
 import { Tooltip } from "../../ui/Tooltip";
 import { Badge } from "../../ui/Badge";
 import { Button, IconButton } from "../../ui/Button";
@@ -924,17 +924,23 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                 }}
                 className="col-start-1 row-start-1 min-w-0"
               >
-            {/* Avatar principal (pessoa: editável com menu; conversa: avatar simples).
+            {/* Avatar principal: com foto, clicar abre a foto no lightbox
+                (pessoa: o lápis separado mantém o menu de edição do avatar).
                 Sem identificadores/badges de plataforma — esses ficam na sidebar.
                 O fecho (X) vive fora da vista, fixo no canto superior direito. */}
             <div className="flex items-start gap-2">
               {person && avatarView ? (
-                <Dropdown open={avatarMenuOpen} onOpenChange={setAvatarMenuOpen}>
-                  <DropdownTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label={t("people.avatarEditAria")}
-                      className="focus-aura group relative shrink-0 rounded-full"
+                <div className="relative inline-flex shrink-0">
+                  {avatarView.src ? (
+                    <AvatarPhotoButton
+                      label={t("chat.openAvatarPhotoAria", { name: personName })}
+                      onOpen={() =>
+                        onOpenImage({
+                          url: avatarView.src as string,
+                          name: personName,
+                          meta: t("chat.photosMeta"),
+                        })
+                      }
                     >
                       <PersonAvatar
                         avatar={avatarView}
@@ -942,51 +948,102 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
                         size="xl"
                         showBadges={false}
                       />
-                      <span
-                        aria-hidden
-                        className="absolute -bottom-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border border-line bg-panel text-ink-secondary shadow-card transition-colors group-hover:text-ink"
+                    </AvatarPhotoButton>
+                  ) : (
+                    <PersonAvatar
+                      avatar={avatarView}
+                      platforms={platforms}
+                      size="xl"
+                      showBadges={false}
+                    />
+                  )}
+                  <Dropdown open={avatarMenuOpen} onOpenChange={setAvatarMenuOpen}>
+                    <DropdownTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={t("people.avatarEditAria")}
+                        className="focus-aura absolute -bottom-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border border-line bg-panel text-ink-secondary shadow-card transition-colors hover:text-ink"
                       >
-                        <Pencil className="size-3" />
-                      </span>
-                    </button>
-                  </DropdownTrigger>
-                  <DropdownContent align="start" sideOffset={8} className="w-[248px]">
-                    <DropdownRadioGroup value={avatarValue} onValueChange={handleAvatarPick}>
-                      <DropdownRadioItem value="auto">{t("people.avatarAuto")}</DropdownRadioItem>
-                      {linked.map((c) => (
-                        <DropdownRadioItem key={c.id} value={`conversation:${c.id}`}>
-                          <span className="flex items-center gap-2">
-                            <ConversationAvatar conversation={c} size="xs" badgeSize={11} />
-                            <span className="min-w-0 truncate">
-                              {t("people.avatarFromConversation", { title: c.title })}
+                        <Pencil className="size-3" aria-hidden />
+                      </button>
+                    </DropdownTrigger>
+                    <DropdownContent align="start" sideOffset={8} className="w-[248px]">
+                      <DropdownRadioGroup value={avatarValue} onValueChange={handleAvatarPick}>
+                        <DropdownRadioItem value="auto">{t("people.avatarAuto")}</DropdownRadioItem>
+                        {linked.map((c) => (
+                          <DropdownRadioItem key={c.id} value={`conversation:${c.id}`}>
+                            <span className="flex items-center gap-2">
+                              <ConversationAvatar conversation={c} size="xs" badgeSize={11} />
+                              <span className="min-w-0 truncate">
+                                {t("people.avatarFromConversation", { title: c.title })}
+                              </span>
                             </span>
-                          </span>
-                        </DropdownRadioItem>
-                      ))}
-                    </DropdownRadioGroup>
-                    <DropdownSeparator />
-                    <DropdownItem icon={Upload} onSelect={() => avatarInputRef.current?.click()}>
-                      {t("people.avatarUpload")}
-                    </DropdownItem>
-                  </DropdownContent>
-                </Dropdown>
+                          </DropdownRadioItem>
+                        ))}
+                      </DropdownRadioGroup>
+                      <DropdownSeparator />
+                      <DropdownItem icon={Upload} onSelect={() => avatarInputRef.current?.click()}>
+                        {t("people.avatarUpload")}
+                      </DropdownItem>
+                    </DropdownContent>
+                  </Dropdown>
+                </div>
               ) : inSpaceMode && spaceEntry ? (
-                <SpaceMosaicAvatar
-                  groups={spaceEntry.groups}
-                  space={spaceEntry.ref}
-                  size="xl"
-                  showPlatformBadge={false}
-                />
+                spaceEntry.ref.avatarUrl ? (
+                  <AvatarPhotoButton
+                    label={t("chat.openAvatarPhotoAria", { name: spaceEntry.ref.title })}
+                    onOpen={() =>
+                      onOpenImage({
+                        url: spaceEntry.ref.avatarUrl as string,
+                        name: spaceEntry.ref.title,
+                        meta: t("chat.photosMeta"),
+                      })
+                    }
+                  >
+                    <SpaceMosaicAvatar
+                      groups={spaceEntry.groups}
+                      space={spaceEntry.ref}
+                      size="xl"
+                      showPlatformBadge={false}
+                    />
+                  </AvatarPhotoButton>
+                ) : (
+                  <SpaceMosaicAvatar
+                    groups={spaceEntry.groups}
+                    space={spaceEntry.ref}
+                    size="xl"
+                    showPlatformBadge={false}
+                  />
+                )
               ) : (
                 <span
                   data-hero-avatar={conversation.id}
                   className={cn("inline-flex shrink-0 rounded-full", hideHeaderHero && "invisible")}
                 >
-                  <ConversationAvatar
-                    conversation={conversation}
-                    size="xl"
-                    showPlatformBadge={false}
-                  />
+                  {conversation.avatarUrl ? (
+                    <AvatarPhotoButton
+                      label={t("chat.openAvatarPhotoAria", { name: conversation.title })}
+                      onOpen={() =>
+                        onOpenImage({
+                          url: conversation.avatarUrl as string,
+                          name: conversation.title,
+                          meta: conversation.platformName,
+                        })
+                      }
+                    >
+                      <ConversationAvatar
+                        conversation={conversation}
+                        size="xl"
+                        showPlatformBadge={false}
+                      />
+                    </AvatarPhotoButton>
+                  ) : (
+                    <ConversationAvatar
+                      conversation={conversation}
+                      size="xl"
+                      showPlatformBadge={false}
+                    />
+                  )}
                 </span>
               )}
             </div>
@@ -1702,6 +1759,7 @@ export function ContactDrawer({ conversation, open, onClose, onOpenImage }: Cont
         placement="side"
         conversation={conversation}
         onShowMessages={(member) => requestAuthorMessages(conversation.id, member.id)}
+        onOpenImage={onOpenImage}
         onClose={() => {
           setProfileMember(null);
           setProfileAnchor(null);

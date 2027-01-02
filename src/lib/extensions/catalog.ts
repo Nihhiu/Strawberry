@@ -103,7 +103,12 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 
 export type CatalogInstallKind = "remote" | "package" | "unavailable";
 
-/** Plataformas suportadas pelas chaves de `packages` do catálogo. */
+/**
+ * Plataformas suportadas pelas chaves de `packages` do catálogo.
+ * `android-arm64` é o que o `host_target` Rust já devolve na APK; pacotes
+ * sidecar não correm lá (ids nativos saltam o pacote — ver nativeProviders.ts),
+ * mas a chave tem de normalizar/aceitar-se como alvo conhecido.
+ */
 export const HOST_TARGETS = [
   "windows-x64",
   "windows-arm64",
@@ -111,6 +116,7 @@ export const HOST_TARGETS = [
   "linux-arm64",
   "macos-x64",
   "macos-arm64",
+  "android-arm64",
 ] as const;
 export type HostTarget = (typeof HOST_TARGETS)[number];
 

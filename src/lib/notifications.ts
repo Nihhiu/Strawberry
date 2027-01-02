@@ -291,13 +291,38 @@ export async function requestOsPermission(): Promise<"granted" | "denied"> {
     return (await Notification.requestPermission()) === "granted" ? "granted" : "denied";
   } catch { return "denied"; }
 }
+// Mapa id→conversa das notificações do SO (espelho do mapa Rust no modo de
+// fundo, com o mesmo limite de 512): clicar uma notificação antiga abre a
+// conversa dela, não a última notificada. O `extra.conversationId` vai no
+// payload da notificação; o mapa é o fallback quando ele não vem no clique.
+const MAX_OS_NOTIFICATION_CONVERSATIONS = 512;
+const osNotificationConversations = new Map<number, string>();
+let nextOsNotificationId = 1;
+let browserNotificationOpenHandler: ((conversationId: string) => void) | null = null;
+
+function rememberOsNotificationConversation(id: number, conversationId: string): void {
+  osNotificationConversations.delete(id);
+  osNotificationConversations.set(id, conversationId);
+  while (osNotificationConversations.size > MAX_OS_NOTIFICATION_CONVERSATIONS) {
+    const oldest = osNotificationConversations.keys().next().value;
+    if (oldest === undefined) break;
+    osNotificationConversations.delete(oldest);
+  }
+}
+
+function takeOsNotificationConversation(id: number): string | undefined {
+  const conversationId = osNotificationConversations.get(id);
+  if (conversationId !== undefined) osNotificationConversations.delete(id);
+  return conversationId;
+}
+
 // Sem `sound` o toast é silencioso no Windows (o plugin omite <audio>), o que
 // evita ding duplicado com o mp3. Só "system" pede o som do SO: no Windows,
 // "IM" mapeia para ms-winsoundevent:Notification.IM em tauri-winrt-notification.
 async function sendOsNotification(
   title: string,
   body: string,
-  opts?: { silent?: boolean },
+  opts?: { silent?: boolean; conversationId?: string },
 ): Promise<boolean> {
   const sound = useNotificationsStore.getState().sound;
   const silent = opts?.silent ?? sound === "none";
@@ -306,13 +331,30 @@ async function sendOsNotification(
     try {
       const { sendNotification } = await import("@tauri-apps/plugin-notification");
       const osSound = !silent && sound === "system" && isWindowsRuntime() ? { sound: "IM" } : {};
-      sendNotification({ title, body, ...(silent ? { silent: true } : {}), ...osSound });
+      const conversationId = opts?.conversationId;
+      const notificationId = conversationId ? nextOsNotificationId++ : undefined;
+      if (notificationId !== undefined && conversationId) {
+        rememberOsNotificationConversation(notificationId, conversationId);
+      }
+      sendNotification({
+        title,
+        body,
+        ...(notificationId !== undefined ? { id: notificationId } : {}),
+        ...(conversationId ? { extra: { conversationId } } : {}),
+        ...(silent ? { silent: true } : {}),
+        ...osSound,
+      });
       return true;
     } catch { return false; }
   }
   try {
     const n = new Notification(title, { body, ...(silent ? { silent: true } : {}) });
-    n.onclick = () => { window.focus(); n.close(); };
+    const conversationId = opts?.conversationId;
+    n.onclick = () => {
+      window.focus();
+      if (conversationId) browserNotificationOpenHandler?.(conversationId);
+      n.close();
+    };
     return true;
   } catch { return false; }
 }
@@ -332,12 +374,30 @@ export async function testNotification(title = "Strawberry", body = "Notificaç�
 
 let clicksInitialized = false;
 export function initOsNotificationClicks(onOpen: (conversationId: string) => void): void {
+  // No browser quem recebe o clique é o `onclick` de cada Notification
+  // (com a conversa dela); no Tauri é o `onAction` do plugin abaixo — que
+  // em background também é recebido pelo handler Rust (sem WebView não
+  // chega aqui: o Rust guarda a conversa como pendente ao recriar).
+  browserNotificationOpenHandler = onOpen;
   if (clicksInitialized || !isTauriRuntime()) return;
   clicksInitialized = true;
   void (async () => {
     try {
       const { onAction } = await import("@tauri-apps/plugin-notification");
-      await onAction(() => { if (lastNotifiedConversationId) onOpen(lastNotifiedConversationId); });
+      await onAction((event) => {
+        const notification = event.notification;
+        const mapped = notification?.id !== undefined
+          ? takeOsNotificationConversation(notification.id)
+          : undefined;
+        const extraId = notification?.extra?.conversationId;
+        const conversationId =
+          (typeof extraId === "string" && extraId ? extraId : undefined) ??
+          mapped ??
+          // Legado: toast mostrado antes desta correção, sem id/extra — só
+          // nessas não é possível saber qual foi a clicada.
+          lastNotifiedConversationId;
+        if (conversationId) onOpen(conversationId);
+      });
     } catch { /* sem plugin: cliques ignorados */ }
   })();
 }
@@ -406,7 +466,7 @@ export function notifyNewMessage(opts: NotifyOptions): void {
     return;
   }
   if (osEnabled) {
-    void sendOsNotification(opts.title, body).then((ok) => {
+    void sendOsNotification(opts.title, body, { conversationId: opts.conversationId }).then((ok) => {
       if (!ok) showToast(opts.title, body, opts.onOpen, toastId);
       playConfiguredSound();
     });

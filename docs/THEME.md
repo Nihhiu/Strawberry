@@ -101,7 +101,7 @@ Mapeamento principal (`@theme inline`):
 | `bg-warning` / `bg-warning-bg` | `--semantic-warning` / `-bg` | `#8A5A08` / `#FFF0D6` | `#F7C65B` / 14% alpha |
 | `bg-error` / `bg-error-bg` | `--semantic-error` / `-bg` | `#C92A4A` / `#FFE4EA` | `#FF8FA3` / 14% alpha |
 | `bg-info` / `bg-info-bg` | `--semantic-info` / `-bg` | `#4C5FD7` / `#E8EBFF` | `#A5B4FF` / 14% alpha |
-| `bg-whatsapp`, `bg-telegram`, `bg-slack`, `bg-instagram`, `bg-signal`, `bg-email` | `--platform-*` | `#25D366`, `#2AABEE`, `#E01E5A`, `#E1306C`, `#3A76F0`, `#E8A33D` | idem |
+| `bg-whatsapp`, `bg-slack`, `bg-instagram`, `bg-signal` | `--platform-*` | `#25D366`, `#E01E5A`, `#E1306C`, `#3A76F0` | idem |
 
 > Nota sobre estados semânticos no escuro: o board `Design Tokens / Core` lista os pares
 > Light (FG/BG). Para Dark, o Penpot usa `#4ADE9B` para sucesso, `#FF8FA3` para erro
@@ -218,7 +218,7 @@ Fontes self-hosted via `@fontsource`: `@fontsource/instrument-serif` (400 + ital
 - Gaps de mensagens agrupadas **4 px**; padding lateral da conversa **28 px**; composer **24 px**; secções 24–32 px.
 - Raios: **6, 10, 12, 16, 18, 22, 999** (tokens oficiais) + **14** para botões,
   **18** bolhas (canto “tail” 6 px), **22** composer, **7** keycap.
-- Layout base do mockup: 1440×900. Email = 3 colunas `288 + 376 + 776 = 1440`;
+- Layout base do mockup: 1440×900. Três colunas `288 + 376 + 776 = 1440`;
   Traditional/Kitchen Sink = 2 colunas `288 + 1152`. Sidebar 288×900.
 
 ### 2.6 Sombras & elevação

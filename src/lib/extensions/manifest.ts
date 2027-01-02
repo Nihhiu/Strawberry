@@ -35,6 +35,21 @@ export interface AuthField {
   placeholder?: string;
 }
 
+/**
+ * Descritor genérico de login web (ex.: abrir a página de login numa janela
+ * própria e recolher os cookies de sessão aí definidos). Os valores concretos
+ * (URL, domínios, nomes de cookies) vivem no manifesto de cada extensão;
+ * a app só conhece esta forma. Independente de `auth.type`.
+ */
+export interface WebLoginDescriptor {
+  /** URL de login; https apenas, URL válida. */
+  url: string;
+  /** Hostnames sem esquema/path/porta/espaços. */
+  domains: string[];
+  /** Nomes de cookies (token válido). */
+  cookies: string[];
+}
+
 export interface ExtensionManifest {
   id: string;
   name: string;
@@ -67,7 +82,7 @@ export interface ExtensionManifest {
   localBridgeDir?: string;
   entrypoint?: string;
   capabilities: Capability[];
-  auth: { type: ExtensionAuthType; fields: AuthField[] };
+  auth: { type: ExtensionAuthType; fields: AuthField[]; webLogin?: WebLoginDescriptor };
   permissions: string[];
   /** Versão do protocolo bridge (ex.: "bridge/1.1" com fluxo de login /auth/*). */
   protocol?: string;
@@ -94,6 +109,10 @@ export interface ExtensionManifest {
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9.-]+$/i;
+/** Hostname simples para `auth.webLogin.domains`: letras/dígitos/ponto/hífen. */
+const WEBLOGIN_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+/** Nome de cookie (token) para `auth.webLogin.cookies`. */
+const WEBLOGIN_COOKIE_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
 
 export function validateManifest(raw: unknown): { manifest: ExtensionManifest | null; errors: string[] } {
   const errors: string[] = [];
@@ -153,6 +172,115 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
           typeof (f as AuthField).key === "string" && typeof (f as AuthField).label === "string",
       )
     : [];
+
+  // auth.webLogin (opcional e independente de auth.type): descritor genérico
+  // de login web. Regra simples de hostname: após trim, só [a-z0-9.-], sem
+  // "..", sem começar/terminar com "."/"-" e nenhum rótulo a começar/terminar
+  // com "-". Os domínios são guardados como vieram (só o trim acima; o
+  // matching faz lowercase).
+  let webLogin: WebLoginDescriptor | undefined;
+  if (authRaw.webLogin !== undefined) {
+    if (
+      typeof authRaw.webLogin !== "object" ||
+      authRaw.webLogin === null ||
+      Array.isArray(authRaw.webLogin)
+    ) {
+      errors.push(
+        'auth.webLogin tem de ser um objeto (ex.: { "url": "https://...", "domains": ["..."], "cookies": ["..."] }).',
+      );
+    } else {
+      const webLoginRaw = authRaw.webLogin as Record<string, unknown>;
+      for (const key of Object.keys(webLoginRaw)) {
+        if (key !== "url" && key !== "domains" && key !== "cookies") {
+          errors.push(`auth.webLogin.${key} não é um campo conhecido (url|domains|cookies).`);
+        }
+      }
+
+      let webLoginUrl: string | undefined;
+      const urlRaw = webLoginRaw.url;
+      if (typeof urlRaw !== "string" || !urlRaw) {
+        errors.push("auth.webLogin.url em falta ou inválida (https apenas).");
+      } else if (urlRaw.length > 2048) {
+        errors.push("auth.webLogin.url demasiado longa (máx. 2048 caracteres).");
+      } else {
+        try {
+          const parsed = new URL(urlRaw);
+          if (parsed.protocol !== "https:") {
+            errors.push("auth.webLogin.url tem de ser https (protocolo https:).");
+          } else {
+            webLoginUrl = urlRaw;
+          }
+        } catch {
+          errors.push("auth.webLogin.url inválida (ex.: https://...).");
+        }
+      }
+
+      let webLoginDomains: string[] | undefined;
+      const domainsRaw = webLoginRaw.domains;
+      if (!Array.isArray(domainsRaw) || domainsRaw.length === 0) {
+        errors.push("auth.webLogin.domains tem de ser uma lista não vazia de hostnames.");
+      } else if (domainsRaw.length > 20) {
+        errors.push("auth.webLogin.domains tem no máximo 20 entradas.");
+      } else {
+        const domains: string[] = [];
+        let domainsValid = true;
+        for (const entry of domainsRaw) {
+          const hostname = typeof entry === "string" ? entry.trim() : "";
+          const valid =
+            typeof entry === "string" &&
+            WEBLOGIN_HOSTNAME_RE.test(hostname) &&
+            !hostname.includes("..") &&
+            !/^[.-]/.test(hostname) &&
+            !/[.-]$/.test(hostname) &&
+            hostname
+              .split(".")
+              .every(
+                (label) =>
+                  label.length > 0 && !label.startsWith("-") && !label.endsWith("-"),
+              );
+          if (!valid) {
+            errors.push(
+              `auth.webLogin.domains contém um hostname inválido: ${JSON.stringify(entry)} (sem esquema/path/porta/espaços, sem '..', a não começar/terminar com '.'/'-').`,
+            );
+            domainsValid = false;
+          } else {
+            domains.push(hostname);
+          }
+        }
+        if (domainsValid) webLoginDomains = domains;
+      }
+
+      let webLoginCookies: string[] | undefined;
+      const cookiesRaw = webLoginRaw.cookies;
+      if (!Array.isArray(cookiesRaw) || cookiesRaw.length === 0) {
+        errors.push("auth.webLogin.cookies tem de ser uma lista não vazia de nomes de cookies.");
+      } else if (cookiesRaw.length > 20) {
+        errors.push("auth.webLogin.cookies tem no máximo 20 entradas.");
+      } else {
+        const cookies: string[] = [];
+        let cookiesValid = true;
+        for (const entry of cookiesRaw) {
+          if (
+            typeof entry !== "string" ||
+            entry.length > 128 ||
+            !WEBLOGIN_COOKIE_RE.test(entry)
+          ) {
+            errors.push(
+              `auth.webLogin.cookies contém um nome de cookie inválido: ${JSON.stringify(entry)} (token válido, máx. 128 caracteres).`,
+            );
+            cookiesValid = false;
+          } else {
+            cookies.push(entry);
+          }
+        }
+        if (cookiesValid) webLoginCookies = cookies;
+      }
+
+      if (webLoginUrl !== undefined && webLoginDomains !== undefined && webLoginCookies !== undefined) {
+        webLogin = { url: webLoginUrl, domains: webLoginDomains, cookies: webLoginCookies };
+      }
+    }
+  }
 
   const endpoint = typeof m.endpoint === "string" ? m.endpoint : "";
   if (transport === "bridge" && endpoint) {
@@ -325,7 +453,7 @@ export function validateManifest(raw: unknown): { manifest: ExtensionManifest | 
       localBridgeDir: localBridgeDir || undefined,
       entrypoint: typeof m.entrypoint === "string" ? m.entrypoint : undefined,
       capabilities,
-      auth: { type: authType, fields: authFields },
+      auth: { type: authType, fields: authFields, ...(webLogin ? { webLogin } : {}) },
       permissions: Array.isArray(m.permissions)
         ? (m.permissions as unknown[]).filter((p): p is string => typeof p === "string")
         : [],

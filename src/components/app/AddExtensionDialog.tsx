@@ -3,6 +3,7 @@ import { Dialog } from "radix-ui";
 import { FileJson, SlidersHorizontal, X } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
 import { validateManifest, type InstalledExtension } from "../../lib/extensions/manifest";
+import { androidSidecarBlocked } from "../../lib/extensions/nativeProviders";
 import { isAndroidRuntime } from "../../lib/platform";
 import { AccordionSection } from "../ui/AccordionCard";
 import { ExtensionCatalog } from "./ExtensionCatalog";
@@ -39,7 +40,7 @@ export function AddExtensionDialog({
         setError(errors.join(" "));
         return;
       }
-      if (isAndroidRuntime() && manifest.transport === "sidecar") {
+      if (androidSidecarBlocked(manifest, isAndroidRuntime())) {
         setError(t("catalog.androidUnsupportedDesc"));
         return;
       }
@@ -53,7 +54,7 @@ export function AddExtensionDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="settings-overlay fixed inset-0 z-[90] bg-[#120b0f]/55 backdrop-blur-[3px]" />
-        <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] max-h-[calc(100dvh-32px)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] border border-line bg-panel p-5 text-ink shadow-float outline-none">
+        <Dialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[91] max-h-[calc(100dvh-32px)] w-[min(600px,calc(100vw-32px))] max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[22px] border border-line bg-panel p-4 text-ink shadow-float outline-none sm:p-5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <Dialog.Title className="text-[16px] font-semibold text-ink">
@@ -67,7 +68,7 @@ export function AddExtensionDialog({
               <button
                 type="button"
                 aria-label={t("common.close")}
-                className="focus-aura inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
+                className="focus-aura inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-inset hover:text-ink"
               >
                 <X className="size-4" aria-hidden />
               </button>

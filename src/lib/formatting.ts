@@ -662,6 +662,9 @@ interface ParsedDocument {
 }
 
 function parseDocument(text: string, formatting: TextFormatting | undefined): ParsedDocument {
+  // Defesa contra bridges/mensagens persistidas com texto não-string
+  // (ex.: replyTo sem text): tratar como vazio em vez de rebentar no render.
+  if (typeof text !== "string") text = "";
   const resolved = resolveFormatting(formatting);
   const rules = resolved.rules;
   const hasRules = TEXT_FORMATS.some((format) => rules[format] !== undefined);

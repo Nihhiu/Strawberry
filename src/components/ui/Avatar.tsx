@@ -1,5 +1,6 @@
-import { useState, type HTMLAttributes } from "react";
+import { useState, type HTMLAttributes, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
+import { sanitizeInitials } from "../../lib/initials";
 import { useInView } from "../../lib/media/useInView";
 import { useResolvedMediaUrl } from "../../lib/media/useResolvedMediaUrl";
 
@@ -53,6 +54,9 @@ export function Avatar({
   // Enquanto a URL lazy (`sbmedia://`) resolve — ou se falhar — ficam as
   // iniciais, sem flash de imagem partida.
   const showImg = Boolean(resolvedSrc) && failedSrc !== resolvedSrc;
+  // Sem foto, nunca mostrar caracteres especiais vindos do provider
+  // («(A» → «A»); só ficam se não houver nenhuma letra/dígito.
+  const displayInitials = sanitizeInitials(initials);
   return (
     <span className={cn("relative inline-flex shrink-0", className)} {...props}>
       <span
@@ -76,7 +80,7 @@ export function Avatar({
             onError={() => setFailedSrc(resolvedSrc)}
           />
         ) : (
-          initials
+          displayInitials
         )}
       </span>
       {platformColor && (
@@ -94,5 +98,42 @@ export function Avatar({
         />
       )}
     </span>
+  );
+}
+
+/**
+ * Botão que envolve um avatar (ou avatar + badges) para o abrir como foto
+ * no lightbox. Só deve ser usado quando há imagem real para mostrar:
+ * sem foto, o avatar fica estático com as iniciais. O clique não se
+ * propaga para a linha/botão que o contém.
+ */
+export function AvatarPhotoButton({
+  label,
+  onOpen,
+  className,
+  children,
+}: {
+  /** `aria-label`/`title`: «Ver a foto de …». */
+  label: string;
+  onOpen: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen();
+      }}
+      className={cn(
+        "focus-aura relative inline-flex shrink-0 cursor-zoom-in rounded-full",
+        className,
+      )}
+    >
+      {children}
+    </button>
   );
 }

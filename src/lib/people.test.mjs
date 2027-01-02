@@ -49,7 +49,7 @@ const mapOf = (list) => new Map(list.map((c) => [c.id, c]));
 // --- Ligar duas DMs soltas cria uma pessoa com a primária em primeiro ---------
 {
   const a = conv("a", { title: "Ana (WhatsApp)", platformId: "whatsapp" });
-  const b = conv("b", { title: "Ana (Telegram)", platformId: "telegram" });
+  const b = conv("b", { title: "Ana (Signal)", platformId: "signal" });
   const byId = mapOf([a, b]);
   const result = linkConversations([], "a", "b", "p1");
   assert.equal(result.changed, true);
@@ -227,7 +227,7 @@ const mapOf = (list) => new Map(list.map((c) => [c.id, c]));
 
   // Badges: uma conversa por plataforma distinta, por ordem de ligação.
   const w1 = conv("w1", { platformId: "whatsapp", platformName: "WhatsApp" });
-  const t1 = conv("t1", { platformId: "telegram", platformName: "Telegram" });
+  const t1 = conv("t1", { platformId: "signal", platformName: "Signal" });
   const w2 = conv("w2", { platformId: "whatsapp", platformName: "WhatsApp" });
   const p = { id: "p1", conversationIds: ["w1", "t1", "w2"] };
   assert.deepEqual(personPlatformSources(p, mapOf([w1, t1, w2])).map((c) => c.id), ["w1", "t1"]);

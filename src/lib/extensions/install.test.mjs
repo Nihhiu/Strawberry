@@ -5,6 +5,15 @@
 // depois com "desktop-only" — é assim que se distingue "aceite" de "recusado".
 import assert from "node:assert/strict";
 import { installExtensionPackage, ExtensionInstallError } from "./install.ts";
+import {
+  INSTAGRAM_EXTENSION_ID,
+  NATIVE_ANDROID_PROVIDERS,
+  androidNativeInstall,
+  androidSidecarBlocked,
+  isNativeAndroidProvider,
+  nativeAndroidLocalBridgeDir,
+  nativeAndroidProvider,
+} from "./nativeProviders.ts";
 
 let n = 0;
 function ok(cond, label) {
@@ -118,5 +127,46 @@ ok((await installCode(sidecar("../server"), ["server"])) === "entrypoint", "entr
 // ---------- sem nenhum entrypoint na raiz do pacote ----------
 ok((await installCode(bridge, [])) === "no-server", "pacote sem server.mjs/server/server.exe na raiz → no-server");
 ok((await installCode(sidecar("server"), ["lib/util.mjs"])) === "no-server", "só ficheiros em subpastas → no-server");
+
+// ---------- guards Android por-id (nativeProviders: só IG na Wave 0) ----------
+{
+  const igSidecar = { id: INSTAGRAM_EXTENSION_ID, transport: "sidecar" };
+  const whatsappSidecar = { id: "com.strawberry.whatsapp", transport: "sidecar" };
+  const otherSidecar = { id: "com.example.sidecar", transport: "sidecar" };
+
+  ok(INSTAGRAM_EXTENSION_ID === "com.strawberry.instagram", "id nativo da Wave 0 é com.strawberry.instagram");
+  ok(
+    Object.keys(NATIVE_ANDROID_PROVIDERS).length === 1 &&
+      nativeAndroidProvider(INSTAGRAM_EXTENSION_ID)?.hostVariant === "NativeInstagram",
+    "registry tem só IG, espelhando BridgeProc::NativeInstagram (PLAN §4.4)",
+  );
+  ok(
+    isNativeAndroidProvider(INSTAGRAM_EXTENSION_ID) &&
+      !isNativeAndroidProvider(otherSidecar.id) &&
+      !isNativeAndroidProvider(whatsappSidecar.id),
+    "isNativeAndroidProvider: IG sim; sidecar genérico e WhatsApp não",
+  );
+
+  // Id nativo passa no Android (instala sem pacote, via host).
+  ok(!androidSidecarBlocked(igSidecar, true) && androidNativeInstall(igSidecar, true), "Android + IG sidecar → passa (caminho nativo, sem download/extract)");
+  ok(
+    nativeAndroidLocalBridgeDir(INSTAGRAM_EXTENSION_ID) === ".strawberry-extensions/com.strawberry.instagram",
+    "localBridgeDir sintético do nativo = .strawberry-extensions/<id> (stdio via host)",
+  );
+
+  // Id sidecar não-nativo continua bloqueado no Android (comportamento atual intacto).
+  ok(androidSidecarBlocked(whatsappSidecar, true) && !androidNativeInstall(whatsappSidecar, true), "Android + WhatsApp sidecar → continua bloqueado");
+  ok(androidSidecarBlocked(otherSidecar, true) && !androidNativeInstall(otherSidecar, true), "Android + sidecar genérico → continua bloqueado");
+  ok(nativeAndroidLocalBridgeDir(whatsappSidecar.id) === undefined, "sem provider nativo → sem localBridgeDir sintético");
+
+  // Fora do Android, nada muda: sidecar instala do desktop como hoje.
+  ok(!androidSidecarBlocked(whatsappSidecar, false) && !androidNativeInstall(igSidecar, false), "desktop: sidecar não-nativo passa e IG não usa caminho nativo Android");
+  ok(!androidSidecarBlocked(igSidecar, false), "desktop: IG sidecar passa pelo pacote normal");
+
+  // Bridges remotas nunca são bloqueadas nem viram "nativas".
+  const remote = { id: "com.exemplo.remoto", transport: "bridge" };
+  ok(!androidSidecarBlocked(remote, true) && !androidNativeInstall(remote, true), "Android + bridge remota → passa, sem caminho nativo");
+  ok(!androidNativeInstall({ id: INSTAGRAM_EXTENSION_ID, transport: "bridge" }, true), "id nativo com transport bridge não entra no caminho nativo sidecar");
+}
 
 console.log(`\nInstall entrypoint: TODOS OS TESTES PASSARAM (${n} asserts)`);

@@ -1,4 +1,5 @@
 import { isAttachmentPlaceholderText } from "./attachments.ts";
+import { initialsFromName } from "./initials.ts";
 import { conversationDetail } from "./conversationDetail.ts";
 import type {
   AvatarTone,
@@ -42,12 +43,7 @@ export function isGroup(
 }
 
 export function memberInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return Array.from(parts[0]).slice(0, 2).join("").toUpperCase();
-  return (
-    Array.from(parts[0])[0] + Array.from(parts[parts.length - 1])[0]
-  ).toUpperCase();
+  return initialsFromName(name);
 }
 
 /** Tom estável derivado do id/nome: o mesmo membro tem sempre o mesmo avatar. */
@@ -312,6 +308,49 @@ export function receiptStatusFor(
 ): MessageStatus {
   if (message.status !== "read") return message.status;
   return groupReaders(message, members).length > 0 ? "read" : "delivered";
+}
+
+export interface SidebarReceipt {
+  /** Chave estável da mensagem (clientId ou id), para o glifo e eventos live. */
+  messageKey: string;
+  status: MessageStatus;
+}
+
+/**
+ * Recibo da última mensagem visível de uma conversa, quando é minha — o mesmo
+ * critério de `conversationPreview`, que decide o texto mostrado na sidebar.
+ * Se a última mensagem for de outra pessoa, ou falhou, não há checks.
+ * Em grupos aplica `receiptStatusFor` (sem leitores confirmados = delivered).
+ */
+export function conversationLastReceipt(
+  list: readonly Message[] | undefined,
+  conversation: Pick<Conversation, "kind" | "members">,
+  hiddenIds?: readonly string[],
+): SidebarReceipt | undefined {
+  if (!list?.length) return undefined;
+  const hidden = new Set(hiddenIds ?? []);
+  const isGroupConversation = isGroup(conversation);
+  const members = isGroupConversation ? groupMembers(conversation) : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const message = list[i];
+    if (!message || hidden.has(message.id)) continue;
+    if (visibleMessageText(message) === undefined) continue;
+    if (message.side !== "out") return undefined;
+    const status = isGroupConversation
+      ? receiptStatusFor(message, members)
+      : message.status;
+    if (
+      status === "sending" ||
+      status === "sent" ||
+      status === "received" ||
+      status === "delivered" ||
+      status === "read"
+    ) {
+      return { messageKey: message.clientId ?? message.id, status };
+    }
+    return undefined;
+  }
+  return undefined;
 }
 
 const ROLE_RANK: Record<NonNullable<ConversationMember["role"]>, number> = {

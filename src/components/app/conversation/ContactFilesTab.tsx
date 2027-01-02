@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   FileText,
   Film,
   Image as ImageIcon,
+  Loader2,
   Mic,
   Music,
   Play,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
+import { messagePaginationUnavailable } from "../../../lib/extensions/bridge";
 import { useI18n } from "../../../lib/i18n";
 import { isMediaProxyUrl, resolveMediaProxyUrl } from "../../../lib/media/attachmentMedia";
 import { useInView } from "../../../lib/media/useInView";
@@ -20,12 +22,38 @@ import { useResolvedMediaUrl } from "../../../lib/media/useResolvedMediaUrl";
 import {
   collectAttachments,
   groupAttachmentsByCategory,
+  mergeCollectedAttachments,
   type CollectedAttachment,
 } from "../../../lib/people";
 import type { Message } from "../../../lib/providers/types";
 import { saveAttachmentFromUrl } from "../../../lib/saveAttachment";
+import { useAppStore } from "../../../lib/store";
 import { VoiceNotePlayer } from "./VoiceNotePlayer";
 import type { LightboxImage } from "../chat/BubbleImage";
+
+/** Fills iniciais de paginação de anexos em curso, por conjunto de
+ *  conversas: um segundo fill para as mesmas conversas (remount
+ *  concorrente) não arranca enquanto outro estiver ativo. O token (objeto
+ *  único por fill) evita que o `finally`/cleanup de um fill antigo apague a
+ *  entrada de um fill novo que entretanto arrancou para as mesmas
+ *  conversas. */
+const filesFillInFlight = new Map<string, object>();
+
+/** Fill inicial ao abrir: carrega até cada conversa ter este mínimo de
+ *  entradas no cache efémero de anexos… */
+const FILES_INITIAL_FILL_TARGET = 30;
+/** …ou até este teto de páginas iniciais por conversa (o resto fica para o
+ *  sentinel quando o utilizador descer ao fim da lista). */
+const FILES_INITIAL_FILL_MAX_PAGES = 4;
+
+/** Tentativas seguidas sem progresso (cursor/cache parados) antes de parar
+ *  o fill de uma conversa: cobre página em curso noutro sítio e erro da
+ *  bridge sem presumir `hasMore` eterno. */
+const MAX_ATTEMPTS_WITHOUT_PROGRESS = 4;
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * Separador «Ficheiros» do painel de detalhes: anexos das mensagens guardadas
@@ -36,8 +64,11 @@ import type { LightboxImage } from "../chat/BubbleImage";
  * player), Áudios com player inline (nota de voz com waveform) e os restantes
  * documentos em linhas de ficheiro (descarregam quando têm URL). Sem URL, o
  * anexo fica na sua categoria com tile de pré-visualização indisponível —
- * nunca cai em «Ficheiros». Sem contagens; quando alguma conversa ainda não
- * tem mensagens carregadas, o rodapé di-lo.
+ * nunca cai em «Ficheiros». Sem contagens; quando alguma cadeia de anexos
+ * não pôde ser lida até ao fim, o rodapé di-lo. Ao montar, faz fill inicial
+ * limitado do cache efémero de anexos (`loadOlderAttachments`, sequencial
+ * por conversa) e o sentinel no fim carrega uma página por reveal, sem
+ * nunca carregar mensagens para a conversa só para listar ficheiros.
  */
 export function ContactFilesTab({
   messagesByConversation,
@@ -49,16 +80,257 @@ export function ContactFilesTab({
   onOpenImage: (image: LightboxImage) => void;
 }) {
   const { t } = useI18n();
-  const entries = useMemo(
+  const idsKey = useMemo(() => [...new Set(conversationIds)].join("\u0000"), [conversationIds]);
+  const loadOlderAttachments = useAppStore((s) => s.loadOlderAttachments);
+  const attachmentsByConversation = useAppStore((s) => s.attachmentsByConversation);
+  const attachmentsPageByConversation = useAppStore((s) => s.attachmentsPageByConversation);
+  const loadedEntries = useMemo(
     () => collectAttachments(messagesByConversation, conversationIds),
     [messagesByConversation, conversationIds],
   );
+  const cachedEntries = useMemo(
+    () => (idsKey ? idsKey.split("\u0000") : []).flatMap((id) => attachmentsByConversation[id] ?? []),
+    [attachmentsByConversation, idsKey],
+  );
+  const entries = useMemo(
+    () => mergeCollectedAttachments(cachedEntries, loadedEntries),
+    [cachedEntries, loadedEntries],
+  );
   const [selectedVideoKey, setSelectedVideoKey] = useState<string | null>(null);
+  const [fillingOlder, setFillingOlder] = useState(false);
+  const fillActiveRef = useRef(false);
+  const [fillSettledSeq, setFillSettledSeq] = useState(0);
+  const [fillIncomplete, setFillIncomplete] = useState(false);
+  const [sentinelLoading, setSentinelLoading] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const sentinelLoadingRef = useRef(false);
+  // Há pelo menos uma conversa cuja cadeia de anexos pode continuar?
+  const sentinelPossible = useMemo(
+    () =>
+      (idsKey ? idsKey.split("\u0000") : []).some((id) => {
+        const page = attachmentsPageByConversation[id];
+        return !page?.unavailable && (!page?.initialized || page.hasMore);
+      }),
+    [attachmentsPageByConversation, idsKey],
+  );
+  const loadingOlder = fillingOlder || sentinelLoading;
+
+  // Ao abrir o Files, fill inicial LIMITADO do cache de anexos, conversa a
+  // conversa em sequência (nunca rajadas em paralelo), uma página de cada
+  // vez, com yield entre páginas para o render ter lugar. Para cada conversa
+  // para quando o cache já tem o mínimo inicial, quando a cadeia acaba
+  // (`hasMore=false`) ou ao teto de páginas iniciais; sem progresso repetido
+  // há teto de tentativas. O estado de páginas é relido da store antes de
+  // cada página; idsKey novo (cleanup) ou unmount cancelam novas chamadas
+  // (uma página já em curso pode ainda assentar na store).
+  useEffect(() => {
+    const ids = idsKey ? idsKey.split("\u0000") : [];
+    if (ids.length === 0 || filesFillInFlight.has(idsKey)) return;
+    const fillToken = {};
+    filesFillInFlight.set(idsKey, fillToken);
+    fillActiveRef.current = true;
+    let cancelled = false;
+    // Sem nenhuma conversa por preencher, não há indicador (evita um flash
+    // de «a carregar» ao abrir conversas curtas/já cheias).
+    const needsFill = ids.some((id) => {
+      const state = useAppStore.getState();
+      const page = state.attachmentsPageByConversation?.[id];
+      if (page?.unavailable || (page?.initialized && !page.hasMore)) return false;
+      return (state.attachmentsByConversation?.[id]?.length ?? 0) < FILES_INITIAL_FILL_TARGET;
+    });
+    if (needsFill) setFillingOlder(true);
+    setFillIncomplete(false);
+    void (async () => {
+      let incomplete = false;
+      try {
+        for (const conversationId of ids) {
+          if (cancelled) break;
+          let pagesLoaded = 0;
+          let attemptsWithoutProgress = 0;
+          while (pagesLoaded < FILES_INITIAL_FILL_MAX_PAGES) {
+            if (cancelled) break;
+            const state = useAppStore.getState();
+            const page = state.attachmentsPageByConversation?.[conversationId];
+            const cachedCount = state.attachmentsByConversation?.[conversationId]?.length ?? 0;
+            if (cachedCount >= FILES_INITIAL_FILL_TARGET) break;
+            if (page?.unavailable) {
+              incomplete = true;
+              break;
+            }
+            if (page?.initialized && !page.hasMore) {
+              if (messagePaginationUnavailable(conversationId)) incomplete = true;
+              break;
+            }
+            const cursorBefore = page?.nextCursor;
+            const initializedBefore = Boolean(page?.initialized);
+            let loaded = false;
+            try {
+              loaded = await loadOlderAttachments(conversationId);
+            } catch {
+              /* erro da bridge: conta como sem progresso, com teto */
+            }
+            if (cancelled) break;
+            await waitMs(0);
+            if (cancelled) break;
+            const after = useAppStore.getState();
+            const pageAfter = after.attachmentsPageByConversation?.[conversationId];
+            const progressed =
+              loaded &&
+              ((after.attachmentsByConversation?.[conversationId]?.length ?? 0) > cachedCount ||
+                pageAfter?.nextCursor !== cursorBefore ||
+                Boolean(pageAfter?.initialized && !initializedBefore));
+            if (progressed) {
+              attemptsWithoutProgress = 0;
+              pagesLoaded += 1;
+              continue;
+            }
+            // Sem progresso: página em curso noutro lado (a store devolve
+            // `false`) ou erro transitório da bridge. Pequeno backoff e
+            // nova tentativa, mas com teto — o fill desta conversa termina
+            // sempre e o sentinel pode tentar de novo no próximo reveal.
+            attemptsWithoutProgress += 1;
+            if (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS) {
+              incomplete = true;
+              break;
+            }
+            await waitMs(50 * attemptsWithoutProgress);
+          }
+          if (cancelled) break;
+          const finalPage =
+            useAppStore.getState().attachmentsPageByConversation?.[conversationId];
+          if (finalPage?.unavailable || messagePaginationUnavailable(conversationId)) {
+            incomplete = true;
+          }
+          await waitMs(0);
+        }
+      } finally {
+        if (filesFillInFlight.get(idsKey) === fillToken) filesFillInFlight.delete(idsKey);
+        if (!cancelled) {
+          fillActiveRef.current = false;
+          setFillIncomplete(incomplete);
+          setFillingOlder(false);
+          // Recria o observer do sentinel: se ele já estava revelado durante
+          // o fill, a nova observação volta a entregar a interseção.
+          setFillSettledSeq((seq) => seq + 1);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      fillActiveRef.current = false;
+      if (filesFillInFlight.get(idsKey) === fillToken) filesFillInFlight.delete(idsKey);
+    };
+  }, [idsKey, loadOlderAttachments]);
+
+  // Sentinel rearmável no fim da lista (observer próprio; `useInView` é
+  // latch one-shot e serve só à media lazy dos tiles). Uma página por
+  // reveal por conversa, sequencial: ao disparar desconecta, e ao terminar
+  // volta a observar — se a página empurrou o sentinel para fora da margem
+  // ele só torna a disparar quando o utilizador descer outra vez; se a
+  // lista continua curta e o sentinel segue revelado, carrega a seguinte.
+  useEffect(() => {
+    if (fillingOlder || !sentinelPossible) return;
+    const element = sentinelRef.current;
+    if (!element) return;
+    let cancelled = false;
+    const observer = new IntersectionObserver(
+      (observerEntries) => {
+        if (!observerEntries[0]?.isIntersecting) return;
+        if (cancelled || sentinelLoadingRef.current || fillActiveRef.current) return;
+        sentinelLoadingRef.current = true;
+        setSentinelLoading(true);
+        observer.disconnect();
+        void (async () => {
+          const ids = idsKey ? idsKey.split("\u0000") : [];
+          let progressed = false;
+          try {
+            for (const conversationId of ids) {
+              if (cancelled) break;
+              const state = useAppStore.getState();
+              const page = state.attachmentsPageByConversation?.[conversationId];
+              if (page?.unavailable || (page?.initialized && !page.hasMore)) continue;
+              const cursorBefore = page?.nextCursor;
+              const initializedBefore = Boolean(page?.initialized);
+              const countBefore =
+                state.attachmentsByConversation?.[conversationId]?.length ?? 0;
+              let loaded = false;
+              try {
+                loaded = await loadOlderAttachments(conversationId);
+              } catch {
+                /* erro transitório: conta como sem progresso */
+              }
+              if (!loaded) continue;
+              if (cancelled) break;
+              await waitMs(0);
+              const after = useAppStore.getState();
+              const pageAfter = after.attachmentsPageByConversation?.[conversationId];
+              if (
+                (after.attachmentsByConversation?.[conversationId]?.length ?? 0) > countBefore ||
+                pageAfter?.nextCursor !== cursorBefore ||
+                Boolean(pageAfter?.initialized && !initializedBefore)
+              ) {
+                progressed = true;
+              }
+            }
+          } finally {
+            sentinelLoadingRef.current = false;
+            if (!cancelled) {
+              setSentinelLoading(false);
+              // Só re-observa se este reveal fez progresso (cursor/cache
+              // avançou): sem progresso, re-observar um sentinel ainda
+              // visível repetiria a mesma página em loop. Com progresso e
+              // sentinel ainda revelado, a nova observação entrega o
+              // próximo reveal; se a página o empurrou para fora da margem,
+              // só dispara quando o utilizador descer outra vez.
+              if (progressed) observer.observe(element);
+            }
+          }
+        })();
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(element);
+    return () => {
+      cancelled = true;
+      sentinelLoadingRef.current = false;
+      setSentinelLoading(false);
+      observer.disconnect();
+    };
+    // `entriesEmpty`/`fillSettledSeq`: o nó do sentinel muda entre o ramo
+    // vazio e o ramo com conteúdo, e a interseção pode ter sido entregue
+    // (ignorada) durante o fill — recriar o observer nesses casos volta a
+    // observar o nó atual e a receber a interseção corrente.
+  }, [
+    idsKey,
+    loadOlderAttachments,
+    sentinelPossible,
+    fillingOlder,
+    entries.length === 0,
+    fillSettledSeq,
+  ]);
+
+  const showOnlyLoadedWarning =
+    fillIncomplete ||
+    conversationIds.some((id) => {
+      const page = attachmentsPageByConversation[id];
+      if (page?.unavailable) return true;
+      // Bridge legada sem paginação: só há os anexos já carregados.
+      if (messagePaginationUnavailable(id)) return true;
+      // Nem cache inicializado nem mensagens carregadas nesta conversa.
+      return !page?.initialized && !(messagesByConversation[id]?.length);
+    });
 
   if (entries.length === 0) {
     return (
-      <div className="rounded-[14px] border border-dashed border-line px-3 py-6 text-center">
-        <p className="text-[12px] leading-snug text-ink-muted">{t("people.filesEmpty")}</p>
+      <div className="space-y-3">
+        {loadingOlder && <DrainProgress label={t("chat.loadingOlder")} />}
+        <div className="rounded-[14px] border border-dashed border-line px-3 py-6 text-center">
+          <p className="text-[12px] leading-snug text-ink-muted">{t("people.filesEmpty")}</p>
+        </div>
+        {sentinelPossible && <div ref={sentinelRef} aria-hidden="true" className="h-px" />}
+        {showOnlyLoadedWarning && (
+          <p className="text-[10.5px] leading-snug text-ink-muted">{t("people.filesPartial")}</p>
+        )}
       </div>
     );
   }
@@ -66,10 +338,10 @@ export function ContactFilesTab({
   const groups = groupAttachmentsByCategory(entries);
   const selectedVideo =
     groups.video.find((e) => e.key === selectedVideoKey && e.attachment.url) ?? null;
-  const partial = conversationIds.some((id) => !(messagesByConversation[id]?.length));
 
   return (
     <div className="space-y-4">
+      {loadingOlder && <DrainProgress label={t("chat.loadingOlder")} />}
       {groups.image.length > 0 && (
         <section>
           <SectionHeading label={t("people.filesImages")} />
@@ -157,7 +429,8 @@ export function ContactFilesTab({
           </ul>
         </section>
       )}
-      {partial && (
+      {sentinelPossible && <div ref={sentinelRef} aria-hidden="true" className="h-px" />}
+      {showOnlyLoadedWarning && (
         <p className="text-[10.5px] leading-snug text-ink-muted">{t("people.filesPartial")}</p>
       )}
     </div>
@@ -166,6 +439,16 @@ export function ContactFilesTab({
 
 function SectionHeading({ label }: { label: string }) {
   return <h3 className="text-[12px] font-semibold text-ink-secondary">{label}</h3>;
+}
+
+/** Indicador discreto enquanto o Files drena páginas antigas. */
+function DrainProgress({ label }: { label: string }) {
+  return (
+    <p role="status" className="flex items-center gap-2 text-[11px] leading-snug text-ink-muted">
+      <Loader2 className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+      <span>{label}</span>
+    </p>
+  );
 }
 
 /** Tile de reserva (sem URL ou preview que falhou) na mesma caixa da miniatura. */

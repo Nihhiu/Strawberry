@@ -4,7 +4,7 @@ import { Onboarding } from "./components/onboarding/Onboarding";
 import { Toaster, toast } from "sonner";
 import { useI18n, type TranslationKey } from "./lib/i18n";
 import { LiquidOpticsDefs } from "./lib/liquidOptics";
-import { ReceiptDefs } from "./components/app/chat/ReceiptGlyph";
+import { ReceiptDefs } from "./components/ui/ReceiptGlyph";
 import { usePerformanceSettings } from "./lib/performanceSettings";
 import { requestSettingsTab } from "./lib/settingsNavigation";
 import { useAppStore } from "./lib/store";

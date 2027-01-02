@@ -1,38 +1,28 @@
-# Bridges reais — extensões oficiais e legado
+# Bridges reais — extensões oficiais
 
 As extensões oficiais falam o protocolo Bridge v1 + aditivo (`docs/EXTENSIONS.md`)
-e correm **como processos separados do utilizador**, com as credenciais apenas
-no ambiente do processo — nunca no manifesto nem no `localStorage` da app.
+e, **no desktop, correm como processos separados do utilizador**, com as
+credenciais apenas no ambiente do processo — nunca no manifesto nem no
+`localStorage` da app. A única exceção nesta vaga é o Instagram no Android,
+que corre **nativo in-process** no host (ver "Android (v1)" abaixo); o
+manifesto continua `transport: "sidecar"` e o protocolo não muda.
 Na app: **Extensões** (puzzle na sidebar) → Ligar. O endpoint é editável em
 cada cartão (útil se correres a bridge noutra porta/host).
 
 > **Atualização:** o diretório `bridges/` foi removido do monorepo. As
-> extensões oficiais WhatsApp, Signal, Instagram, Messenger e Telegram vivem
-> em repos públicos próprios (`Nihhiu/strawberry-extension-*`) e são
-> instaladas pelo catálogo `Nihhiu/strawberry-extensions`. O **Telegram** é
-> apenas a extensão oficial de conta pessoal (`strawberry-extension-telegram`):
-> conta pessoal via MTProto, login por QR + password 2FA (como o Beeper),
-> canais só de leitura, bloqueio de DMs, pesquisa no servidor e limite de
-> escrita por permissões. O id antigo `com.strawberry.telegram` é reservado e
-> purgado pelo núcleo para que instalações antigas não voltem. Matrix e Email
-> saíram do produto; os respetivos módulos Rust (`native_matrix.rs`,
-> `native_email.rs`) ficam só como legado. O protocolo descrito abaixo
+> extensões oficiais WhatsApp, Signal, Instagram e Messenger vivem em repos
+> públicos próprios (`Nihhiu/strawberry-extension-*`) e são instaladas pelo
+> catálogo `Nihhiu/strawberry-extensions`. O protocolo descrito abaixo
 > continua a ser o contrato das extensões.
-
-| Módulo legado | Porta | API real |
-|---|---|---|
-| Matrix | 8789 | Client-Server API v3 |
-| Email | 8790 | IMAP (ler) + SMTP (enviar) |
 
 Harness HTTP/SSE e normalização vivem no `common/` de cada repo de extensão
 oficial (ex.: `strawberry-extension-signal/common/bridge-server.mjs`). Cada
 extensão tem o seu `manifest.json` + pacote `.zip` publicado em Releases.
 
 **Bridge v1.2 (M1):** `POST /messages/delete` apaga na plataforma real —
-Matrix via redact (`PUT …/redact/…`), WhatsApp
-via `sendMessage(jid, { delete: waKey })` do Baileys (handler já existia,
-passou a ser roteado pelo harness), Signal via `remoteDelete` do signal-cli.
-Email/Instagram/Messenger continuam sem handler: o harness responde 501 e a
+WhatsApp via `sendMessage(jid, { delete: waKey })` do Baileys (handler já existia,
+passou a ser roteado pelo harness), Signal via `remoteDelete` do sidecar.
+Instagram/Messenger continuam sem handler: o harness responde 501 e a
 capability `delete` **não** é declarada. As replies resolvem-se por
 `replyTo.id` (fallback autor/texto só para clientes antigos) e os anexos de
 áudio carregam `kind: "audio"|"voice"` + `durationMs`.
@@ -41,8 +31,7 @@ capability `delete` **não** é declarada. As replies resolvem-se por
 confirma no provider que as mensagens foram lidas na app. Handlers reais:
 WhatsApp via `readMessages(keys)` do Baileys, Signal via `sendReceipt` do
 signal-cli (recibo ao autor de cada mensagem; em grupo, uma chamada por
-autor), Matrix via recibo cumulativo `m.read` (só o último id). Email,
-Instagram e Messenger continuam **sem** handler: 501 honesto do harness e
+autor). Instagram e Messenger continuam **sem** handler: 501 honesto do harness e
 capability `readReceipts` **não** declarada. A app só chama com a definição ligada (por omissão) e só com ids
 recém-lidos — sem reenvio retroativo.
 
@@ -67,9 +56,8 @@ autor vem do `source*` do envelope, canonicalizado por aliases e com nome dos
 contactos. A app mostra avatares + “Ana está a escrever” e ignora o próprio
 utilizador; bridges antigas sem `authorId` continuam a mostrar a pill genérica.
 
-**Envio de media (M1b) + stdio (M2):** o Matrix faz upload `mxc://` +
-eventos `m.image`/`m.audio`/`m.video`/`m.file` — anexos
-sem `dataBase64` respondem 501. O Signal ganhou `edit` + `delete` reais
+**Envio de media (M1b) + stdio (M2):** anexos sem `dataBase64` respondem 501
+quando a bridge não suporta upload. O Signal ganhou `edit` + `delete` reais
 (verificado na fonte do signal-cli, `client/src/jsonrpc.rs`): editar é
 `send` com `editTimestamp` = ts da mensagem original; apagar é o método
 `remoteDelete {targetTimestamp, recipients, groupIds}` — ambos só para
@@ -118,64 +106,49 @@ e a bridge corre em stdio como as built-ins; remotas do catálogo
 (endpoint) não precisam de ficheiros. No browser, zip não corre código —
 só bridges remotas. Detalhe do formato em `docs/EXTENSIONS.md`.
 
-**Matrix e Email nativos Rust (M5b):** o mesmo para o Matrix
-(`/sync`, login, mxc, redact — Node idle ~70,2 MB) e o Email (IMAP
-`imap`+`mailparse`, envio SMTP `lettre` com threading — Node idle
-~97,6 MB), em `src-tauri/src/native_matrix.rs` e
-`src-tauri/src/native_email.rs`. Sem config, poller inativo com log
-(o Node sairia com erro). Delete no Email continua 501 sem capability.
+## Android (v1) — só Instagram nativo in-process
 
-## Telegram (extensão oficial MTProto — conta pessoal)
+No Android, **só o Instagram** (`com.strawberry.instagram`) tem provider
+nativo nesta vaga: a lib Rust da extensão corre **in-process no host**,
+sem subprocesso nem binário sidecar executável de dados, e a instalação
+no Android não descarrega nem extrai pacote sidecar para esse id. É a
+mesma extensão e o mesmo protocolo Bridge v1.7 do desktop — nenhuma
+capability nova nasce desta variante.
 
-- **Como ligar**: instala a extensão `com.strawberry.telegram-mtproto`
-  (pacote do catálogo) e adiciona uma conta. Faz login como no Beeper: mostra o QR code
-  no Strawberry e aprova-o no Telegram (Definições → Dispositivos → Ligar
-  dispositivo). Se a conta tiver password de dois fatores, a app pede-a no
-  passo seguinte (`waiting_step` + `authStep`, Bridge v1.8). As credenciais
-  da API Telegram são embutidas na build da extensão; o utilizador não cola
-  `api_id`/`api_hash`. A sessão fica só na pasta de sessão da bridge.
-- **Capabilities**: `sendText media reactions reply edit delete typing
-  readReceipts groups search block` (notas de voz só se a build as suportar).
-  Canais de transmissão sem permissão de publicação e grupos restritos
-  declaram capacidades reduzidas por conversa (`sendRestriction: "channel" |
-  "permissions"`); DMs bloqueadas usam `blocked: true`. Chamadas, agendamento
-  e chats secretos ficam fora do âmbito.
-
-## Matrix (Client-Server API v3)
-
-- **Como ligar**: `MATRIX_USER_ID=@tu:teu.homeserver` mais
-  `MATRIX_ACCESS_TOKEN` (recomendado) ou `MATRIX_PASSWORD` (a bridge faz
-  login e guarda o token só em memória). `MATRIX_HOMESERVER_URL` opcional
-  (default `https://matrix.org`).
-- **Capabilities**: `sendText media reactions reply edit delete typing readReceipts groups`.
-  `/sync` contínuo (30 s) alimenta mensagens, typing (`m.typing`) e
-  não-lidas (`notification_count`); backfill via `/rooms/:id/messages`.
-  A confirmação de leitura (v1.4) é o recibo **cumulativo** do Matrix: a
-  bridge usa só o último id e faz `POST /_matrix/client/v3/rooms/{roomId}/receipt/m.read/{eventId}`.
-- Edições são `m.replace` (a bridge normaliza para o id do evento
-  original → `message.updated`); reações são `m.annotation`; reply usa
-  `m.in_reply_to`.
-- **Envio de media (M1b)**: upload `/media/v3/upload` + `m.image`/`m.audio`/
-  `m.video`/`m.file` com `info` (mimetype, size, duration em ms para áudio);
-  a legenda vai no primeiro anexo. Na **receção**, media continua só
-  metadados (nome/tipo/tamanho) a partir de `m.image/m.file/...` — ainda não
-  descarrega ficheiros recebidos.
-
-## Email (IMAP/SMTP) — legado
-
-- **Como ligar**: `IMAP_HOST`, `IMAP_USER` (endereço completo) e `IMAP_PASS` (password ou
-  app-password do fornecedor — ex.: Gmail exige app-password). Opcionais:
-  `IMAP_PORT/IMAP_BOX/SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS`,
-  `EMAIL_FETCH_LIMIT` (default 30), `EMAIL_POLL_MS` (default 60 s).
-- **Âmbito MVP**: lê a caixa `INBOX`, agrupa por correspondente (remetente
-  nas recebidas; destinatário nas enviadas da própria conta), anexos como
-  `AttachmentRef` (nome · tipo · tamanho). Envio por SMTP com threading
-  (`In-Reply-To`/`References` + `Re: assunto`) ao responder.
-- **Capabilities**: `sendText media reply`. Email não anuncia
-  edit/reaction/typing (a bridge responde 501 se forem chamados).
-- **Limites**: polling em vez de IMAP IDLE; estado em memória (reiniciar =
-  nova sincronização das últimas N mensagens); não marca mensagens como
-  lidas no servidor — as não-lidas vêm da flag `\Seen` na sincronização.
+- **Foreground-only:** não há foreground service, notificações próprias
+  nem polling com a app fechada. A thread de polling do core (por
+  omissão 60 s, como no binário desktop) só corre enquanto a app/host
+  mantém a bridge arrancada; parar a bridge junta essa thread.
+- **Login v1 por colagem de cookie:** liga-se colando o cookie de
+  sessão do Instagram (o campo existente de cookie da extensão). O
+  web-login móvel **não** é prometido nem usado nesta vaga: em Android
+  o comando `web_login` devolve hoje `web-login-unsupported`, por
+  construção fora do Windows.
+- **Kill-switch:** com `STRAWBERRY_NATIVE_EXT=0` no ambiente do host, o
+  arranque nativo no Android falha com erro claro ("Instagram nativo
+  desativado…") e **não** cai silenciosamente para sidecar — no
+  Android o `localBridgeDir` sintético do id nativo não tem binário.
+  Fora do Android não há interceção nenhuma: o desktop continua no
+  caminho de processo/sidecar como hoje.
+- **Limite multi-conta:** a interceção é pelo id exato
+  `com.strawberry.instagram` (a primeira conta). Contas extra
+  `com.strawberry.instagram~2` **não** são intercetadas nesta vaga e
+  no Android terminam em erro honesto, nunca em sucesso silencioso.
+- **Messenger adiado:** continua o spike desktop honesto descrito
+  abaixo (sem envio funcional); não ganha provider Android nesta vaga.
+  Quando for funcional no desktop, entra como provider seguindo o
+  mesmo molde IG (core → host → registry) — molde futuro, não entrega.
+- **WhatsApp/Signal só por bridge remota no Android:** sem provider
+  nativo nem execução local de sidecar no Android; continuam a
+  funcionar como bridges remotas com `endpoint` (+ token), a correr
+  noutro lado (ex.: PC/VPS), como no pairing M3a/M3b acima.
+- **Desktop inalterado:** em Windows/Linux/macOS o Instagram continua
+  a correr como sidecar em processo separado (`Process`/stdio, ou
+  HTTP), com o mesmo manifesto `transport: "sidecar"` espelhado.
+- **O que ainda não está provado:** os checks de compilação para
+  `aarch64-linux-android` passam, mas o arranque ponta-a-ponta em
+  device real (colar cookie → conversas → enviar) **não** está
+  verificado nesta vaga — não o presumimos como funcional em device.
 
 ## Testes (sem credenciais reais)
 
@@ -207,11 +180,15 @@ painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
   cookie de sessão (`sessionid`) da API web não-oficial; só `sendText` de
   verdade, o resto responde 501. Bridge v1.7, `messages` com `limit`/`before`
   sobre a janela local, sem media. Cookies guardados só na pasta de sessão da
-  app. Testes: `cargo test` no repo da extensão.
+  app. Testes: `cargo test` no repo da extensão. **No Android** corre a
+  variante nativa in-process foreground-only descrita em "Android (v1)"
+  acima (login v1 por colagem de cookie), em vez do sidecar em processo
+  separado do desktop.
 - **Messenger** (`strawberry-extension-messenger`, 8794, sidecar Rust, v0.3.0):
   **spike honesto** — cookie `c_user`+`xs`, sessão local e logout, mas o
   upstream não está validado: `/capabilities` devolve `[]` e enviar responde
   501; sem mensagens nem media. Testes: `cargo test` no repo da extensão.
+  Sem provider Android nesta vaga (adiado; ver "Android (v1)").
 
 Para construir uma extensão própria a partir destes moldes:
 `templates/extension-bridge/` + `scripts/validate-extension.mjs` +
@@ -242,7 +219,7 @@ Em vez de gerires terminais e portas à mão, há duas vias automáticas:
 Cada extensão mantém o seu porto localhost por dentro (isolamento e
 simplicidade para devs terceiros), mas para o utilizador é invisível — é o
 equivalente ao Beeper esconder as bridges atrás do homeserver (uma porta),
-só com o nosso protocolo leve em vez de uma federação Matrix.
+só com o nosso protocolo leve.
 
 ## O que continua fora (como pedido)
 

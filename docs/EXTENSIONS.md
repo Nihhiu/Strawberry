@@ -62,8 +62,8 @@ quando o provider a suporta).
 **Bridge v1.2 (aditivo — manifestos `bridge/1.1` continuam válidos):**
 
 - **`POST /messages/delete` — delete remoto ≠ hide.** Apaga a mensagem *no
-  provider* (ex.: `deleteMessages` no Telegram via MTProto, redact no Matrix,
-  `delete` no Baileys). Só declarar a capability `delete` se o handler chamar
+  provider* (ex.: `delete` no Baileys ou `remoteDelete` no sidecar).
+  Só declarar a capability `delete` se o handler chamar
   mesmo o upstream. Sem handler, o harness responde **501** — comportamento
   honesto: a app sabe que nada foi apagado fora do cliente e faz fallback para
   remoção local + hide. Ao apagar, emitir também o evento SSE
@@ -99,8 +99,7 @@ quando o provider a suporta).
   e `url` é reproduzível na app. Nunca inferir `"voice"` de um ficheiro
   genérico enviado pelo utilizador — voz é-semântica do upstream (ex.: ptt).
 - **Envio de media (M1b):** anexos em `send` com `dataBase64` são enviados ao
-  provider (Matrix: upload `/media/v3/upload` → `mxc://` + `m.image/m.audio/
-  m.video/m.file`; WhatsApp: Baileys image/audio/ptt/video/document). Cada
+  provider (ex.: WhatsApp: Baileys image/audio/ptt/video/document). Cada
   anexo é uma mensagem própria no provider; a legenda vai no primeiro. Anexo
   sem `dataBase64` → **501** (nunca fingir envio). Só declarar `media` se o
   envio estiver mesmo implementado.
@@ -113,7 +112,7 @@ quando o provider a suporta).
 **Bridge v1.4 (aditivo — manifestos `bridge/1.1` continuam válidos):**
 
 - **`POST /messages/read { conversationId, messageIds }` — confirmação de leitura de saída (dispatch `read`).** A app avisa o provider de que estas mensagens foram lidas localmente, para o remetente ver o "lido/visto" na plataforma dele. Só é chamado quando a definição "Enviar confirmação de leitura ao servidor" está ligada (ligada por omissão), só em conversas com a capability `readReceipts`, e só com o **diff de ids recém-lidos** — sem reenvio retroativo: ler com a definição desligada e ligá-la depois não envia recibos atrasados. Sem handler, o harness responde **501 honesto** e a app ignora (fire-and-forget, como o typing; o estado local de leitura — badge/`readMessageIds` — nunca depende deste envio).
-- **Semântica por provider:** `messageIds` são os ids recém-lidos localmente. Bridges com recibo **por mensagem** (WhatsApp: `readMessages(keys)` do Baileys; Signal: `sendReceipt` do signal-cli, que vai ao autor de cada mensagem — sem parâmetro de grupo) confirmam cada um; bridges com recibo **cumulativo** (Matrix: `m.read`) podem usar só o último id. Só declarar a capability `readReceipts` quando o handler confirma mesmo a leitura no upstream.
+- **Semântica por provider:** `messageIds` são os ids recém-lidos localmente. Bridges com recibo **por mensagem** (WhatsApp: `readMessages(keys)` do Baileys; Signal: `sendReceipt` do signal-cli, que vai ao autor de cada mensagem — sem parâmetro de grupo) confirmam cada um; bridges com recibo **cumulativo** podem usar só o último id. Só declarar a capability `readReceipts` quando o handler confirma mesmo a leitura no upstream.
 - **Clarificação da capability `readReceipts`:** a partir da v1.4 significa **enviar** confirmação de leitura. Receber o "lida" das minhas mensagens continua a ser o `status: "read"` via `message.updated` — as duas direções são independentes.
 - **No stdio:** método `read` com `params: { conversationId, messageIds }` → `{ ok: true }`, 501 quando não implementado.
 
@@ -165,7 +164,7 @@ quando o provider a suporta).
 - **Capacidades por conversa:** cada `Conversation` pode incluir `capabilities: Capability[]`, um subconjunto das capacidades do manifesto que se aplica àquela conversa (ex.: um canal só de leitura omite `sendText`/`media`). A app faz sempre a interseção com o manifesto instalado — a conversa nunca pode acrescentar capacidades. Sem o campo (bridges antigas), valem todas as do manifesto. A bridge deve calcular este campo a partir do tipo de chat e das permissões do utilizador (canais, grupos restritos, DMs bloqueadas).
 - **Restrições de escrita:** `Conversation.sendRestriction?: "channel" | "permissions" | "blocked"` explica porque é que a conversa não aceita escrita; `Conversation.blocked?: boolean` marca uma DM bloqueada pelo utilizador. Quando o utilizador não pode escrever, a app substitui o composer por uma barra de estado (canal só de leitura, sem permissão, conta bloqueada com botão para desbloquear) e o store recusa envios. A conversa bloqueada deve continuar a ser devolvida em `/conversations` (com `blocked: true`) até ser desbloqueada, para o utilizador ter onde desbloquear.
 - **Bloquear/desbloquear (capability `block`, opcional):** `POST /conversations/:id/block` com `{ "blocked": true|false }` (stdio: método `block` com `{ conversationId, blocked }`). Só faz sentido em DMs; a bridge deve emitir `conversation.updated` no sucesso. Sem handler, 501. Enquanto bloqueada, a bridge não entrega mensagens novas nem typing desse contacto.
-- **Desafio de autenticação em vários passos (2FA):** `GET /auth/status` / `authStatus` pode devolver `state: "waiting_step"` e `challenge: { id, title?, detail?, fields: [{ key, label, kind?: "text"|"password"|"code", secret?, placeholder? }] }`. O utilizador submete os valores com `POST /auth/step` (`{ challengeId, values: { "<key>": "..." } }`; stdio: `authStep`) e a resposta é o novo `AuthStatus`. Ex.: o login por QR do Telegram pede a password de dois fatores depois de aprovado no telemóvel. Estados `AuthState` passam a incluir `waiting_step`; quem não conhece o estado ignora-o como qualquer estado desconhecido.
+- **Desafio de autenticação em vários passos (2FA):** `GET /auth/status` / `authStatus` pode devolver `state: "waiting_step"` e `challenge: { id, title?, detail?, fields: [{ key, label, kind?: "text"|"password"|"code", secret?, placeholder? }] }`. O utilizador submete os valores com `POST /auth/step` (`{ challengeId, values: { "<key>": "..." } }`; stdio: `authStep`) e a resposta é o novo `AuthStatus`. Ex.: um login por QR pode pedir a password de dois fatores depois de aprovado no telemóvel. Estados `AuthState` passam a incluir `waiting_step`; quem não conhece o estado ignora-o como qualquer estado desconhecido.
 
 **Grupos e recibos por membro (aditivo — sem nova versão de manifesto):**
 
@@ -200,6 +199,23 @@ como os pontos de `com.strawberry.*`, viram `_` porque o Tauri rejeita esses
 nomes); nenhuma porta local é aberta. No browser/dev (e para
 bridges externas/echo) o transporte continua a ser HTTP+SSE via hub. stdout
 é o canal do protocolo: logs da bridge têm de ir para stderr.
+
+**Variante nativa Android (v1 — só Instagram):** para o id
+`com.strawberry.instagram`, o host Android responde in-process às
+mesmas chamadas `bridge_rpc`/eventos, ligando a lib Rust da extensão
+em vez de arrancar um subprocesso sidecar. O manifesto continua a
+declarar `transport: "sidecar"` (espelho do desktop) — não há
+transport `"native"` nem nova versão de protocolo: métodos,
+capabilities e formato de erro/eventos são os da extensão IG desktop
+(Bridge v1.7). Consequências honestas desta vaga: foreground-only
+(sem foreground service nem polling com a app fechada); `localBridgeDir`
+sintético sem ficheiros no Android para ids nativos; contas com id
+`~2` não são intercetadas; com `STRAWBERRY_NATIVE_EXT=0` o arranque
+nativo falha com erro claro e sem fallback para sidecar. Ids sem
+provider nativo continuam bloqueados para execução local no Android
+(o guard por-id na app), e bridges remotas por `endpoint` não são
+afetadas. Detalhe e limites para utilizadores: `docs/BRIDGES.md`,
+secção "Android (v1)".
 
 **Bridge remota com token (M3a — só HTTP):** uma bridge do harness pode
 exigir `STRAWBERRY_BRIDGE_TOKEN` (ou opt `token`): todos os endpoints
@@ -237,7 +253,7 @@ carrega por omissão o catálogo oficial (`Nihhiu/strawberry-extensions`,
 `https://raw.githubusercontent.com/Nihhiu/strawberry-extensions/main/catalog.json`),
 aceita outra URL JSON e importa pacotes `.zip` locais. As extensões oficiais
 vivem em repos públicos próprios (`Nihhiu/strawberry-extension-whatsapp`,
-`-signal`, `-instagram`, `-messenger`, `-telegram`), publicados como GitHub
+`-signal`, `-instagram`, `-messenger`), publicados como GitHub
 Releases por tag `v*`; a app não traz nenhuma extensão empacotada — instalar é
 sempre descarregar e registar.
 
@@ -287,20 +303,6 @@ sempre descarregar e registar.
   de pacotes fica desativado com explicação (só bridges remotas); o
   entrypoint tem de ser `server.mjs` (o supervisor arranca esse nome);
   tokens nunca vêm no catálogo nem no pacote (memória, M3a).
-
-**Matrix e Email nativos Rust (M5b — desktop):** o mesmo padrão para
-`com.strawberry.matrix` (`src-tauri/src/native_matrix.rs`, thread de
-`/sync` com 30 s de timeout, login por password se não houver token,
-upload de media mxc, redact para delete) e `com.strawberry.email`
-(`src-tauri/src/native_email.rs`, crates `imap`+`mailparse`+`lettre`:
-polling IMAP da janela recente, parse RFC822 normalizado igual ao
-Node, envio SMTP com threading In-Reply-To/References). Medido: os
-bridges Node idle ocupam ~70,2 MB (Matrix) e ~97,6 MB (Email); os
-nativos são threads no processo principal. Sem configuração
-(MATRIX_*/IMAP_*), o poller fica inativo com log no ficheiro da bridge
-— o Node sairia com erro; é uma divergência aceite do caminho nativo.
-`delete` no Email continua não implementado (501 honesto, sem
-capability), como no Node.
 
 Bridge v1.1 — login (opcional; a app distingue "bridge a correr" de "conta ligada"):
 
@@ -520,10 +522,6 @@ Sem a capability, os anexos recebidos continuam a aparecer como chip
   (`fileName|filename`, `contentType|mimeType`, `size|sizeBytes`, …) sem
   colapsar tudo em `meta`.
 
-TODO conhecido: Email e Matrix declaram `media` mas hoje só listam anexos
-(sem bytes) — a app degrada para o chip; corrigir as capabilities quando
-os bytes chegarem.
-
 O `qr` pode ser uma **data URL de imagem** ou o **URI em texto** (ex.:
 `sgnl://linkdevice?…`): a app desenha o QR a partir de texto, por isso
 nenhuma bridge precisa de gerar imagens. Enquanto uma ligação por QR está
@@ -573,23 +571,20 @@ tag `v*` e o catálogo calcula o SHA-256 de cada pacote.
 - **WhatsApp** (`strawberry-extension-whatsapp`): sidecar Rust
   (`whatsapp-rust`), login por QR de dispositivo ligado; texto, media, reply,
   reações, editar, apagar, escrita, confirmações de leitura, grupos e notas de
-  voz.
-- **Telegram** (`strawberry-extension-telegram`): conta pessoal via MTProto,
-  login por QR e password 2FA (desafio `waiting_step`/`authStep`), canais só
-  de leitura e permissões por conversa, bloqueio de DMs, pesquisa no servidor
-  dentro da conversa e media. Não pede `api_id`/`api_hash` ao utilizador
-  (credenciais da app são embutidas na build).
+  voz. No Android só por bridge remota (`endpoint`), sem provider nativo
+  nem sidecar local nesta vaga.
 - **Signal** (`strawberry-extension-signal`): sidecar Rust (`presage`), login
   por QR; texto, media, reply, reações, editar, apagar, escrita, confirmações
-  de leitura e grupos.
+  de leitura e grupos. No Android só por bridge remota (`endpoint`), sem
+  provider nativo nem sidecar local nesta vaga.
 - **Instagram** (`strawberry-extension-instagram`): sidecar Rust, API web
-  não-oficial por cookie de sessão; só `sendText` hoje.
+  não-oficial por cookie de sessão; só `sendText` hoje. No desktop é
+  sidecar em processo separado; no Android é a variante nativa
+  in-process foreground-only (ver "Variante nativa Android" acima e
+  `docs/BRIDGES.md`).
 - **Messenger** (`strawberry-extension-messenger`): sidecar Rust, spike
   honesto — fluxo de cookie/sessão/remoção; envios 501 e `/capabilities` vazio.
-
-O histórico Matrix/Email (nativos Rust) foi removido do produto e não faz
-parte do catálogo oficial; os módulos Rust mantêm-se apenas como legado para
-manifestos antigos explicitamente instalados.
+  Adiado desta vaga: sem provider Android (molde futuro, não entrega).
 
 Detalhes e honestidade de cada uma: `docs/BRIDGES.md`.
 
@@ -614,7 +609,7 @@ Detalhes e honestidade de cada uma: `docs/BRIDGES.md`.
 
 Checklist de publicação/revisão (segurança, remoção limpa, testes):
 `docs/EXTENSION_REVIEW.md`. Galeria de exemplos vivos por padrão de login:
-Echo (toy) · Telegram (QR + 2FA) · WhatsApp (QR) · Instagram/Messenger (cookie) ·
+Echo (toy) · WhatsApp (QR) · Instagram/Messenger (cookie) ·
 Signal (daemon externo).
 
 ## Fora de âmbito por agora

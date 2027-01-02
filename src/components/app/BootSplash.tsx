@@ -21,6 +21,7 @@ export function BootSplash() {
   const extensions = useAppStore((s) => s.extensions);
   const accounts = useAppStore((s) => s.accounts);
   const connectingByAccount = useAppStore((s) => s.connectingByAccount);
+  const syncErrorByAccount = useAppStore((s) => s.syncErrorByAccount);
   const connectEnabledAccountsOnBoot = useAppStore(
     (s) => s.connectEnabledAccountsOnBoot,
   );
@@ -45,7 +46,8 @@ export function BootSplash() {
     candidates.length > 0 &&
     candidates.every(
       (a) =>
-        !connectingByAccount[a.id] && (a.connected || a.error !== undefined),
+        !connectingByAccount[a.id] &&
+        (a.connected || a.error !== undefined || syncErrorByAccount[a.id] !== undefined),
     );
 
   useEffect(() => {
@@ -77,6 +79,7 @@ export function BootSplash() {
           if (!ext) return null;
           const id = account.id;
           const failed = !connectingByAccount[id] && !account.connected && account.error !== undefined;
+          const syncFailed = !connectingByAccount[id] && syncErrorByAccount[id] !== undefined;
           return (
             <li
               key={id}
@@ -89,7 +92,9 @@ export function BootSplash() {
                   {ext.manifest.platform.name}
                 </span>
               </span>
-              {account.connected ? (
+              {syncFailed ? (
+                <span className="text-xs font-medium text-error">{t("ext.syncErrorBadge")}</span>
+              ) : account.connected ? (
                 <span className="text-xs font-medium text-success">
                   {t("ext.connected")}
                 </span>

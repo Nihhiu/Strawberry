@@ -55,10 +55,10 @@ const manifest = ["sendText", "media", "reactions", "search", "block"];
 
 {
   const result = validateManifest({
-    id: "com.example.telegram",
-    name: "Telegram",
+    id: "com.example.chat",
+    name: "Chat",
     version: "0.1.0",
-    platform: { name: "Telegram", color: "#229ED9" },
+    platform: { name: "Chat", color: "#229ED9" },
     transport: "sidecar",
     entrypoint: "server",
     capabilities: ["sendText", "media", "reactions", "reply", "edit", "delete", "typing", "readReceipts", "groups", "search", "block"],

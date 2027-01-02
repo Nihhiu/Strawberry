@@ -1,11 +1,13 @@
 // Testes do dedupe de notificações (o mesmo evento reemitido não notifica 2x).
 // Corre com: node --test src/lib/notificationDedupe.test.mjs
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
   NOTIFICATION_DUPLICATE_WINDOW_MS,
   NOTIFICATION_SIGNATURE_WINDOW_MS,
   createNotificationDeduper,
 } from "./notificationDedupe.ts";
+import { isNotificationSuppressedByWatermark } from "./readState.ts";
 
 function withClock(start = 1_000) {
   let current = start;
@@ -164,3 +166,25 @@ const base = { conversationId: "acc:conv1", messageId: "acc:conv1:100", preview:
 }
 
 console.log("notificationDedupe: OK");
+
+// --- Watermark persistido vs dedupe em memória (CONTRACT §2.1) -------------
+// O dedupe vive só na sessão; o watermark persistido é a guarda cross-session
+// que a store consulta antes de chamar notifyNewMessage. notificationDedupe.ts
+// fica intacto: esta secção só compõe os dois na ordem em que a store os usa.
+test("watermark persistido suprime re-emissão cross-session que o dedupe já esqueceu", () => {
+  const lastNotifiedTs = { "acc:conv1": 1_700_000_100_000 };
+  // Nova sessão: dedupe novo (memória vazia) notificaría a re-emissão…
+  const freshDeduper = createNotificationDeduper(() => 1_000).shouldNotify;
+  const replay = { ...base, messageTs: 1_700_000_100_000 };
+  assert.equal(freshDeduper(replay), true);
+  // …mas a store suprime antes pelo watermark (ts <= lastNotifiedTs).
+  assert.equal(
+    isNotificationSuppressedByWatermark(lastNotifiedTs, "acc:conv1", replay.messageTs),
+    true,
+  );
+  // Mensagem nova (ts maior) não é suprimida pelo watermark.
+  assert.equal(
+    isNotificationSuppressedByWatermark(lastNotifiedTs, "acc:conv1", 1_700_000_100_001),
+    false,
+  );
+});

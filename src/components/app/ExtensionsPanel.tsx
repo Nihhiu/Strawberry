@@ -34,6 +34,11 @@ import {
   type CatalogEntry,
 } from "../../lib/extensions/catalog";
 import { detectHostTarget } from "../../lib/extensions/hostTarget";
+import {
+  androidNativeInstall,
+  androidSidecarBlocked,
+  nativeAndroidLocalBridgeDir,
+} from "../../lib/extensions/nativeProviders";
 import { downloadPackageBytes, installExtensionPackage } from "../../lib/extensions/install";
 import { extensionInstallErrorText } from "../../lib/extensions/installErrorText";
 import {
@@ -210,7 +215,12 @@ function ExtensionRow({
   );
   const [expanded, setExpanded] = useState(false);
   const description = extensionDescription(ext.manifest, language);
-  const unsupportedOnAndroid = isAndroidRuntime() && ext.manifest.transport === "sidecar";
+  const unsupportedOnAndroid = androidSidecarBlocked(ext.manifest, isAndroidRuntime());
+  const nativeOnAndroid = androidNativeInstall(ext.manifest, isAndroidRuntime());
+  // Com atualização disponível, em mobile as ações (Atualizar + contagem)
+  // passam para uma segunda linha dentro do cabeçalho: inline, o botão +
+  // chevron + lixeira esmagavam o nome da extensão até desaparecer (320px).
+  const hasUpdate = Boolean(updateVersion && onUpdate);
 
   return (
     <AccordionCard
@@ -219,6 +229,7 @@ function ExtensionRow({
       onOpenChange={setExpanded}
       toggleAriaLabel={t("settings.detailsAria", { name: ext.manifest.platform.name })}
       toggleTitle={t("settings.details")}
+      headerClassName={hasUpdate ? "max-sm:flex-wrap max-sm:gap-y-2" : undefined}
       header={
         <>
           <ExtensionIcon manifest={ext.manifest} size={32} rounded="soft" />
@@ -226,7 +237,7 @@ function ExtensionRow({
             <p className="truncate text-[12.5px] font-semibold text-ink">
               {ext.manifest.platform.name}
             </p>
-            <p className="font-mono text-[10px] text-ink-muted">
+            <p className="whitespace-nowrap font-mono text-[10px] text-ink-muted">
               v{ext.manifest.version}
               {updateVersion ? ` → v${updateVersion}` : ""}
             </p>
@@ -234,7 +245,12 @@ function ExtensionRow({
         </>
       }
       actions={
-        <span className="flex shrink-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1.5",
+            hasUpdate && "max-sm:order-5 max-sm:basis-full max-sm:shrink max-sm:pl-[42px]",
+          )}
+        >
           {updateVersion && onUpdate ? (
             <Button
               variant="secondary"
@@ -242,7 +258,7 @@ function ExtensionRow({
               disabled={updating || unsupportedOnAndroid}
               title={unsupportedOnAndroid ? t("catalog.androidUnsupportedDesc") : undefined}
               onClick={onUpdate}
-              className="h-7 gap-1 rounded-[9px] px-2 text-[10.5px]"
+              className="h-8 gap-1 rounded-[9px] px-2 text-[10.5px]"
             >
               {updating ? (
                 <LoaderCircle className="size-3 animate-spin" aria-hidden />
@@ -281,6 +297,12 @@ function ExtensionRow({
         <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-warning">
           <Smartphone className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>{t("catalog.androidUnsupportedDesc")}</span>
+        </p>
+      )}
+      {nativeOnAndroid && (
+        <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-secondary">
+          <Smartphone className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>{t("catalog.androidNativeDesc")}</span>
         </p>
       )}
       {ext.manifest.permissions.length > 0 && (
@@ -837,6 +859,7 @@ export function SettingsDialog() {
   const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const tabsListRef = useRef<HTMLDivElement>(null);
   const importTriggerRef = useRef<HTMLElement | null>(null);
   const [tab, setTab] = useState<string>("profile");
   const [addOpen, setAddOpen] = useState(false);
@@ -868,6 +891,21 @@ export function SettingsDialog() {
   const confirmReturnRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
 
   useEffect(() => subscribeSettingsTab(setTab), []);
+
+  // Em mobile os separadores são uma faixa horizontal com scroll: manter o
+  // separador ativo visível (centrado) quando muda por clique, pesquisa ou
+  // navegação programática, para nunca ficar "fora" sem se perceber onde está.
+  useEffect(() => {
+    if (!open || !isMobile) return;
+    const list = tabsListRef.current;
+    const active = list?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    if (!list || !active) return;
+    const target = active.offsetLeft - (list.clientWidth - active.offsetWidth) / 2;
+    list.scrollTo({
+      left: Math.max(0, target),
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }, [open, tab, isMobile, reduceMotion]);
 
   useEffect(() => {
     if (!open) return;
@@ -1224,14 +1262,20 @@ export function SettingsDialog() {
     const entry = update?.entry;
     const manifest = entry?.manifest;
     if (!entry || !manifest || updatingId) return;
-    if (isAndroidRuntime() && ext.manifest.transport === "sidecar") {
+    if (androidSidecarBlocked(ext.manifest, isAndroidRuntime())) {
       setUpdateMessage({ kind: "error", text: t("catalog.androidUnsupportedDesc") });
       return;
     }
+    const nativeOnAndroid = androidNativeInstall(manifest, isAndroidRuntime());
     setUpdatingId(ext.manifest.id);
     setUpdateMessage(null);
     try {
-      if (entry.kind === "remote" && manifest.endpoint) {
+      if (nativeOnAndroid) {
+        // Nativo Android: sem download/extract — o host já tem o núcleo.
+        installExtension({
+          manifest: { ...manifest, localBridgeDir: nativeAndroidLocalBridgeDir(manifest.id) },
+        });
+      } else if (entry.kind === "remote" && manifest.endpoint) {
         installExtension({ manifest: { ...manifest, endpoint: manifest.endpoint } });
       } else if (entry.kind === "package") {
         const pkg = selectCatalogPackage(entry, await detectHostTarget());
@@ -1383,7 +1427,7 @@ export function SettingsDialog() {
         setImportError(errors.join(" "));
         return;
       }
-      if (isAndroidRuntime() && manifest.transport === "sidecar") {
+      if (androidSidecarBlocked(manifest, isAndroidRuntime())) {
         setImportError(t("catalog.androidUnsupportedDesc"));
         return;
       }
@@ -1396,12 +1440,21 @@ export function SettingsDialog() {
 
   function confirmInstall() {
     if (!pending) return;
-    if (isAndroidRuntime() && pending.manifest.transport === "sidecar") {
+    if (androidSidecarBlocked(pending.manifest, isAndroidRuntime())) {
       setImportError(t("catalog.androidUnsupportedDesc"));
       setPending(null);
       return;
     }
-    installExtension(pending);
+    installExtension(
+      androidNativeInstall(pending.manifest, isAndroidRuntime())
+        ? {
+            manifest: {
+              ...pending.manifest,
+              localBridgeDir: nativeAndroidLocalBridgeDir(pending.manifest.id),
+            },
+          }
+        : pending,
+    );
     toast.success(t("settings.installedToast"), {
       description: t("settings.installedToastDesc", { name: pending.manifest.name }),
     });
@@ -1487,7 +1540,10 @@ export function SettingsDialog() {
                     </kbd>
                   }
                 />
-                <TabsList className="scrollbar-none flex w-full items-center gap-1 overflow-x-auto rounded-none border-0 bg-transparent p-0 md:flex-col md:items-stretch md:gap-1 md:overflow-visible">
+                <TabsList
+                  ref={tabsListRef}
+                  className="scrollbar-none flex w-full items-center gap-1 overflow-x-auto overscroll-x-contain rounded-none border-0 bg-transparent p-0 md:flex-col md:items-stretch md:gap-1 md:overflow-visible"
+                >
                   {tabMeta.map(({ value, label, icon: Icon }) => (
                     <TabsTrigger
                       key={value}
@@ -1729,7 +1785,7 @@ export function SettingsDialog() {
         <AlertDialog.Root open onOpenChange={(next) => !next && setPending(null)}>
           <AlertDialog.Portal>
             <AlertDialog.Overlay className="settings-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px]" />
-            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-panel p-6 text-ink shadow-float outline-none">
+            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] max-h-[calc(100dvh-32px)] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[24px] border border-line bg-panel p-5 text-ink shadow-float outline-none sm:p-6">
               <AlertDialog.Title className="text-[17px] font-semibold tracking-[-0.01em] text-ink">
                 {t("settings.installTitle", { name: pending.manifest.name })}
               </AlertDialog.Title>
@@ -1757,7 +1813,7 @@ export function SettingsDialog() {
               <p className="mt-3 text-[11px] leading-relaxed text-ink-muted">
                 {t("settings.installCaps", { caps: pending.manifest.capabilities.join(", ") })}
               </p>
-              <div className="mt-5 flex justify-end gap-2">
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
                 <AlertDialog.Cancel asChild>
                   <Button variant="ghost" size="sm">
                     {t("settings.cancel")}
@@ -1779,7 +1835,7 @@ export function SettingsDialog() {
         <AlertDialog.Root open onOpenChange={(next) => !next && setPendingRemove(null)}>
           <AlertDialog.Portal>
             <AlertDialog.Overlay className="settings-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px]" />
-            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-panel p-6 text-ink shadow-float outline-none">
+            <AlertDialog.Content className="settings-panel fixed left-1/2 top-1/2 z-[81] max-h-[calc(100dvh-32px)] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-[24px] border border-line bg-panel p-5 text-ink shadow-float outline-none sm:p-6">
               <AlertDialog.Title className="text-[17px] font-semibold tracking-[-0.01em] text-ink">
                 {t("settings.removeTitle", { name: pendingRemove.manifest.name })}
               </AlertDialog.Title>
@@ -1791,7 +1847,7 @@ export function SettingsDialog() {
                   {t("settings.sessionDir", { dir: pendingRemove.manifest.sessionDirHint })}
                 </p>
               )}
-              <div className="mt-5 flex justify-end gap-2">
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
                 <AlertDialog.Cancel asChild>
                   <Button variant="ghost" size="sm">
                     {t("settings.cancel")}

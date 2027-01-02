@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../../lib/store";
 import { BootSplash } from "./BootSplash";
 import { ConversationView } from "./ConversationView";
@@ -61,6 +63,17 @@ export function DesktopApp() {
     };
   }, [syncConnectedAccounts, resumeBridges]);
 
+  // Clique em notificação mostrada em background (sem janela viva): o Rust
+  // guardou a conversa como pendente antes de recriar esta janela — consumi-la
+  // uma vez ao montar e abrir essa conversa.
+  useEffect(() => {
+    void invoke<string | null>("take_pending_conversation")
+      .then((cid) => {
+        if (cid) useAppStore.getState().selectConversation(cid);
+      })
+      .catch(() => undefined);
+  }, []);
+
   // Clique numa notificação do SO: trazer a janela à frente e abrir a conversa.
   useEffect(() => {
     initOsNotificationClicks((cid) => {
@@ -76,6 +89,7 @@ export function DesktopApp() {
     });
   }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const reduceMotion = useReducedMotion() ?? false;
 
   // O drawer mobile nunca deve ficar aberto ao passar para desktop.
   useEffect(() => {
@@ -88,27 +102,76 @@ export function DesktopApp() {
     return () => media.removeEventListener("change", onChange);
   }, [mobileOpen]);
 
+  // Escape fecha o drawer (o backdrop e o botão X continuam a ser as vias
+  // principais em toque).
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Escape fecha primeiro a camada de cima (popover/menu aberto dentro do
+      // drawer); só fecha o drawer quando não há nenhuma aberta.
+      if (
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
+      setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
+
   return (
-      <div className="flex h-dvh overflow-hidden bg-canvas text-ink">
+      <div className="flex h-dvh overflow-hidden bg-canvas pt-[var(--safe-top)] text-ink">
         {/* Desktop: sidebar fixa 288px, sempre visível */}
         <div className="hidden h-full w-[288px] shrink-0 md:block">
           <Sidebar />
         </div>
 
-        {/* Mobile: sidebar como drawer */}
-        {mobileOpen && (
-          <div className="fixed inset-0 z-40 md:hidden">
-            <button
-              type="button"
-              aria-label="Fechar conversas"
-              className="absolute inset-0 bg-black/45"
-              onClick={() => setMobileOpen(false)}
-            />
-            <div className="absolute left-0 top-0 h-full shadow-float">
-              <Sidebar onCloseMobile={() => setMobileOpen(false)} />
-            </div>
-          </div>
-        )}
+        {/* Mobile: sidebar como drawer. Entra/sai com slide a partir da
+            esquerda + fade do backdrop; com movimento reduzido fica só um
+            fade curto. O painel tem largura limitada para deixar sempre uma
+            faixa de backdrop tocável mesmo em ecrãs de 320px. */}
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.div
+              key="mobile-drawer"
+              className="fixed inset-0 z-40 md:hidden"
+              initial={false}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, transition: { duration: reduceMotion ? 0.12 : 0.18, ease: "easeIn" } }}
+            >
+              <motion.button
+                type="button"
+                aria-label="Fechar conversas"
+                className="absolute inset-0 bg-black/45"
+                initial={reduceMotion ? { opacity: 0 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: reduceMotion ? 0.12 : 0.22, ease: "easeOut" }}
+                onClick={() => setMobileOpen(false)}
+              />
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Conversas"
+                className="mobile-drawer absolute inset-y-0 left-0 w-[min(288px,calc(100vw-48px))] overflow-hidden bg-sidebar pb-[var(--safe-bottom)] pl-[var(--safe-left)] pt-[var(--safe-top)] shadow-float will-change-transform"
+                initial={reduceMotion ? { opacity: 0 } : { x: "-100%" }}
+                animate={reduceMotion ? { opacity: 1 } : { x: 0 }}
+                exit={reduceMotion ? { opacity: 0 } : { x: "-100%" }}
+                transition={
+                  reduceMotion
+                    ? { duration: 0.14, ease: "easeOut" }
+                    : { type: "spring", stiffness: 420, damping: 40, mass: 0.85 }
+                }
+              >
+                <Sidebar onCloseMobile={() => setMobileOpen(false)} />
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <ConversationView
           onOpenMobile={() => setMobileOpen(true)}
