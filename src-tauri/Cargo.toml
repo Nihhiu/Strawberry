@@ -1,6 +1,6 @@
 [package]
 name = "strawberry"
-version = "1.2.2"
+version = "1.3.0"
 description = "Strawberry — the calm inbox for every conversation."
 authors = ["Strawberry Labs"]
 edition = "2024"
@@ -43,12 +43,9 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "m
 # Instagram nativo in-process (WS-HOST, Wave 1): a lib core da extensão IG
 # (crate `strawberry_extension_instagram`, contrato em ws-ig-core.md) SÓ entra
 # no build Android — no desktop o IG continua sidecar `Process` e esta dep nem
-# é resolvida para o build. Path local para desenvolvimento/verificação do
-# WS-HOST; G-PKG final (orquestrador, pós commit/push da lib pelo dono) =
-# git-dep pinada (PLAN §4.3):
-#   strawberry-extension-instagram = { git = "https://github.com/Nihhiu/strawberry-extension-instagram", rev = "<pin pós-split>" }
+# é resolvida para o build. Pinada à release v0.4.0 da extensão:
 [target.'cfg(target_os = "android")'.dependencies]
-strawberry-extension-instagram = { path = "../../strawberry-extension-instagram" }
+strawberry-extension-instagram = { git = "https://github.com/Nihhiu/strawberry-extension-instagram", rev = "3fd762be906797e7bb534a8f217c9df617e04e1a" }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

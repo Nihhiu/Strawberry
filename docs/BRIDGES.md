@@ -27,13 +27,23 @@ capability `delete` **não** é declarada. As replies resolvem-se por
 `replyTo.id` (fallback autor/texto só para clientes antigos) e os anexos de
 áudio carregam `kind: "audio"|"voice"` + `durationMs`.
 
+**Login pelo browser (app 1.3.0):** o `auth.webLogin` do manifesto declara o
+URL de login, os domínios e os cookies necessários. No desktop, o botão
+**Entrar na web** abre uma janela de login e o comando Tauri `web_login`
+recolhe os cookies de sessão desses domínios (incluindo HttpOnly) e
+devolve-os à extensão; colar o cookie continua como alternativa. No Android
+`web_login` devolve `web-login-unsupported` e mantém-se a colagem de cookie.
+Instagram e Messenger declaram `webLogin`.
+
 **Confirmação de leitura (v1.4):** `POST /messages/read` (dispatch `read`)
 confirma no provider que as mensagens foram lidas na app. Handlers reais:
-WhatsApp via `readMessages(keys)` do Baileys, Signal via `sendReceipt` do
-signal-cli (recibo ao autor de cada mensagem; em grupo, uma chamada por
-autor). Instagram e Messenger continuam **sem** handler: 501 honesto do harness e
-capability `readReceipts` **não** declarada. A app só chama com a definição ligada (por omissão) e só com ids
-recém-lidos — sem reenvio retroativo.
+WhatsApp via `readMessages(keys)`, Signal via `sendReceipt` do backend
+presage (recibo ao autor de cada mensagem; em grupo, uma chamada por
+autor), Instagram pelo endpoint de read receipts e Messenger pelo protocolo
+web. As quatro extensões declaram `readReceipts`; as que não têm handler
+respondem 501 honesto. A app só chama com a definição ligada (por omissão) e
+só com ids recém-lidos — sem reenvio retroativo; a extensão zera também as
+não lidas locais quando o provider aceita a confirmação.
 
 **Typing remoto (indicador de entrada):** WhatsApp e Signal declaram a
 capability `typing` e emitem o evento `{ "type": "typing", conversationId,
@@ -79,9 +89,8 @@ transcodificação falhar, degrada para mensagem de áudio normal reproduzível
 (`ptt: false`), nunca um PTT fingido. **Signal:** o anexo sai tal como gravado
 pelo signal-cli (sem transcodificação nesta fase); a reprodução de webm em
 alguns clientes Signal está por verificar — ogg/opus é o formato seguro.
-**Instagram** (só `sendText` de verdade, resto 501) e **Messenger** (spike
-honesto: upstream **NOT_VALIDATED**, `/capabilities` vazio) não suportam voz
-de todo. Sem a capability declarada, o botão de microfone **não aparece** na
+**Instagram** e **Messenger** não declaram `voiceNotes` e não suportam voz.
+Sem a capability declarada, o botão de microfone **não aparece** na
 UI (gating honesto) e nenhuma nota é fingida. O simulador declara `voiceNotes`
 via `ALL_CAPABILITIES`. Nota: envio real depende de contas live — verificado
 offline/testes, não ponta-a-ponta com contas reais.
@@ -134,10 +143,10 @@ capability nova nasce desta variante.
   `com.strawberry.instagram` (a primeira conta). Contas extra
   `com.strawberry.instagram~2` **não** são intercetadas nesta vaga e
   no Android terminam em erro honesto, nunca em sucesso silencioso.
-- **Messenger adiado:** continua o spike desktop honesto descrito
-  abaixo (sem envio funcional); não ganha provider Android nesta vaga.
-  Quando for funcional no desktop, entra como provider seguindo o
-  mesmo molde IG (core → host → registry) — molde futuro, não entrega.
+- **Messenger adiado no Android:** a 0.4.0 já é funcional no desktop
+  pelo protocolo web experimental (ver abaixo), mas não ganha provider
+  Android nesta vaga. Entra no futuro como provider seguindo o mesmo
+  molde IG (core → host → registry).
 - **WhatsApp/Signal só por bridge remota no Android:** sem provider
   nativo nem execução local de sidecar no Android; continuam a
   funcionar como bridges remotas com `endpoint` (+ token), a correr
@@ -162,33 +171,36 @@ Todas são extensões instaláveis/removíveis pelo catálogo oficial: remover n
 painel apaga conversas/rascunhos/agendados da app; a sessão local fica em
 `.strawberry-bridges/sessions/` (pasta de dados da app) e apaga-se à mão.
 
-- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, sidecar Rust `whatsapp-rust`, v0.4.1):
+- **WhatsApp** (`strawberry-extension-whatsapp`, 8791, sidecar Rust `whatsapp-rust`, v0.5.0):
   QR de dispositivo ligado (o telemóvel mostra "Strawberry" nos dispositivos
   ligados), chats/grupos, backfill do que o WhatsApp sincroniza no login,
   texto, media, respostas, reações, edição, apagar, typing e confirmações de
   leitura. Bridge v1.7, sem Node em runtime. O nome do dispositivo só se aplica
   a novos emparelhamentos. Testes: `cargo test --locked --features whatsapp` em
   `sidecar/`.
-- **Signal** (`strawberry-extension-signal`, 8792, sidecar Rust `presage`, v0.4.0):
+- **Signal** (`strawberry-extension-signal`, 8792, sidecar Rust `presage`, v0.5.0):
   QR em Dispositivos associados; **não precisa de Node, Java nem signal-cli**
   desde a 0.4.0. Texto, media, respostas, reações, edição, apagar, typing,
   confirmações de leitura e grupos. O histórico local é importado de
   `bridge-store.json`; a sessão nova usa a store do presage (atualizar de 0.3.x
   obriga a relinkar). Testes: `cargo test --locked --features presage` em
   `sidecar/`. Instalação e limites: `strawberry-extension-signal/README.md`.
-- **Instagram** (`strawberry-extension-instagram`, 8793, sidecar Rust, v0.3.0):
-  cookie de sessão (`sessionid`) da API web não-oficial; só `sendText` de
-  verdade, o resto responde 501. Bridge v1.7, `messages` com `limit`/`before`
-  sobre a janela local, sem media. Cookies guardados só na pasta de sessão da
-  app. Testes: `cargo test` no repo da extensão. **No Android** corre a
-  variante nativa in-process foreground-only descrita em "Android (v1)"
-  acima (login v1 por colagem de cookie), em vez do sidecar em processo
-  separado do desktop.
-- **Messenger** (`strawberry-extension-messenger`, 8794, sidecar Rust, v0.3.0):
-  **spike honesto** — cookie `c_user`+`xs`, sessão local e logout, mas o
-  upstream não está validado: `/capabilities` devolve `[]` e enviar responde
-  501; sem mensagens nem media. Testes: `cargo test` no repo da extensão.
-  Sem provider Android nesta vaga (adiado; ver "Android (v1)").
+- **Instagram** (`strawberry-extension-instagram`, 8793, sidecar Rust, v0.4.0):
+  login pelo browser (`webLogin`, app 1.3.0 no desktop) ou cookie de sessão
+  (`sessionid`) da API web não-oficial; `sendText` e `readReceipts`, o resto
+  responde 501. Bridge v1.7, `messages` com paginação, sem media. Cookies
+  guardados só na pasta de sessão da app. Testes: `cargo test` no repo da
+  extensão. **No Android** corre a variante nativa in-process
+  foreground-only descrita em "Android (v1)" acima (login por colagem de
+  cookie; o core da extensão é a mesma lib Rust), em vez do sidecar em
+  processo separado do desktop.
+- **Messenger** (`strawberry-extension-messenger`, 8794, sidecar Rust, v0.4.0):
+  funcional no desktop pelo protocolo web experimental — login pelo browser
+  (`webLogin`) ou cookies `c_user`+`xs`, conversas (DMs e grupos), envio,
+  confirmações de leitura, anexos, links e paginação; editar, reagir, typing,
+  apagar e pesquisar respondem 501 honesto; sessão inválida reporta
+  `SESSION_EXPIRED`. Testes: `cargo test` no repo da extensão. Sem provider
+  Android nesta vaga (adiado; ver "Android (v1)").
 
 Para construir uma extensão própria a partir destes moldes:
 `templates/extension-bridge/` + `scripts/validate-extension.mjs` +

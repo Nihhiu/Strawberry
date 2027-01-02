@@ -578,13 +578,16 @@ tag `v*` e o catálogo calcula o SHA-256 de cada pacote.
   de leitura e grupos. No Android só por bridge remota (`endpoint`), sem
   provider nativo nem sidecar local nesta vaga.
 - **Instagram** (`strawberry-extension-instagram`): sidecar Rust, API web
-  não-oficial por cookie de sessão; só `sendText` hoje. No desktop é
-  sidecar em processo separado; no Android é a variante nativa
-  in-process foreground-only (ver "Variante nativa Android" acima e
-  `docs/BRIDGES.md`).
-- **Messenger** (`strawberry-extension-messenger`): sidecar Rust, spike
-  honesto — fluxo de cookie/sessão/remoção; envios 501 e `/capabilities` vazio.
-  Adiado desta vaga: sem provider Android (molde futuro, não entrega).
+  não-oficial; login pelo browser (`webLogin`, app 1.3.0 no desktop) ou cookie
+  de sessão; `sendText` e `readReceipts`. No desktop é sidecar em processo
+  separado; no Android é a variante nativa in-process foreground-only (ver
+  "Variante nativa Android" acima e `docs/BRIDGES.md`).
+- **Messenger** (`strawberry-extension-messenger`, 0.4.0): sidecar Rust,
+  protocolo web experimental; login pelo browser (`webLogin`) ou cookies
+  `c_user`+`xs`; conversas (DMs e grupos), envio, confirmações de leitura,
+  anexos, links e paginação; editar, reagir, typing, apagar e pesquisar
+  respondem 501 honesto. Sem provider Android nesta vaga (molde futuro, não
+  entrega).
 
 Detalhes e honestidade de cada uma: `docs/BRIDGES.md`.
 

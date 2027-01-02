@@ -28,7 +28,7 @@ Direct chats with the same person across platforms can be linked into one profil
 
 ### Extensions for platforms
 
-Platforms are installed as extensions. Install them from the official catalog, point the app at a custom catalog URL, or import a manifest or `.zip` package on desktop. Every manifest declares the platform, authentication, capabilities and permissions; Strawberry shows those permissions before install and renders only the features the bridge provides. Official extensions run a local bridge that translates each platform into the app's Bridge protocol.
+Platforms are installed as extensions. Install them from the official catalog, point the app at a custom catalog URL, or import a manifest or `.zip` package on desktop. Every manifest declares the platform, authentication, capabilities and permissions; Strawberry shows those permissions before install and renders only the features the bridge provides. Official extensions run a local bridge that translates each platform into the app's Bridge protocol. Extensions that declare `webLogin` can sign in through a browser window opened by Strawberry, with pasting the cookie still available as a fallback.
 
 ![Extensions settings showing the official Strawberry extensions](docs/assets/screenshots/extensions.png)
 
@@ -36,8 +36,8 @@ The official extensions live in [Nihhiu/strawberry-extensions](https://github.co
 
 - [WhatsApp](https://github.com/Nihhiu/strawberry-extension-whatsapp) links an account through Linked Devices with a Rust sidecar (no Node). It relies on an unofficial API and is marked experimental.
 - [Signal](https://github.com/Nihhiu/strawberry-extension-signal) links as a device with a Rust sidecar. Nothing else to install — no signal-cli or Java.
-- [Instagram](https://github.com/Nihhiu/strawberry-extension-instagram) connects with the `sessionid` cookie from a logged-in browser. It uses an unofficial endpoint and may break when Instagram changes.
-- [Messenger](https://github.com/Nihhiu/strawberry-extension-messenger) is a work in progress; chats and sending are not available yet.
+- [Instagram](https://github.com/Nihhiu/strawberry-extension-instagram) connects through browser sign-in or the `sessionid` cookie from a logged-in browser. It uses an unofficial endpoint and may break when Instagram changes; on Android it runs natively inside the app.
+- [Messenger](https://github.com/Nihhiu/strawberry-extension-messenger) is an experimental extension that connects through the Messenger web protocol for chats, groups, sending, read receipts and attachments. It is unofficial and may break or put the account at risk.
 
 ### An interface that adapts
 
